@@ -1012,3 +1012,41 @@ func TestObjectWikiRailWorkflowAbsent(t *testing.T) {
 		t.Error("the workflow label must not be derived from a property value")
 	}
 }
+
+// TestObjectWikiKeyFactsLinkURL pins the wiki's side of the link rule (#2043):
+// the key-facts table is where a reader looks a property value up, so a url
+// property opens the page it names with a link icon rather than showing inert
+// text. A multi-valued row keeps its plain comma list — there is no single
+// target to link.
+func TestObjectWikiKeyFactsLinkURL(t *testing.T) {
+	const sourceURL = "https://example.com/bug/42"
+	obj := &GraphObject{
+		ID: "o1", CanonicalID: "o1", Type: "BugReport", Key: "BUG-42",
+		Properties: map[string]any{
+			"source_url": sourceURL,
+			"tags":       []any{"https://example.com/a", "https://example.com/b"},
+		},
+	}
+	data := objectWikiPageData{
+		Obj: obj,
+		PropDefs: []objectPropertyDef{
+			{Name: "source_url", Title: "Source URL", Type: "url"},
+			{Name: "tags", Title: "Tags", Type: "array"},
+		},
+		TypeLabel: "Bug Report",
+	}
+	html := renderHTML(t, objectWikiPage(data))
+	for _, want := range []string{
+		`href="` + sourceURL + `"`,
+		`target="_blank"`,
+		`data-preview-url-link`,
+		`lucide--link`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("wiki key facts missing %q\n%s", want, html)
+		}
+	}
+	if strings.Contains(html, `href="https://example.com/a"`) {
+		t.Errorf("multi-valued row must not link one element of the list\n%s", html)
+	}
+}

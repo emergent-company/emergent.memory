@@ -112,16 +112,18 @@ type ReactionConfig struct {
 	// properties. It is distinct from Properties, which filters the changed
 	// property paths of an updated event.
 	Match []ReactionPropertyMatch `json:"match,omitempty"`
-	// Reviewer marks an object-driven review lane. The gate selects reviewers
-	// against ReviewSubjectType/ReviewMatch, while ObjectTypes/Events drive the
-	// per-reviewer lane work item.
+	// Reviewer, ReviewSubjectType and ReviewMatch are the legacy reviewer
+	// registration. Review is no longer a rule concept: a reviewer is an
+	// ordinary rule over the lane object type, selected through
+	// Repository.FindAgentsForObject. These fields survive only so a config
+	// authored before the move is still selected (the fallback path for a
+	// definition with no rules) and so the runtime cache round-trips without
+	// losing stored data. Nothing derives or authors them any more.
 	Reviewer bool `json:"reviewer,omitempty"`
-	// ReviewSubjectType is the parent review subject the gate matches. It defaults
-	// to the dispatch object type when empty.
+	// ReviewSubjectType is the parent review subject the legacy gate matched.
 	ReviewSubjectType string `json:"reviewSubjectType,omitempty"`
-	// ReviewMatch is evaluated against the parent subject properties for gate
-	// selection. It is separate from Match, which filters the reviewer's lane
-	// work item.
+	// ReviewMatch is the legacy gate's condition list, evaluated against the
+	// properties offered to selection.
 	ReviewMatch []ReactionPropertyMatch `json:"reviewMatch,omitempty"`
 	// Properties, when the agent subscribes to the `updated` event, filters
 	// updates to those whose changed property paths (RFC 6901 JSON Pointers)
@@ -598,22 +600,37 @@ type AgentTransition struct {
 	To   string `json:"to"`
 }
 
-// AgentObjectRuleReview marks a rule row as a reviewer registration: the agent
-// is offered as a reviewer for SubjectType, and each review subject the gate
-// snapshots becomes a work item of the rule's own object type (the lane).
-//
-// It is the authored half of what ReactionConfig.Reviewer/ReviewSubjectType/
-// ReviewMatch used to hold. The reaction config is derived from the rules
-// (DeriveReactionConfig), so a reviewer can be configured on the rule row and
-// still be selected by the source review gate, which reads the runtime agent.
-type AgentObjectRuleReview struct {
-	// SubjectType is the parent object type the gate matches (for example
-	// GitHubPullRequest). Required: a review rule with no subject cannot be
-	// selected by the gate.
-	SubjectType string `json:"subjectType"`
-	// Match narrows which subjects this agent reviews. Every predicate must
-	// hold; an empty list reviews every subject of SubjectType.
+// legacyReviewRule is the removed `review` block an authored rule used to carry
+// (a parent object type plus the conditions that selected the agent for it).
+// It survives only so an unmarshal can fold its conditions into the rule's own
+// Match: review is now an ordinary rule over the lane object type, with no
+// second object type to name. Removing the key from the struct keeps new writes
+// from ever re-authoring it.
+type legacyReviewRule struct {
 	Match []ReactionPropertyMatch `json:"match,omitempty"`
+}
+
+// UnmarshalJSON folds a legacy `review` block into the rule's own conditions.
+// Stored definitions written before review became an ordinary rule carry
+// `objectRules[].review.match`; the rule already declares the lane object type
+// and its pickup triggers, so the only thing to carry forward is the condition
+// list. A stored block that also names `review.subjectType` needs nothing: the
+// selection query is now asked for the lane type, and the subject type was only
+// ever an indirection to it.
+func (r *AgentObjectRule) UnmarshalJSON(data []byte) error {
+	type ruleAlias AgentObjectRule
+	var aux struct {
+		*ruleAlias
+		Review *legacyReviewRule `json:"review,omitempty"`
+	}
+	aux.ruleAlias = (*ruleAlias)(r)
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	if aux.Review != nil && len(aux.Review.Match) > 0 {
+		r.Match = append(r.Match, aux.Review.Match...)
+	}
+	return nil
 }
 
 // AgentObjectRule carries the per-object-type work rules for an agent. A rule
@@ -634,14 +651,17 @@ type AgentObjectRule struct {
 	Fields []string `json:"fields,omitempty"`
 	// Triggers are the (status, prompt) pickup rows for this type.
 	Triggers []AgentWorkTrigger `json:"triggers,omitempty"`
+	// Match narrows which objects of this type the rule selects: every predicate
+	// must accept the object's current properties, and an empty list selects
+	// every object of the type. It is the rule's own condition, evaluated against
+	// the item — there is no second object type and no parent to consult, so the
+	// same predicate works for an item a source minted and for one a person
+	// created.
+	Match []ReactionPropertyMatch `json:"match,omitempty"`
 	// Transitions are the status edges this agent may perform for this type.
 	// Empty means the standard terminal edges (any pickup status → done/review/
 	// blocked) are allowed.
 	Transitions []AgentTransition `json:"transitions,omitempty"`
-	// Review marks this row as a reviewer registration. The review gate selects
-	// the agent for SubjectType and mints one work item of this rule's
-	// ObjectType per required reviewer.
-	Review *AgentObjectRuleReview `json:"review,omitempty"`
 	// ClearAssigneeOnComplete nulls the assignee when the item completes.
 	ClearAssigneeOnComplete bool `json:"clearAssigneeOnComplete,omitempty"`
 }
@@ -671,6 +691,16 @@ func (r *AgentObjectRule) MatchTrigger(status string) *AgentWorkTrigger {
 		}
 	}
 	return nil
+}
+
+// MatchesProperties reports whether the rule's conditions accept the object: an
+// empty Match selects every object of the type, and every listed predicate must
+// hold otherwise.
+func (r *AgentObjectRule) MatchesProperties(properties map[string]any) bool {
+	if r == nil || len(r.Match) == 0 {
+		return true
+	}
+	return reactionMatchList(r.Match, properties)
 }
 
 // PermitsTransition reports whether the rule allows from -> to. An empty matrix
@@ -914,6 +944,43 @@ func (d *AgentDefinition) TriggerAllowsStatus(objectType, status string) bool {
 	}
 	r := wc.RuleFor(objectType)
 	return r != nil && r.MatchTrigger(status) != nil
+}
+
+// RuleMatchesObject reports whether the definition's conditions accept the
+// object. It is the narrow filter a dispatch path applies on top of the status
+// check: a definition with no rule for the type, or a rule with no conditions,
+// accepts every object.
+func (d *AgentDefinition) RuleMatchesObject(objectType string, properties map[string]any) bool {
+	if d == nil {
+		return true
+	}
+	return d.WorkConfig.RuleFor(objectType).MatchesProperties(properties)
+}
+
+// SelectsObject reports whether the definition's authored rules want an object
+// of objectType with these current properties. Selection is not a claim: it
+// says the rule's pickup trigger covers the object and its conditions hold, and
+// the claim guard still decides which single run owns it.
+//
+// Only the authored per-type rules are consulted. A definition with no rules at
+// all cannot select through them — the caller falls back to that definition's
+// legacy reaction config — and a rule that declares no pickup trigger selects
+// nothing, because there is nothing to wake.
+func (d *AgentDefinition) SelectsObject(objectType string, properties map[string]any) bool {
+	if d == nil {
+		return false
+	}
+	rule := d.WorkConfig.RuleFor(objectType)
+	if rule == nil || len(rule.Triggers) == 0 {
+		return false
+	}
+	return rule.MatchesProperties(properties)
+}
+
+// HasObjectRules reports whether the definition authored any per-type rule. It
+// is the switch between rule-driven selection and the legacy reaction config.
+func (d *AgentDefinition) HasObjectRules() bool {
+	return d != nil && len(d.WorkConfig.ObjectRules) > 0
 }
 
 // allowsLegacyStatus is the legacy pickup predicate: the ready lane is always a

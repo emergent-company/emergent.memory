@@ -186,12 +186,12 @@ func (s *Server) uiObjectWiki(c echo.Context) error {
 		// relationship type (objectWikiRelationSections), so gating on a
 		// declared view would empty the Relationships area on every type that
 		// has not adopted one. The declared view only chooses the grouping.
-		related := s.loadRelatedObjects(ctx, shell.Obj, shell.Edges)
+		related, edges := s.loadRelatedObjects(ctx, shell.Obj, shell.Edges)
 		if viewCfg := typeUIOf(shell.TypeUIByType, shell.Obj.Type).View; viewCfg != nil {
-			data.Sections = resolveObjectViewSections(viewCfg, shell.Obj, shell.Edges, related, shell.TypeUIByType)
+			data.Sections = resolveObjectViewSections(viewCfg, shell.Obj, edges, related, shell.TypeUIByType)
 		}
 		if len(data.Sections) == 0 {
-			data.Sections = objectWikiRelationSections(shell.Obj, shell.Edges, related, shell.TypeUIByType)
+			data.Sections = objectWikiRelationSections(shell.Obj, edges, related, shell.TypeUIByType)
 		}
 	}
 
@@ -241,6 +241,18 @@ func objectPropertyDisplay(r objectTypePropertyRow) string {
 		return ""
 	}
 	return truncateProseRunes(proseSpaces.ReplaceAllString(strings.Join(parts, ", "), " "), 300)
+}
+
+// objectPropertyRowURL reports the href when a key-facts row's value is one
+// absolute http(s) link, so the object wiki renders a `url` property (or any
+// scalar that names a page) as a clickable anchor with a link icon instead of
+// inert text (#2043). A multi-valued row stays plain: there is no single target
+// to link, and the display value joins the elements anyway.
+func objectPropertyRowURL(r objectTypePropertyRow) (string, bool) {
+	if len(r.Values) != 1 {
+		return "", false
+	}
+	return objectURLHref(r.Values[0])
 }
 
 // objectPropertyRowsSplit partitions property rows by whether they render a

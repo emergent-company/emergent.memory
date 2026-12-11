@@ -421,6 +421,23 @@ func GenerateDocumentKey(projectID, orgID, filename string) string {
 	return fmt.Sprintf("%s/%s/%s-%s", projectID, orgID, id, sanitized)
 }
 
+// GenerateDocumentImageKey names an extracted image under a stable,
+// project-namespaced prefix. The content hash makes the key deterministic, so a
+// retried parse overwrites the same object instead of orphaning a second copy.
+func GenerateDocumentImageKey(projectID, orgID, documentID, sha256, ext string) string {
+	if ext == "" {
+		ext = ".bin"
+	}
+	if !strings.HasPrefix(ext, ".") {
+		ext = "." + ext
+	}
+	name := sha256 + ext
+	if orgID == "" {
+		return fmt.Sprintf("%s/images/%s/%s", projectID, documentID, name)
+	}
+	return fmt.Sprintf("%s/%s/images/%s/%s", projectID, orgID, documentID, name)
+}
+
 // SanitizeFilename cleans a filename for storage. Non-ASCII and special characters
 // are replaced with underscores. The file extension is always preserved so that
 // unicode-only basenames (e.g. "документ.pdf") produce a valid name ("unnamed.pdf")

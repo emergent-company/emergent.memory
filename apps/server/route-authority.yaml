@@ -723,6 +723,14 @@ routes:
       path: /api/documents/:id/extraction-summary
       level: project-member
       note: RequireAuth, RequireProjectID, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(documents:read)
+    - method: GET
+      path: /api/documents/:id/images
+      level: project-member
+      note: RequireAuth, RequireProjectID, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(documents:read)
+    - method: GET
+      path: /api/documents/:id/images/:imageId
+      level: project-member
+      note: RequireAuth, RequireProjectID, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(documents:read)
     - method: POST
       path: /api/documents/:id/recreate-chunks
       level: project-member
@@ -2041,6 +2049,10 @@ routes:
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
     - method: PUT
       path: /api/schema-registry/projects/:projectId/types/:typeName
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(schema:write)
+    - method: POST
+      path: /api/schema-registry/projects/:projectId/types/:typeName/merge
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(schema:write)
     - method: POST

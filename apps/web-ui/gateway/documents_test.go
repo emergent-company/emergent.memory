@@ -127,7 +127,7 @@ func TestGetDocument(t *testing.T) {
 		gotPath = r.URL.Path
 		gotProject = r.Header.Get("X-Project-ID")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"d1","filename":"Spec.md","mimeType":"text/markdown","chunks":12,"extractionStatus":"completed"}`)
+		_, _ = io.WriteString(w, `{"id":"d1","filename":"Spec.md","mimeType":"text/markdown","chunks":12,"extractionStatus":"completed","conversionStatus":"failed","conversionError":"share-test.png is a 1×1 px PNG image with no readable text."}`)
 	}))
 	defer srv.Close()
 
@@ -144,6 +144,14 @@ func TestGetDocument(t *testing.T) {
 	}
 	if doc.Filename != "Spec.md" || doc.Chunks != 12 {
 		t.Errorf("doc = %+v", doc)
+	}
+	// The failure reason is what the document page renders instead of a bare
+	// badge; it must survive the decode, not just exist on the server (#2083).
+	if doc.ConversionStatus != "failed" {
+		t.Errorf("ConversionStatus = %q, want failed", doc.ConversionStatus)
+	}
+	if !strings.Contains(doc.ConversionError, "1×1 px") {
+		t.Errorf("ConversionError = %q, want the recorded reason", doc.ConversionError)
 	}
 }
 
@@ -1068,6 +1076,46 @@ func TestRenderDocumentDetailPage(t *testing.T) {
 		if !strings.Contains(htmlBlocked, want) {
 			t.Errorf("blocked detail page missing %q", want)
 		}
+	}
+}
+
+// TestDocumentDetailPageShowsConversionError pins that a failed conversion
+// states the recorded reason on the page. The badge alone ("Conversion failed")
+// does not tell the reader whether their file was wrong or the service was
+// (#2083).
+func TestDocumentDetailPageShowsConversionError(t *testing.T) {
+	doc := &Document{
+		ID:               "d1",
+		Filename:         "share-test.png",
+		MimeType:         "image/png",
+		ProcessingStatus: "conversion_failed",
+		ConversionError:  "share-test.png is a 1×1 px PNG image with no readable text. Share a larger, sharper copy.",
+	}
+	html := renderHTML(t, DocumentDetailPage(doc, documentPreview{}, nil, "", nil, false))
+	for _, want := range []string{
+		`data-testid="document-conversion-error"`,
+		"1×1 px",
+		"no readable text",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("failed document page missing %q", want)
+		}
+	}
+
+	// The alert is tied to the failed state: a ready document must not render it,
+	// and an empty recorded reason still gets the fallback sentence rather than a
+	// blank banner.
+	doc.ProcessingStatus = "completed"
+	doc.ConversionError = ""
+	html = renderHTML(t, DocumentDetailPage(doc, documentPreview{}, nil, "", nil, false))
+	if strings.Contains(html, `data-testid="document-conversion-error"`) {
+		t.Error("ready document must not render the conversion failure alert")
+	}
+
+	doc.ProcessingStatus = "conversion_failed"
+	html = renderHTML(t, DocumentDetailPage(doc, documentPreview{}, nil, "", nil, false))
+	if !strings.Contains(html, "This file could not be converted to text.") {
+		t.Error("failed document without a recorded reason should render the fallback sentence")
 	}
 }
 

@@ -77,6 +77,14 @@ status=0
 # later rebase. catalog-version.test.sh is its hermetic suite (throwaway bare
 # origin, no network). Its type-count sibling needed no guard: the count is now
 # derived from the data files in catalog_test.go.
+# swiftlint-timeout-self-test.sh is #1779: `ios-lint` exited 70 (EX_SOFTWARE)
+# when a SwiftLint rule exceeded its internal time limit on a contended runner,
+# failing the required `promotion` gate on the identical tree that a duplicate
+# run of the same SHA passed. scripts/lib/swiftlint-lint.sh retries exit 70 only
+# when the output says `rule timed out`; a real violation or a signature-less
+# internal error still fails. ios.yml is path-filtered and has no
+# `pull_request` trigger, so the retry contract is pinned here, where the
+# required `ci` job runs it.
 # go-decl-collision.test.sh is go-decl-collision.sh's hermetic suite (throwaway
 # git repositories; no network, no toolchain beyond git and awk), and it was the
 # one preflight suite this file did not run (#1466). The guard's judgements --
@@ -86,7 +94,7 @@ status=0
 # invert silently, and nothing in CI noticed when #1465 changed two of them. A
 # suite that pins those judgements has to run with the guard, or the next edit
 # to the exemption merges green and the collision the guard exists for returns.
-for script in catalog-version.sh catalog-version.test.sh base-check.sh base-check.test.sh fetch-hygiene.sh fetch-hygiene.test.sh version-drift.test.sh release-tag.sh release-tag.test.sh migration-number.sh go-decl-collision.sh go-decl-collision.test.sh gofmt-tracked.sh cli-skill-pin.sh skill-catalog-drift.sh docs-stale-paths.sh skip-census.sh mcp-authz.sh modelref-split.sh runrole-guard.sh schemadrift-guard.sh gitleaks-waivers.sh gitleaks-env-files.sh connector-lint-self-test.sh ui-guard.sh design-system.test.sh design-system.sh gh-pages-budget.sh type-root-literal.sh fx-graph.test.sh fx-graph.sh registry-read-predicate.test.sh registry-read-predicate.sh pr-go-test.test.sh pr-go-test.sh; do
+for script in catalog-version.sh catalog-version.test.sh base-check.sh base-check.test.sh fetch-hygiene.sh fetch-hygiene.test.sh version-drift.test.sh release-tag.sh release-tag.test.sh migration-number.sh go-decl-collision.sh go-decl-collision.test.sh gofmt-tracked.sh cli-skill-pin.sh skill-catalog-drift.sh docs-stale-paths.sh skip-census.sh mcp-authz.sh modelref-split.sh runrole-guard.sh schemadrift-guard.sh gitleaks-waivers.sh gitleaks-env-files.sh connector-lint-self-test.sh swiftlint-timeout-self-test.sh ui-guard.sh design-system.test.sh design-system.sh gh-pages-budget.sh type-root-literal.sh fx-graph.test.sh fx-graph.sh registry-read-predicate.test.sh registry-read-predicate.sh pr-go-test.test.sh pr-go-test.sh; do
   echo "==> $script"
   if bash "$dir/$script"; then
     echo "==> $script PASSED"

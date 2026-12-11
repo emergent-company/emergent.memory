@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
 	"reflect"
 	"slices"
 	"sort"
@@ -189,7 +190,10 @@ func (s *Server) objectPreviewRelationshipLabel(ctx context.Context, objectID, r
 // tooltip because the label itself is humanised. Mono renders identifier values
 // monospaced, and Empty de-emphasises a row that has no value. Markdown marks a
 // long-form prose value the row renders as sanitized markdown rather than as
-// escaped plain text (see objectPreviewFieldMarkdown).
+// escaped plain text (see objectPreviewFieldMarkdown). URL marks a value that is
+// an absolute http(s) link: every read surface renders it as a clickable anchor
+// with a link icon instead of inert text, so a `url` property (declared or
+// agent-written) is one click away from the page it names (#2043).
 type objectPreviewField struct {
 	Label       string
 	Description string
@@ -198,6 +202,26 @@ type objectPreviewField struct {
 	Empty       bool
 	Mono        bool
 	Markdown    bool
+	URL         bool
+}
+
+// objectURLHref reports whether value is a clickable absolute http(s) URL and
+// returns the href to use. It is the single rule the read surfaces share (the
+// preview drawer, the object wiki's key-facts table, relationship preview rows
+// and the device card JSON): only http/https with a host qualifies, and a value
+// carrying whitespace, credentials or any other scheme (javascript:, data:,
+// mailto:, a bare path) stays plain text. Returning the parsed URL's String keeps
+// the href exactly what was validated rather than a re-assembled value.
+func objectURLHref(value string) (string, bool) {
+	v := strings.TrimSpace(value)
+	if v == "" || strings.ContainsAny(v, " \t\r\n") {
+		return "", false
+	}
+	u, err := url.Parse(v)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return "", false
+	}
+	return u.String(), true
 }
 
 // objectPreviewSchema is the compiled-schema context the drawer renders with:
@@ -276,6 +300,7 @@ func objectPreviewTypeFields(o GraphObject, schema objectPreviewSchema) []object
 	for _, d := range schema.Properties {
 		declared[d.Name] = true
 		value := objectPreviewValue(o.Properties[d.Name])
+		_, isURL := objectURLHref(value)
 		out = append(out, objectPreviewField{
 			Label:       objectPreviewDeclaredLabel(d),
 			Name:        d.Name,
@@ -283,18 +308,21 @@ func objectPreviewTypeFields(o GraphObject, schema objectPreviewSchema) []object
 			Value:       value,
 			Empty:       value == "",
 			Markdown:    value != "" && objectPropertyDefMarkdown(d),
+			URL:         isURL,
 		})
 	}
 	for _, p := range objectPreviewStoredProperties(o) {
 		if declared[p.Key] {
 			continue
 		}
+		_, isURL := objectURLHref(p.Value)
 		out = append(out, objectPreviewField{
 			Label:    objectPreviewFieldLabel(p.Key),
 			Name:     p.Key,
 			Value:    p.Value,
 			Empty:    p.Value == "",
 			Markdown: p.Value != "" && objectPreviewFieldMarkdown(p.Key, ""),
+			URL:      isURL,
 		})
 	}
 	return out

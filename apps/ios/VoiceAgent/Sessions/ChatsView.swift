@@ -10,6 +10,10 @@ import SwiftUI
 struct ChatsView: View {
     /// The second-level agent this list belongs to.
     let agentName: String
+    /// The agent itself, resolved by ``AgentLevelView`` from the store so every
+    /// row can draw its identity tile. `nil` (record not in the store) falls back
+    /// to the name monogram.
+    var agent: Agent?
     /// The agent definition id used to scope the list, when known.
     let agentID: String
 
@@ -113,6 +117,7 @@ struct ChatsView: View {
             ChatSessionSheet(
                 summary: summary,
                 agentName: agentName,
+                agent: agent,
                 childCount: childCount(of: summary),
                 onOpen: { open(summary) },
                 onArchive: { archive(summary) },
@@ -240,7 +245,7 @@ struct ChatsView: View {
                 // is directly selectable (a DisclosureGroup label cannot be a
                 // selection target).
                 ForEach(store.sessions) { summary in
-                    ChatRow(summary: summary)
+                    ChatRow(summary: summary, agent: agent, agentName: agentName)
                         .tag(summary.id)
                         .listRowBackground(Color.clear)
                 }
@@ -285,7 +290,7 @@ struct ChatsView: View {
                 // simultaneous drag gesture and the row's long-press, so the
                 // room is pushed programmatically instead (the same route the
                 // session sheet's "Open" action takes).
-                ChatRow(summary: summary)
+                ChatRow(summary: summary, agent: agent, agentName: agentName)
                     .contentShape(Rectangle())
                     .onTapGesture { open(summary) }
                     .onLongPressGesture { sheetSummary = summary }

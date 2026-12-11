@@ -1337,3 +1337,99 @@ func TestObjectWorkOutcomePanelPinsActionOnTheRight(t *testing.T) {
 		t.Errorf("retry form must contain the Retry button, got %s", nodeDesc(btn))
 	}
 }
+
+// TestObjectURLHref pins the one link rule every read surface shares (#2043): an
+// absolute http(s) URL is a link, and nothing else is. The scheme check is the
+// security boundary — a stored javascript:/data:/mailto: value must never become
+// an href — while a URL with a query or fragment still links in full.
+func TestObjectURLHref(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+		ok   bool
+	}{
+		{"https", "https://github.com/emergent-company/emergent.memory/issues/2011", "https://github.com/emergent-company/emergent.memory/issues/2011", true},
+		{"http", "http://example.com/a?b=1#c", "http://example.com/a?b=1#c", true},
+		{"surrounding whitespace is trimmed", "  https://example.com/x  ", "https://example.com/x", true},
+		{"javascript scheme refused", "javascript:alert(1)", "", false},
+		{"data scheme refused", "data:text/html,<b>x</b>", "", false},
+		{"mailto refused", "mailto:sam@example.com", "", false},
+		{"relative path refused", "/objects/o1", "", false},
+		{"scheme-less host refused", "example.com/x", "", false},
+		{"no host refused", "https://", "", false},
+		{"credentials refused", "https://user:pw@example.com/x", "", false},
+		{"embedded whitespace refused", "https://example.com/a b", "", false},
+		{"prose containing a URL refused", "see https://example.com/x for details", "", false},
+		{"empty refused", "   ", "", false},
+	}
+	for _, c := range cases {
+		got, ok := objectURLHref(c.in)
+		if got != c.want || ok != c.ok {
+			t.Errorf("%s: objectURLHref(%q) = %q, %v; want %q, %v", c.name, c.in, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+// TestObjectPreviewURLFieldsLink pins the reported bug (#2043): a URL property
+// renders as a clickable external link with a link icon in the preview drawer,
+// not as inert text. The builder flags the value and the row renders the anchor
+// only for http(s); a non-URL value in the same panel stays plain text.
+func TestObjectPreviewURLFieldsLink(t *testing.T) {
+	const issueURL = "https://github.com/emergent-company/emergent.memory/issues/2011"
+	obj := &GraphObject{
+		ID: "o1", Type: "GitHubIssue", Key: "gh-1",
+		Properties: map[string]any{
+			"url":     issueURL,
+			"summary": "A short summary",
+		},
+	}
+	schema := objectPreviewSchema{
+		TypeLabel: "GitHub Issue",
+		Properties: []objectPropertyDef{
+			{Name: "url", Title: "URL", Type: "url"},
+			{Name: "summary", Title: "Summary", Type: "string"},
+		},
+	}
+	fields := objectPreviewTypeFields(*obj, schema)
+	byName := make(map[string]objectPreviewField, len(fields))
+	for _, f := range fields {
+		byName[f.Name] = f
+	}
+	if !byName["url"].URL {
+		t.Errorf("url field not flagged as a link: %+v", byName["url"])
+	}
+	if byName["summary"].URL {
+		t.Errorf("plain summary flagged as a link: %+v", byName["summary"])
+	}
+
+	html := renderHTML(t, objectPreviewContent(obj, nil, "", schema, nil))
+	for _, want := range []string{
+		`href="` + issueURL + `"`,
+		`target="_blank"`,
+		`rel="noopener noreferrer"`,
+		`data-preview-url-link`,
+		`lucide--link`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("preview URL row missing %q\n%s", want, html)
+		}
+	}
+	if strings.Contains(html, `href="javascript:`) || strings.Contains(html, `href="data:`) {
+		t.Errorf("preview rendered a non-http href\n%s", html)
+	}
+}
+
+// TestObjectPreviewUndeclaredURLFieldLink covers the agent-written key the type
+// does not declare: the value is still a URL, so it still links rather than
+// showing inert text just because the schema never described it.
+func TestObjectPreviewUndeclaredURLFieldLink(t *testing.T) {
+	obj := &GraphObject{
+		ID: "o1", Type: "GitHubIssue",
+		Properties: map[string]any{"source_url": "https://example.com/source"},
+	}
+	fields := objectPreviewTypeFields(*obj, objectPreviewSchema{TypeLabel: "GitHub Issue"})
+	if len(fields) != 1 || !fields[0].URL {
+		t.Fatalf("undeclared url field = %+v, want URL true", fields)
+	}
+}

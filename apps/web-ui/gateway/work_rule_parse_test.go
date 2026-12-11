@@ -52,3 +52,84 @@ func TestRuleInvocationFieldNameUsesSelectedTypeOnCreate(t *testing.T) {
 		t.Fatalf("fallback = %q", got)
 	}
 }
+
+// TestParseRuleRowCarriesMatch pins the general condition: a rule's own value
+// predicates travel on the rule row, read from the same "property operator
+// value" text shape as every other predicate list.
+func TestParseRuleRowCarriesMatch(t *testing.T) {
+	form := url.Values{
+		"ruleTriggers": {"ready"},
+		"ruleMatch":    {"severity equals high\nlabels contains bug\nassignee"},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/work/settings/rules", strings.NewReader(form.Encode()))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationForm)
+	rule, err := parseRuleRow(echo.New().NewContext(req, httptest.NewRecorder()), "Bug")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	want := []ReactionPropertyMatch{
+		{Path: "severity", Operator: "equals", Value: "high"},
+		{Path: "labels", Operator: "contains", Value: "bug"},
+		{Path: "assignee", Operator: "exists"},
+	}
+	if len(rule.Match) != len(want) {
+		t.Fatalf("match = %#v", rule.Match)
+	}
+	for i, m := range rule.Match {
+		if m.Path != want[i].Path || m.Operator != want[i].Operator || m.Value != want[i].Value {
+			t.Fatalf("match[%d] = %#v, want %#v", i, m, want[i])
+		}
+	}
+}
+
+// TestValidateGatewayWorkRulesRuleMatch pins that a malformed general condition
+// is refused with the rule's type named, and a valid one is accepted.
+func TestValidateGatewayWorkRulesRuleMatch(t *testing.T) {
+	compiled := &CompiledSchemaTypes{ObjectTypes: []CompiledType{
+		{Name: "Bug", AllowedStatuses: []string{"open", "ready", "done"}},
+	}}
+	def := func(match []ReactionPropertyMatch) *AgentDefinition {
+		return &AgentDefinition{WorkConfig: &AgentWorkConfig{ObjectRules: []AgentObjectRule{{
+			ObjectType: "Bug",
+			Triggers:   []AgentWorkTrigger{{Status: "ready"}},
+			Match:      match,
+		}}}}
+	}
+	if err := validateGatewayWorkRules(def([]ReactionPropertyMatch{
+		{Path: "severity", Operator: "equals", Value: "high"},
+		{Path: "assignee", Operator: "exists"},
+	}), compiled); err != nil {
+		t.Fatalf("valid conditions rejected: %v", err)
+	}
+	err := validateGatewayWorkRules(def([]ReactionPropertyMatch{{Operator: "equals", Value: "x"}}), compiled)
+	if err == nil || !strings.Contains(err.Error(), "Bug") {
+		t.Fatalf("condition without a path = %v, want the rule's type named", err)
+	}
+	if err := validateGatewayWorkRules(def([]ReactionPropertyMatch{{Path: "severity", Operator: "greaterThan", Value: 3}}), compiled); err == nil {
+		t.Fatal("unsupported operator accepted")
+	}
+	if err := validateGatewayWorkRules(def([]ReactionPropertyMatch{{Path: "severity", Operator: "equals"}}), compiled); err == nil {
+		t.Fatal("equals with no value accepted")
+	}
+}
+
+// TestWorkRulePageRendersConditions pins the form: the rule's own conditions are
+// edited in review-free language, beside the triggers they narrow.
+func TestWorkRulePageRendersConditions(t *testing.T) {
+	rule := AgentObjectRule{
+		ObjectType: "Bug",
+		Triggers:   []AgentWorkTrigger{{Status: "ready"}},
+		Match:      []ReactionPropertyMatch{{Path: "severity", Operator: "equals", Value: "high"}},
+	}
+	html := renderHTML(t, WorkRulePage(workRuleFormData{
+		Mode:         "edit",
+		ObjectTypes:  []CompiledType{{Name: "Bug"}},
+		SelectedType: "Bug",
+		Rule:         rule,
+	}))
+	for _, want := range []string{"Conditions", `name="ruleMatch"`, "severity equals high", "Only objects that satisfy every condition"} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("rule form missing %q", want)
+		}
+	}
+}

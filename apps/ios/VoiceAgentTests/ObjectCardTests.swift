@@ -193,8 +193,12 @@ struct ObjectTypeAppearanceTests {
         #expect(ObjectTypeAppearance.symbol(forLucide: "tabler--not-real") == ObjectTypeAppearance.fallbackSymbol)
     }
 
+    /// Every icon the web can declare must be drawable on the phone. The bot is
+    /// the one name that is not an SF Symbol: it is drawn as the Lucide robot
+    /// head (see ``IconGlyph``), because SF Symbols has no robot and `cpu` — the
+    /// old mapping — is a chip with pins.
     @Test func everyWebIconHasASymbol() {
-        let missing = Self.webIcons.filter { ObjectTypeAppearance.lucideSymbols[$0] == nil }
+        let missing = Self.webIcons.filter { IconGlyph.known(icon: $0) == nil }
         #expect(missing.isEmpty, "unmapped web icons: \(missing)")
         #expect(ObjectTypeAppearance.symbol(forLucide: "user") == "person")
         #expect(ObjectTypeAppearance.symbol(forLucide: "not-an-icon") == ObjectTypeAppearance.fallbackSymbol)

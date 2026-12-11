@@ -715,31 +715,6 @@ func bucketFor(it WorkItem) string {
 
 // --- actions ---
 
-// reviewToggleData seeds the Alpine state that reveals the review fields only
-// while the rule is marked as a reviewer registration.
-func reviewToggleData(r AgentObjectRule) string {
-	if r.Review != nil {
-		return "{ review: true }"
-	}
-	return "{ review: false }"
-}
-
-// reviewSubjectTypeOptions lists the compiled types a review rule may point at,
-// keeping a stored type that is no longer compiled so editing a rule cannot
-// silently retarget it.
-func reviewSubjectTypeOptions(types []CompiledType, r AgentObjectRule) []string {
-	out := make([]string, 0, len(types))
-	for _, t := range types {
-		if t.Name != "" {
-			out = append(out, t.Name)
-		}
-	}
-	if r.Review != nil && r.Review.SubjectType != "" && !slices.Contains(out, r.Review.SubjectType) {
-		out = append(out, r.Review.SubjectType)
-	}
-	return out
-}
-
 // workRuleFormData is the payload for the New/Edit rule pages.
 type workRuleFormData struct {
 	Mode            string // new | edit
@@ -1063,6 +1038,7 @@ func parseRuleRow(c echo.Context, objectType string) (AgentObjectRule, error) {
 		CanDelete:               &del,
 		Fields:                  splitCSV(c.FormValue("ruleFields")),
 		Triggers:                parseRuleTriggers(c.FormValue("ruleTriggers")),
+		Match:                   parseMatchLines(c.FormValue("ruleMatch")),
 		Transitions:             parseRuleTransitions(c.FormValue("ruleTransitions")),
 		ClearAssigneeOnComplete: lastFormBool(c, "ruleClearAssignee"),
 	}
@@ -1077,12 +1053,6 @@ func parseRuleRow(c echo.Context, objectType string) (AgentObjectRule, error) {
 	if invocation != nil {
 		for i := range rule.Triggers {
 			rule.Triggers[i].Invocation = invocation
-		}
-	}
-	if lastFormBool(c, "ruleReview") {
-		rule.Review = &AgentObjectRuleReview{
-			SubjectType: strings.TrimSpace(c.FormValue("ruleReviewSubjectType")),
-			Match:       parseReviewMatchLines(c.FormValue("ruleReviewMatch")),
 		}
 	}
 	return rule, nil

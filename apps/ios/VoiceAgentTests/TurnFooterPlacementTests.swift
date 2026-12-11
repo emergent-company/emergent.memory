@@ -164,18 +164,4 @@ struct TurnFooterPlacementTests {
         }
         #expect(windows.count == 1)
     }
-
-    /// "Copy turn" writes that reply's plain text, through the same
-    /// injectable seam and confirmation window as every other copy control.
-    @Test func copyTurnYieldsTheReplyText() async {
-        var written: [String] = []
-        let feedback = CopyFeedback(sleep: { _ in })
-
-        await feedback.copy(CopyIntent.turn("## Result\n\n**3** items.").text, write: {
-            written.append($0)
-        }).value
-
-        #expect(written == ["Result\n\n3 items."])
-        #expect(feedback.duration == CopyFeedback.confirmationWindow)
-    }
 }

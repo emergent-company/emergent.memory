@@ -1179,8 +1179,9 @@ func mustMarshalRaw(v any) json.RawMessage {
 
 // cliReactionConfigToSDK converts the CLI's ReactionConfig into the runtime
 // agent SDK's ReactionConfig (same JSON shape, different package). Every field
-// is carried across: a partial conversion silently clears the review fields the
-// server derives from the definition's object rules (#1905).
+// is carried across: a partial conversion silently clears the legacy review
+// fields an older runtime agent may still carry, and the server's
+// no-object-rules reviewer fallback reads them (#1905).
 func cliReactionConfigToSDK(rc *ReactionConfig) *sdkruntime.ReactionConfig {
 	if rc == nil {
 		return nil
@@ -1211,11 +1212,12 @@ func cliReactionMatchesToSDK(in []ReactionPropertyMatch) []sdkruntime.ReactionPr
 }
 
 // preserveDerivedReactionConfig carries the fields the server derives from a
-// definition's object rules (reviewer/subject/match, the status match and the
-// concurrency strategy) onto a manifest-authored block that omits them. The
-// runtime update replaces the whole reaction_config object, so sending a bare
-// block would clear the derived reviewer registration the definition save just
-// wrote (#1905).
+// definition's object rules (the status match and the concurrency strategy)
+// plus the legacy review fields, onto a manifest-authored block that omits
+// them. The runtime update replaces the whole reaction_config object, so sending
+// a bare block would clear both the derived match the definition save just wrote
+// and any legacy reviewer registration the selection fallback still reads
+// (#1905).
 func preserveDerivedReactionConfig(next, current *sdkruntime.ReactionConfig) *sdkruntime.ReactionConfig {
 	if next == nil || current == nil {
 		return next

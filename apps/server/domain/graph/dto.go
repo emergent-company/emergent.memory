@@ -293,6 +293,20 @@ type SearchGraphObjectsResponse struct {
 	Items      []*GraphObjectResponse `json:"items"`
 	NextCursor *string                `json:"next_cursor,omitempty"`
 	Total      *int                   `json:"total,omitempty"`
+	// MergedFrom is set only by an ids lookup with include_merged=true: it maps
+	// each requested id that has no live HEAD on the branch to the canonical it
+	// was absorbed into, so a caller holding the old id can render the entity
+	// that is actually live (a relationship row written before merge-time
+	// endpoint resolution still carries the old id). Live ids are omitted.
+	MergedFrom map[string]string `json:"merged_from,omitempty"`
+	// UnrenderableIDs is set only by an ids lookup with include_merged=true: the
+	// requested ids that name an object which exists in the project but has no
+	// live HEAD on the requested branch — a soft-deleted object, an older
+	// version, or a copy that lives only on another branch. An edge naming one
+	// cannot be rendered, so a relationship list hides it instead of printing a
+	// bare "#id" (#2050). An id with no object row at all is omitted: there is
+	// nothing to hide behind, and the raw id is the only thing the edge carries.
+	UnrenderableIDs []string `json:"unrenderable_ids,omitempty"`
 }
 
 // CreateGraphRelationshipRequest is the request body for creating a relationship.

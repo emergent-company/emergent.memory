@@ -44,10 +44,14 @@ const viewExpandLimit = 200
 // address it by index without re-deriving a title string.
 const viewMoreTitle = "More connections"
 
-// objectViewFact is one label/value pair of a preview.
+// objectViewFact is one label/value pair of a preview. URL is the href when the
+// value is an absolute http(s) link, so a declared `url` fact renders as a
+// clickable anchor (with a link icon) instead of inert text (#2043); it stays
+// empty for every other value.
 type objectViewFact struct {
 	Label string
 	Value string
+	URL   string
 }
 
 // objectViewItem is one neighbour of the object inside a section, with the
@@ -344,7 +348,14 @@ func objectViewFacts(o GraphObject, typeUIByType map[string]typeUI) []objectView
 			if value == "" {
 				continue
 			}
-			out = append(out, objectViewFact{Label: objectPreviewFieldLabel(name), Value: value})
+			fact := objectViewFact{Label: objectPreviewFieldLabel(name), Value: value}
+			// The href is resolved from the untruncated value: the display
+			// text is capped for the row's one-line rhythm, but the link must
+			// still point at the whole URL.
+			if href, ok := objectURLHref(objectPreviewValue(o.Properties[name])); ok {
+				fact.URL = href
+			}
+			out = append(out, fact)
 		}
 		return out
 	}

@@ -38,7 +38,22 @@ func reviewCatalogue() (CatalogueView, []TypeNode) {
 	for _, n := range nodes {
 		view.Spelling[strings.ToLower(n.Name)] = n.Name
 		view.Parents[n.Name] = n.Parent
-		view.Definitions[n.Name] = rawJSON(`{"type":"object"}`)
+		// The definition carries the catalogue node's properties: the property
+		// reconciliation compares against them, so a fixture that declared none
+		// would make every catalogue ancestor look silent.
+		def := map[string]any{"type": "object"}
+		if len(n.Properties) > 0 {
+			props := make(map[string]any, len(n.Properties))
+			for key, raw := range n.Properties {
+				props[key] = json.RawMessage(raw)
+			}
+			def["properties"] = props
+		}
+		encoded, err := json.Marshal(def)
+		if err != nil {
+			panic(err)
+		}
+		view.Definitions[n.Name] = encoded
 	}
 	return view, nodes
 }
@@ -214,7 +229,7 @@ func TestBlockedDeclarationsNamesTheParent(t *testing.T) {
 		"Scientist": rawJSON(`{"parent":"Movie"}`),
 	}
 
-	blocked := blockedDeclarations(declarations, state, view)
+	blocked := blockedDeclarations(declarations, declarations, nil, state, view)
 
 	if len(blocked) != 1 {
 		t.Fatalf("blocked = %+v, want exactly Engineer", blocked)
@@ -233,6 +248,47 @@ func TestBlockedDeclarationsNamesTheParent(t *testing.T) {
 	}
 }
 
+// TestBlockedDeclarationsNamesTheProperty pins the per-type attribution a
+// property conflict gets. The ancestor here is catalogue-only — the pack does not
+// carry CreativeWork, the install projection materialises it — so this is the
+// case the whole-set refusal used to report without naming a type to fix.
+func TestBlockedDeclarationsNamesTheProperty(t *testing.T) {
+	state := treeState([]TypeNode{{Name: RootTypeName}})
+	view, _ := reviewCatalogue()
+	declarations := map[string]json.RawMessage{
+		"Report": rawJSON(`{"parent":"CreativeWork","properties":{"author":{"type":"array"}}}`),
+	}
+
+	blocked := blockedDeclarations(declarations, declarations, nil, state, view)
+
+	if len(blocked) != 1 {
+		t.Fatalf("blocked = %+v, want exactly Report", blocked)
+	}
+	if blocked[0].TypeName != "Report" {
+		t.Errorf("blocked type = %q, want Report", blocked[0].TypeName)
+	}
+	for _, want := range []string{`"Report"`, `"author"`, "type=array", "type=string"} {
+		if !strings.Contains(blocked[0].Reason, want) {
+			t.Errorf("reason %q does not name %s", blocked[0].Reason, want)
+		}
+	}
+}
+
+// TestBlockedDeclarationsKeepsCompatiblePropertyOverride pins that the page only
+// reports a declaration the gate would refuse: a description narrows the
+// inherited property without changing what a value may be.
+func TestBlockedDeclarationsKeepsCompatiblePropertyOverride(t *testing.T) {
+	state := treeState([]TypeNode{{Name: RootTypeName}})
+	view, _ := reviewCatalogue()
+	declarations := map[string]json.RawMessage{
+		"Report": rawJSON(`{"parent":"CreativeWork","properties":{"author":{"type":"string","description":"report author"}}}`),
+	}
+
+	if blocked := blockedDeclarations(declarations, declarations, nil, state, view); len(blocked) != 0 {
+		t.Fatalf("blocked = %+v, want none: the override is compatible", blocked)
+	}
+}
+
 // TestBlockedDeclarationsIgnoresUnblockedPack pins that a provable pack reports
 // nothing: the page must not disable the install for a pack the install accepts.
 func TestBlockedDeclarationsIgnoresUnblockedPack(t *testing.T) {
@@ -246,7 +302,7 @@ func TestBlockedDeclarationsIgnoresUnblockedPack(t *testing.T) {
 		"Director": rawJSON(`{"parent":"Movie"}`),
 	}
 
-	if blocked := blockedDeclarations(declarations, state, view); len(blocked) != 0 {
+	if blocked := blockedDeclarations(declarations, declarations, nil, state, view); len(blocked) != 0 {
 		t.Fatalf("blocked = %+v, want none", blocked)
 	}
 }
@@ -262,7 +318,7 @@ func TestReviewPackTreeSiblingParent(t *testing.T) {
 		"Engineer": rawJSON(`{"parent":"Person"}`),
 	}
 
-	if blocked := blockedDeclarations(declarations, state, view); len(blocked) != 0 {
+	if blocked := blockedDeclarations(declarations, declarations, nil, state, view); len(blocked) != 0 {
 		t.Fatalf("blocked = %+v, want none: the pack declares Person itself", blocked)
 	}
 	entry := findReviewed(t, describePackTree(state, view, reviewPlan(t, state, view, declarations), installActions(declarations)), "Engineer")

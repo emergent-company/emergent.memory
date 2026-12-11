@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/labstack/echo/v4"
@@ -420,4 +421,46 @@ func TestObjectCardCarriesDeclarationDrivenView(t *testing.T) {
 			t.Fatal("entity = nil, want the fallback on every card")
 		}
 	})
+}
+
+// TestObjectCardMarksURLFields pins the device twin of the preview link rule
+// (#2043): the card's JSON flags an http(s) value with url=true so a native
+// client renders it as a link, and the value itself stays the href.
+func TestObjectCardMarksURLFields(t *testing.T) {
+	f := cardFixture()
+	f.objects[0].Properties["homepage"] = "https://example.com/sam"
+	f.compiled.ObjectTypes[0].Properties = json.RawMessage(`{"first_name":{"type":"string","title":"First name"},"homepage":{"type":"url","title":"Homepage"}}`)
+
+	code, card := getCard(t, newObjectCardEcho(f), "/api/objects/"+cardObjectID+"/card")
+	if code != http.StatusOK {
+		t.Fatalf("status = %d", code)
+	}
+	var homepage *objectCardField
+	for i := range card.Sections {
+		for j := range card.Sections[i].Fields {
+			if card.Sections[i].Fields[j].Name == "homepage" {
+				homepage = &card.Sections[i].Fields[j]
+			}
+		}
+	}
+	if homepage == nil {
+		t.Fatalf("homepage field missing from card: %+v", card.Sections)
+	}
+	if !homepage.URL || homepage.Value != "https://example.com/sam" {
+		t.Errorf("homepage field = %+v, want URL true with the value as href", *homepage)
+	}
+	raw, err := json.Marshal(card)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(raw), `"url":true`) {
+		t.Errorf("card JSON does not carry url:true: %s", raw)
+	}
+	for _, section := range card.Sections {
+		for _, field := range section.Fields {
+			if field.Name == "first_name" && field.URL {
+				t.Errorf("plain first_name flagged as a link: %+v", field)
+			}
+		}
+	}
 }

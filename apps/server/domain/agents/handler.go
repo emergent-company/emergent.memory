@@ -691,6 +691,15 @@ func (h *Handler) UpdateAgent(c *echo.Context) error {
 		return apperror.NewInternal("failed to update agent", err)
 	}
 
+	// An enable/disable edit changes the facts the work board's health readout
+	// resolves, and this is the only place that knows the PATCH touched them:
+	// the repository's Update writes every column, so it cannot tell. Publishing
+	// here keeps an operator disabling an agent from waiting for a heartbeat or
+	// an unrelated work-item event (#2011).
+	if dto.Enabled != nil {
+		h.repo.NotifyAgentHealthChanged(c.Request().Context(), agent.ID)
+	}
+
 	// Re-sync the trigger after the row changes: an enabled→disabled flip tears
 	// the registration down, a disabled→enabled flip re-registers it, and a
 	// reaction/schedule config edit re-registers the updated config (issue #2388).
@@ -1786,11 +1795,10 @@ func normalizeUIConfig(raw json.RawMessage) json.RawMessage {
 // listeners. Without it, trigger edits only take effect after a server restart.
 //
 // The reaction config is a derived cache: DeriveReactionConfig is the single
-// authority, so reviewer registration (reviewer/subject/match), the `updated`
-// signal a review lane needs, and the pickup status match can no longer be
-// dropped by a definition save. A definition whose rules declare no pickup
-// trigger clears the derived subscription, so deleting the last rule actually
-// stops pickup instead of leaving a stale listener behind.
+// authority, so a definition save cannot drop the `updated` signal a review-lane
+// rule needs or the pickup status match. A definition whose rules declare no
+// pickup trigger clears the derived subscription, so deleting the last rule
+// actually stops pickup instead of leaving a stale listener behind.
 func (h *Handler) syncDefinitionWorkTriggers(ctx context.Context, def *AgentDefinition) {
 	if def == nil || h.triggers == nil {
 		return
@@ -1940,7 +1948,6 @@ func (h *Handler) applyDerivedReactionConfig(ctx context.Context, a *Agent, rc *
 		next.ObjectTypes = append([]string(nil), rc.ObjectTypes...)
 		next.Events = append([]ReactionEventType(nil), rc.Events...)
 		next.Match = append([]ReactionPropertyMatch(nil), rc.Match...)
-		next.ReviewMatch = append([]ReactionPropertyMatch(nil), rc.ReviewMatch...)
 		if a.ReactionConfig != nil {
 			// Loop-safety flags are operator preferences, not derived state.
 			next.IgnoreAgentTriggered = a.ReactionConfig.IgnoreAgentTriggered

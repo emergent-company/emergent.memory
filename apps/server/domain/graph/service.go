@@ -1257,10 +1257,59 @@ func (s *Service) List(ctx context.Context, params ListParams) (*SearchGraphObje
 		nextCursor = &cursor
 	}
 
+	// An include_merged ids lookup also classifies every requested id the HEAD
+	// filter did not return. The repository already expanded the filter to the
+	// survivors; this names (a) which survivor each live id resolves to, so a
+	// caller holding an id a merge absorbed — a relationship row written before
+	// merge-time endpoint resolution still carries it — can render the entity
+	// that is actually live, and (b) which requested ids name an object that
+	// exists but has no live HEAD on the branch, so a relationship list can hide
+	// that edge instead of printing a bare "#id" (#2050). An id in neither list
+	// has no object row at all: the edge keeps its bare-id fallback.
+	var mergedFrom map[string]string
+	var unrenderable []string
+	if params.IncludeMerged && len(params.IDs) > 0 {
+		resolved, err := s.repo.ResolveCanonicalIDs(ctx, params.ProjectID, params.BranchID, params.IDs)
+		if err != nil {
+			return nil, err
+		}
+		notLive := make([]uuid.UUID, 0, len(params.IDs))
+		for _, id := range params.IDs {
+			to, ok := resolved[id]
+			if !ok {
+				notLive = append(notLive, id)
+				continue
+			}
+			if id == to {
+				continue
+			}
+			if mergedFrom == nil {
+				mergedFrom = make(map[string]string, len(resolved))
+			}
+			mergedFrom[id.String()] = to.String()
+		}
+		if len(notLive) > 0 {
+			existence, err := s.repo.ObjectIDExistence(ctx, params.ProjectID, params.BranchID, notLive)
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range notLive {
+				// Rows but no live HEAD: an object that was deleted, or a copy
+				// that exists only elsewhere. A live HEAD matched by the id
+				// itself (a physical version row id) stays renderable.
+				if existence.AnyRow[id] && !existence.LiveHead[id] {
+					unrenderable = append(unrenderable, id.String())
+				}
+			}
+		}
+	}
+
 	return &SearchGraphObjectsResponse{
-		Items:      items,
-		NextCursor: nextCursor,
-		Total:      total,
+		Items:           items,
+		NextCursor:      nextCursor,
+		Total:           total,
+		MergedFrom:      mergedFrom,
+		UnrenderableIDs: unrenderable,
 	}, nil
 }
 
@@ -5809,6 +5858,58 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 		}
 	}
 
+	// Pre-compute resolution labels for relationship conflicts, mirroring the
+	// object path above. A relationship conflict used to match no case in
+	// applyMerge's status switch and be dropped without a trace, while the
+	// response still counted it as merged (#2042). Labelling it here (and
+	// counting the ones the strategy cannot resolve as left for review) keeps
+	// the dry-run plan, the accounting and the merge journal honest.
+	relLeftForReview := 0
+	leftForReviewRels := make([]map[string]any, 0)
+	for _, sum := range relSummaries {
+		if sum.Status != "conflict" {
+			continue
+		}
+		src := sourceRels[sum.CanonicalID]
+		tgt := targetRels[sum.CanonicalID]
+		if src == nil || tgt == nil {
+			// Defensive: a conflict means both sides exist, but a missing side
+			// cannot be resolved by any strategy.
+			if strategy == "block" {
+				continue
+			}
+			sum.Resolution = "skipped"
+			relLeftForReview++
+			continue
+		}
+		resolution, resolvable := s.relationshipConflictResolution(ctx, strategy, src.Properties, tgt.Properties)
+		sum.Resolution = resolution
+		if resolution == "" {
+			continue
+		}
+		if resolvable {
+			resolvedCount++
+			continue
+		}
+		relLeftForReview++
+		entry := map[string]any{
+			"canonical_id": sum.CanonicalID.String(),
+			"status":       sum.Status,
+			"resolution":   resolution,
+			"type":         src.Type,
+			"src_id":       src.SrcID.String(),
+			"dst_id":       src.DstID.String(),
+		}
+		if len(sum.Conflicts) > 0 {
+			entry["conflicts"] = sum.Conflicts
+		}
+		leftForReviewRels = append(leftForReviewRels, entry)
+	}
+	if relLeftForReview > 0 {
+		leftForReview += relLeftForReview
+		skippedCount += relLeftForReview
+	}
+
 	relSimilarCount := 0
 
 	response := &BranchMergeResponse{
@@ -5891,8 +5992,10 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 		// A merge that landed everything is the point where a re-extraction's
 		// output is authoritative on the target: supersede the rows the same
 		// documents previously produced, keeping what this extraction re-produced
-		// (#153). Best-effort — the merge is already committed.
-		if leftForReview == 0 && relConflict == 0 {
+		// (#153). Best-effort — the merge is already committed. Relationship
+		// conflicts the strategy resolved were written above and no longer block
+		// this; the unresolved ones are part of leftForReview (#2042).
+		if leftForReview == 0 {
 			if n, err := s.SupersedeStaleAfterBranchMerge(ctx, projectID, targetBranchID, &req.SourceBranchID); err != nil {
 				s.log.Warn("supersede stale derived rows after merge failed",
 					slog.String("source_branch_id", req.SourceBranchID.String()),
@@ -5907,7 +6010,12 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 		{
 			relsMerged := 0
 			if response.RelationshipsTotal != nil {
-				relsMerged = *response.RelationshipsTotal - relUnchanged
+				// A conflict the strategy could not resolve stays on the source
+				// branch; reporting it as merged is what made #2042 invisible.
+				relsMerged = *response.RelationshipsTotal - relUnchanged - relLeftForReview
+				if relsMerged < 0 {
+					relsMerged = 0
+				}
 			}
 			targetID := "main"
 			if targetBranchID != nil {
@@ -5923,25 +6031,29 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 				ActorType: mergeActorType,
 				ActorID:   mergeActorID,
 				Metadata: map[string]any{
-					"source_branch_id":        req.SourceBranchID.String(),
-					"target_branch_id":        targetID,
-					"policy":                  req.Policy,
-					"objects_merged":          appliedCount,
-					"relationships_merged":    relsMerged,
-					"objects_added":           addedCount,
-					"objects_fast_forward":    ffCount,
-					"objects_conflict":        conflictCount,
-					"objects_similar":         similarCount,
-					"left_for_review_count":   leftForReview,
-					"left_for_review_objects": leftForReviewObjs,
+					"source_branch_id":                    req.SourceBranchID.String(),
+					"target_branch_id":                    targetID,
+					"policy":                              req.Policy,
+					"objects_merged":                      appliedCount,
+					"relationships_merged":                relsMerged,
+					"relationships_conflict":              relConflict,
+					"relationships_left_for_review_count": relLeftForReview,
+					"left_for_review_relationships":       leftForReviewRels,
+					"objects_added":                       addedCount,
+					"objects_fast_forward":                ffCount,
+					"objects_conflict":                    conflictCount,
+					"objects_similar":                     similarCount,
+					"left_for_review_count":               leftForReview,
+					"left_for_review_objects":             leftForReviewObjs,
 				},
 			})
 		}
 
 		// Stamp the source branch as merged only when nothing was left for review.
-		// A partial merge (leftForReview > 0, or relationship conflicts that are
-		// never auto-applied) keeps the branch open for a follow-up manual merge.
-		if s.branchStore != nil && leftForReview == 0 && relConflict == 0 {
+		// A partial merge (leftForReview > 0, including relationship conflicts the
+		// strategy could not resolve) keeps the branch open for a follow-up manual
+		// merge.
+		if s.branchStore != nil && leftForReview == 0 {
 			if err := s.branchStore.SetMergedAt(ctx, req.SourceBranchID.String(), time.Now().UTC()); err != nil {
 				s.log.Warn("failed to stamp branch merged_at",
 					slog.String("branch_id", req.SourceBranchID.String()),
@@ -5955,11 +6067,11 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 		}
 
 		// Resolve review-ready notifications tied to this staging branch only when
-		// the merge actually closed it (nothing left for review, no relationship
-		// conflicts). A partial merge keeps the branch open, so its review-ready
+		// the merge actually closed it (nothing left for review). A partial merge
+		// keeps the branch open, so its review-ready
 		// notification must remain visible until a follow-up merge completes.
 		// Nil resolver is a no-op; failures are logged and must not fail the merge.
-		if leftForReview == 0 && relConflict == 0 && s.branchNotificationResolver != nil {
+		if leftForReview == 0 && s.branchNotificationResolver != nil {
 			if err := s.branchNotificationResolver.ResolveByBranch(ctx, projectID.String(), req.SourceBranchID.String()); err != nil {
 				s.log.Warn("failed to resolve branch notifications on merge",
 					slog.String("branch_id", req.SourceBranchID.String()),
@@ -6105,6 +6217,17 @@ func (s *Service) applyMerge(
 					Exec(ctx); err != nil {
 					return 0, fmt.Errorf("stamp merged_to on object %s: %w", cid, err)
 				}
+			}
+
+		case "merged":
+			// A prior merge pass of this branch already cloned the object onto the
+			// target and stamped the ledger pointer on the source row, so there is
+			// nothing to write here. Record the mapping anyway: a relationship
+			// cloned in THIS pass still carries the source row's branch-local
+			// endpoint, and without a mapping it would land on the target pointing
+			// at a canonical that branch cannot read (#2037).
+			if src := sourceObjects[cid]; src != nil && src.MergedToCanonicalID != nil {
+				canonicalIDMap[cid] = *src.MergedToCanonicalID
 			}
 
 		case "fast_forward":
@@ -6559,6 +6682,49 @@ func (s *Service) applyMerge(
 	}
 
 	// ── Relationships ─────────────────────────────────────────────────────────
+	//
+	// Endpoints are canonical ids, and a re-merge of the same branch can carry an
+	// endpoint a previous pass already absorbed into a target canonical — that
+	// source object's status is then "merged", which writes no object, so
+	// canonicalIDMap only covers this pass's own decisions. Resolve every
+	// endpoint of a relationship this pass will clone against the target
+	// branch's live canonicals, so the clone never lands pointing at an entity
+	// the target cannot read (#2037).
+	endpointIDs := make(map[uuid.UUID]struct{}, 2*len(relSummaries))
+	addEndpoint := func(id uuid.UUID) {
+		if id != uuid.Nil {
+			endpointIDs[id] = struct{}{}
+		}
+	}
+	for _, summary := range relSummaries {
+		if summary.Status != "added" {
+			continue
+		}
+		if src := sourceRels[summary.CanonicalID]; src != nil {
+			addEndpoint(src.SrcID)
+			addEndpoint(src.DstID)
+		}
+	}
+	for _, mapped := range canonicalIDMap {
+		addEndpoint(mapped)
+	}
+	endpointIDsList := make([]uuid.UUID, 0, len(endpointIDs))
+	for id := range endpointIDs {
+		endpointIDsList = append(endpointIDsList, id)
+	}
+	resolvedEndpoints, err := s.repo.ResolveCanonicalIDsOnBranch(ctx, tx.Tx, projectID, targetBranchID, endpointIDsList)
+	if err != nil {
+		return 0, fmt.Errorf("resolve relationship endpoints: %w", err)
+	}
+	resolveEndpoint := func(id uuid.UUID) uuid.UUID {
+		if mapped, ok := canonicalIDMap[id]; ok {
+			id = mapped
+		}
+		if resolved, ok := resolvedEndpoints[id]; ok {
+			id = resolved
+		}
+		return id
+	}
 
 	for _, summary := range relSummaries {
 		cid := summary.CanonicalID
@@ -6573,15 +6739,12 @@ func (s *Service) applyMerge(
 			if props == nil {
 				props = map[string]any{}
 			}
-			// Remap src/dst canonical IDs if they were added or absorbed in this merge.
-			srcID := src.SrcID
-			if mapped, ok := canonicalIDMap[srcID]; ok {
-				srcID = mapped
-			}
-			dstID := src.DstID
-			if mapped, ok := canonicalIDMap[dstID]; ok {
-				dstID = mapped
-			}
+			// Remap src/dst canonical IDs if they were added or absorbed in this
+			// merge, then follow the merge ledger for an endpoint that has no live
+			// HEAD on the target branch (a prior merge pass of this branch, or a
+			// later consolidation, may already have absorbed it).
+			srcID := resolveEndpoint(src.SrcID)
+			dstID := resolveEndpoint(src.DstID)
 
 			// Similarity probe for relationships (when similarity is enabled).
 			// After endpoint remapping, check if an equivalent relationship already
@@ -6658,13 +6821,27 @@ func (s *Service) applyMerge(
 			// here; every other merge path writes through the repository helpers.
 			applyRelationshipWriteStampFromContext(ctx, rel)
 
+			// A HEAD on the destination key — live or tombstoned — means the target
+			// already has this edge and the clone must not be inserted. The relaxed
+			// head indexes (00354) no longer make a tombstoned HEAD a conflict, so
+			// without this probe the clone would resurrect an edge the target
+			// deliberately deleted as a second version chain.
+			occupied, err := s.repo.relationshipHeadExists(ctx, tx.Tx, projectID, targetBranchID, rel.Type, rel.SrcID, rel.DstID)
+			if err != nil {
+				return 0, fmt.Errorf("clone relationship %s: check head: %w", cid, err)
+			}
+			if occupied {
+				continue
+			}
+
 			res, err := tx.NewInsert().Model(rel).On("CONFLICT DO NOTHING").Returning("").Exec(ctx)
 			if err != nil {
 				return 0, fmt.Errorf("clone relationship %s: %w", cid, err)
 			}
 			// As on the object path: a conflict means the relationship already
-			// exists on the target and nothing was inserted, so there is no new
-			// version row to attribute a contribution to.
+			// exists on the target (a concurrent insert won the race) and nothing
+			// was inserted, so there is no new version row to attribute a
+			// contribution to.
 			if n, _ := res.RowsAffected(); n == 0 {
 				continue
 			}
@@ -6677,6 +6854,63 @@ func (s *Service) applyMerge(
 			}
 			appliedCount++
 			relEmbeddingIDs = append(relEmbeddingIDs, rel.ID.String())
+
+		case "conflict":
+			// Mirror the object conflict path: resolve the conflicting edge
+			// under the configured strategy and version it on the target, or
+			// leave it on the source branch for review. It used to match no
+			// case here and vanish while the response still reported it as
+			// merged (#2042).
+			src := sourceRels[cid]
+			if src == nil {
+				continue
+			}
+			prevHead, err := s.repo.GetRelationshipHeadByCanonicalID(ctx, projectID, cid, targetBranchID)
+			if err != nil {
+				return 0, fmt.Errorf("get target rel head for conflict %s: %w", cid, err)
+			}
+			mergedRelProps, resolution, ok := s.resolveRelationshipConflict(ctx, strategy, src.Properties, prevHead.Properties)
+			if !ok {
+				summary.Resolution = resolution
+				continue
+			}
+			summary.Resolution = resolution
+			// Provenance is exempt from policy on relationships too: union
+			// the target and source provenance so resolution never drops
+			// sources from either side.
+			mergedRelProps = applyProvenanceUnion(mergedRelProps, prevHead.Properties, src.Properties)
+			changeSummary := map[string]any{
+				"source":     "merge",
+				"strategy":   strategy,
+				"resolution": resolution,
+			}
+			if len(summary.Conflicts) > 0 {
+				changeSummary["conflicts"] = summary.Conflicts
+			}
+			newVersion := &GraphRelationship{
+				Properties:    mergedRelProps,
+				BranchID:      targetBranchID,
+				ProjectID:     projectID,
+				Label:         prevHead.Label,
+				Weight:        prevHead.Weight,
+				ChangeSummary: changeSummary,
+				// Carry the source row's actor so a resolved relationship
+				// version is not actor-less.
+				ActorType: src.ActorType,
+				ActorID:   src.ActorID,
+			}
+			if err := s.repo.CreateRelationshipVersion(ctx, tx.Tx, prevHead, newVersion); err != nil {
+				return 0, fmt.Errorf("conflict-resolve relationship %s: %w", cid, err)
+			}
+			if err := s.unionMergeContributions(ctx, tx.Tx, projectID, ContributionSubjectRelationship,
+				[]uuid.UUID{src.ID, prevHead.ID}, newVersion.ID, newVersion.BranchID); err != nil {
+				return 0, fmt.Errorf("conflict-resolve relationship %s: %w", cid, err)
+			}
+			if err := s.markMergedOutcomes(ctx, tx.Tx, projectID, ContributionSubjectRelationship, newVersion.ID, prevHead.CanonicalID); err != nil {
+				return 0, fmt.Errorf("conflict-resolve relationship %s: merged outcome: %w", cid, err)
+			}
+			appliedCount++
+			relEmbeddingIDs = append(relEmbeddingIDs, newVersion.ID.String())
 
 		case "fast_forward":
 			src := sourceRels[cid]
@@ -6742,6 +6976,85 @@ func (s *Service) applyMerge(
 }
 
 // Helper functions for branch merge
+
+// relationshipConflictResolution reports the label the relationship-conflict
+// pre-compute shows for a merge plan and whether applyMerge will resolve it. An
+// empty label means no strategy is being applied (block), so the conflict is
+// neither resolved nor counted as left for review. The recency-based strategies
+// read only the heads' properties: relationships carry no producing job id, so
+// an undeterminable recency is a tie and is left on the source branch, exactly
+// as an object conflict with a tie is.
+func (s *Service) relationshipConflictResolution(ctx context.Context, strategy string, srcProps, tgtProps map[string]any) (string, bool) {
+	if strategy == "block" {
+		return "", false
+	}
+	if strategy == "preserve_target" {
+		return "skipped", false
+	}
+	_, resolution, ok := s.resolveRelationshipConflict(ctx, strategy, srcProps, tgtProps)
+	return resolution, ok
+}
+
+// resolveRelationshipConflict computes the property set a relationship conflict
+// resolves to under strategy, mirroring the object conflict switch. ok is false
+// when the conflict cannot be resolved deterministically and must stay on the
+// source branch for review. Relationship conflicts resolve deterministically
+// only — the LLM ConflictReconciler is object-only — so the "reconcile"
+// strategy falls back to newest-wins and then to preserve_target.
+func (s *Service) resolveRelationshipConflict(ctx context.Context, strategy string, srcProperties, tgtProperties map[string]any) (map[string]any, string, bool) {
+	srcProps := srcProperties
+	if srcProps == nil {
+		srcProps = map[string]any{}
+	}
+	tgtProps := tgtProperties
+	if tgtProps == nil {
+		tgtProps = map[string]any{}
+	}
+	switch strategy {
+	case "overwrite":
+		// Source wins every shared key.
+		return mergeProps(tgtProps, srcProps), "overwritten", true
+	case "preserve_target":
+		// Keep the target HEAD as-is: the source's conflicting changes are
+		// discarded and the conflict stays on the source branch for review,
+		// exactly as on the object path. Without this case the switch fell
+		// through to the enrich default, which wrote the source's properties
+		// onto the target head under a "partial" merge (#2090).
+		return nil, "skipped", false
+	case "block":
+		// No strategy is applied. The caller's block guard normally keeps a
+		// conflicted merge out of applyMerge, but the label must match
+		// relationshipConflictResolution's, and neither branch may write.
+		return nil, "", false
+	case "newest":
+		switch s.compareRecency(ctx, srcProps, tgtProps, nil, nil) {
+		case -1: // source newer — source wins, like overwrite
+			return mergeProps(tgtProps, srcProps), "newest_source", true
+		case 1: // target newer — target wins, like enrich
+			return mergeProps(srcProps, tgtProps), "newest_target", true
+		default: // tie / undeterminable — leave for review
+			return nil, "skipped", false
+		}
+	case "reconcile":
+		base := mergeProps(srcProps, tgtProps)
+		if len(findConflictingPaths(srcProps, tgtProps)) == 0 {
+			// No genuine conflict after normalisation — write the deterministic
+			// result, no model call.
+			return base, "reconciled", true
+		}
+		switch s.compareRecency(ctx, srcProps, tgtProps, nil, nil) {
+		case -1:
+			return mergeProps(tgtProps, srcProps), "reconcile_fallback_newest", true
+		case 1:
+			return mergeProps(srcProps, tgtProps), "reconcile_fallback_newest", true
+		default:
+			return nil, "skipped", false
+		}
+	default: // "enrich" (and an empty strategy, which resolves to enrich)
+		// Target wins shared keys; source adds new keys only.
+		return mergeProps(srcProps, tgtProps), "enriched", true
+	}
+}
 
 // stampSourceMerged records that a source-branch object was collapsed into a
 // target canonical during a merge, so a later compare/diff sees it as merged

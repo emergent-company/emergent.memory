@@ -209,6 +209,69 @@ type ReviewGateService struct {
 	log    *slog.Logger
 }
 
+// reviewLaneProperties projects a review subject's property bag onto exactly the
+// property bag its lane carries. It is the single projection from the subject to
+// the item: reviewer selection evaluates a rule against it (Ensure) and the
+// dispatcher mints the lane with it (reviewLaneMintProperties), so a condition
+// cannot hold at selection and then fail against the lane at dispatch.
+//
+// The lane carries the pull request's identity — repo, pr_number, head_sha,
+// base_sha, title, state, labels, draft, changed_files — and records the
+// subject's author as reporter/reporter_type, because the lane has no author
+// field of its own. Out of the subject's status the lane gets its own pickup
+// status: `ready`, or `draft` for a draft head (#1822). It is never the pull
+// request's state.
+//
+// `lane`, `agent` and `source_id` are added at mint time and are deliberately
+// absent here: they are dispatch plumbing, not item properties, so a rule
+// conditioned on one of them selects nothing.
+func reviewLaneProperties(subject map[string]any) map[string]any {
+	out := make(map[string]any, 12)
+	for _, key := range []string{
+		"repo", "pr_number", "head_sha", "base_sha", "title", "state",
+		"labels", "draft", "changed_files",
+	} {
+		if v, ok := subject[key]; ok {
+			out[key] = v
+		}
+	}
+	// The lane's field is reporter, and the subject's author is the same
+	// identity. A bag that already carries a reporter keeps it.
+	reporter, _ := subject["reporter"].(string)
+	if strings.TrimSpace(reporter) == "" {
+		reporter, _ = subject["author"].(string)
+	}
+	if reporter = strings.TrimSpace(reporter); reporter != "" {
+		out["reporter"] = reporter
+	}
+	reporterType, _ := subject["reporter_type"].(string)
+	if strings.TrimSpace(reporterType) == "" {
+		reporterType, _ = subject["author_type"].(string)
+	}
+	if reporterType = strings.TrimSpace(reporterType); reporterType != "" {
+		out["reporter_type"] = reporterType
+	}
+	if draft, _ := subject["draft"].(bool); draft {
+		out["status"] = "draft"
+	} else {
+		out["status"] = "ready"
+	}
+	return out
+}
+
+// reviewLaneMintProperties is the full property bag the dispatcher writes for a
+// review lane: the lane projection plus the properties that only exist once the
+// lane is materialized. The caller sets status afterwards, because an existing
+// lane keeps the status its lifecycle reached instead of the projection's
+// pickup status.
+func reviewLaneMintProperties(subject map[string]any, laneName, sourceID string) map[string]any {
+	props := reviewLaneProperties(subject)
+	props["lane"] = laneName
+	props["agent"] = laneName
+	props["source_id"] = sourceID
+	return props
+}
+
 func NewReviewGateService(repo *Repository, agentsRepo *agents.Repository, log *slog.Logger) *ReviewGateService {
 	return &ReviewGateService{repo: repo, agents: agentsRepo, log: log}
 }
@@ -239,7 +302,7 @@ func (s *ReviewGateService) Ensure(ctx context.Context, projectID uuid.UUID, sub
 	}
 	required := make([]ReviewReviewer, 0)
 	if s.agents != nil {
-		matched, err := s.agents.FindReviewerAgentsForObject(ctx, projectID.String(), subjectType, properties)
+		matched, err := s.agents.FindAgentsForObject(ctx, projectID.String(), agents.ReviewLaneObjectType, reviewLaneProperties(properties))
 		if err != nil {
 			return nil, err
 		}

@@ -46,6 +46,11 @@ func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware) {
 	// schema:write scope for API tokens)
 	g.POST("/projects/:projectId/types/:typeName/retire", h.RetireType, authMiddleware.RequireAPITokenScopes("schema:write"))
 
+	// Merge a registered type into another, retyping its objects through an
+	// explicit property map and retiring it (requires schema:write scope for API
+	// tokens)
+	g.POST("/projects/:projectId/types/:typeName/merge", h.MergeType, authMiddleware.RequireAPITokenScopes("schema:write"))
+
 	// Relationship type CRUD (requires schema:write scope for API tokens)
 	g.GET("/projects/:projectId/relationship-types", h.ListRelationshipTypes)
 	g.POST("/projects/:projectId/relationship-types", h.CreateRelationshipType, authMiddleware.RequireAPITokenScopes("schema:write"))

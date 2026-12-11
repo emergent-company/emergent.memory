@@ -198,7 +198,7 @@ templ ScheduleDetailPage(data scheduleDetailData) {
 		} else {
 			@scheduleDetailHeader(data.Agent)
 			@flashToasts(data.FlashMsg, data.FlashErr)
-			@scheduleDetailMeta(data.Agent, data.Defs)
+			@scheduleDetailMeta(data.Agent, data.Defs, data.Runs)
 			@scheduleEditForm(data.Agent, data.Defs)
 			@scheduleRunsSection(data.Runs)
 			@scheduleDangerZone(data.Agent)
@@ -223,11 +223,22 @@ templ scheduleDetailHeader(a *ScheduledAgent) {
 }
 
 // scheduleDetailMeta is the badge row under the detail header: enabled state,
-// last run, cron, linked definition, and the full id.
-templ scheduleDetailMeta(a *ScheduledAgent, defs []AgentDefinitionSummary) {
+// last run (with the skip reason when the last run skipped), cron, linked
+// definition, and the full id.
+templ scheduleDetailMeta(a *ScheduledAgent, defs []AgentDefinitionSummary, runs []ScheduledAgentRun) {
 	<div class="mb-6 flex flex-wrap items-center gap-2">
 		@scheduleEnabledBadge(*a)
 		@scheduleLastRunBadges(*a)
+		if reason := scheduleLastSkipReason(a, runs); reason != "" {
+			@ui.Badge(ui.BadgeProps{
+				Label:    reason,
+				Variant:  ui.BadgeNeutral,
+				Size:     ui.BadgeSizeXS,
+				Icon:     "lucide--info",
+				MaxWidth: "max-w-64",
+				Attrs:    templ.Attributes{"data-testid": "schedule-last-skip-reason", "title": reason},
+			})
+		}
 		<span class="whitespace-nowrap">@ui.Badge(ui.BadgeProps{Label: "cron " + a.CronSchedule, Variant: ui.BadgeGhost, Size: ui.BadgeSizeXS, Icon: "lucide--timer"})</span>
 		if n := scheduleDefinitionName(defs, *a); n != "" {
 			{{ aui := scheduleDefinitionUI(defs, *a) }}
@@ -249,8 +260,78 @@ templ scheduleDefinitionSelect(id string, defs []AgentDefinitionSummary, current
 	</select>
 }
 
+// scheduleTriggerFields is the "Run only when there is work" section shared by
+// the create and edit forms: the pending_work_min and time_window checks, the
+// all/any mode, and the single-flight toggle. prefix namespaces the text/number
+// inputs' ids; the three checkboxes use their wire names (one form per page, so
+// they cannot collide) and every control posts its wire field name.
+//
+// Both check toggles off means "run every tick": the save then drops
+// config.triggerCondition and writes the concurrency block only. The section has
+// no client-side show/hide — every field is always rendered and the enabled
+// checkboxes decide what is saved, so the form is fully usable without JS.
+templ scheduleTriggerFields(prefix string, f scheduleTriggerForm) {
+	<div class="border-t border-base-content/10 pt-4">
+		<h3 class="text-sm font-semibold">Run only when there is work</h3>
+		@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Class: "mt-1"}) {
+			Memory evaluates the condition before every tick and skips the run when it does not hold, so an idle tick costs a count query instead of a full run. Leave both checks off to run on every tick.
+		}
+		<div class="mt-3 flex flex-col gap-3">
+			<div class="flex flex-col gap-3 rounded-box border border-base-content/10 p-3">
+				@components.ToggleField("workCheckEnabled", "Only when pending work exists", "Counts the selected queue first; below the minimum the tick is skipped.", f.WorkEnabled, nil)
+				<div class="grid gap-3 sm:grid-cols-2">
+					@form.FormControl(prefix+"-work-source", "Pending work source", form.LabelAbove, "", "", nil) {
+						<select id={ prefix + "-work-source" } name="workCheckSource" class="select w-full">
+							for _, s := range scheduleWorkSources {
+								<option value={ s.Name } selected?={ s.Name == f.WorkSource }>{ s.Label }</option>
+							}
+						</select>
+					}
+					@form.FormControl(prefix+"-work-min", "Run when at least", form.LabelAbove, "Minimum pending count. 0 always fires, which is the same as no condition.", "", nil) {
+						<input id={ prefix + "-work-min" } name="workCheckMin" type="number" min="0" step="1" value={ strconv.Itoa(f.WorkMin) } class="input w-full"/>
+					}
+				</div>
+				@form.FormControl(prefix+"-work-onerror", "If the count fails", form.LabelAbove, "", "", nil) {
+					<select id={ prefix + "-work-onerror" } name="workCheckOnError" class="select w-full">
+						<option value="proceed" selected?={ f.WorkOnError != scheduleOnErrorSkip }>Run anyway (fail open)</option>
+						<option value="skip" selected?={ f.WorkOnError == scheduleOnErrorSkip }>Skip this tick</option>
+					</select>
+				}
+			</div>
+			<div class="flex flex-col gap-3 rounded-box border border-base-content/10 p-3">
+				@components.ToggleField("windowCheckEnabled", "Only inside a time window", "A window may wrap midnight (22:00–06:00). Start and end must differ.", f.WindowEnabled, nil)
+				<div class="grid gap-3 sm:grid-cols-3">
+					@form.FormControl(prefix+"-window-from", "From", form.LabelAbove, "", "", nil) {
+						<input id={ prefix + "-window-from" } name="windowCheckFrom" type="time" value={ f.WindowFrom } class="input w-full"/>
+					}
+					@form.FormControl(prefix+"-window-to", "To (exclusive)", form.LabelAbove, "", "", nil) {
+						<input id={ prefix + "-window-to" } name="windowCheckTo" type="time" value={ f.WindowTo } class="input w-full"/>
+					}
+					@form.FormControl(prefix+"-window-tz", "Time zone", form.LabelAbove, "IANA name; UTC when blank.", "", nil) {
+						<input id={ prefix + "-window-tz" } name="windowCheckTZ" type="text" value={ f.WindowTZ } placeholder="UTC" class="input w-full font-mono"/>
+					}
+				</div>
+				@form.FormControl(prefix+"-window-onerror", "If the window cannot be evaluated", form.LabelAbove, "", "", nil) {
+					<select id={ prefix + "-window-onerror" } name="windowCheckOnError" class="select w-full">
+						<option value="proceed" selected?={ f.WindowOnError != scheduleOnErrorSkip }>Run anyway (fail open)</option>
+						<option value="skip" selected?={ f.WindowOnError == scheduleOnErrorSkip }>Skip this tick</option>
+					</select>
+				}
+			</div>
+			@form.FormControl(prefix+"-mode", "When more than one check is on", form.LabelAbove, "", "", nil) {
+				<select id={ prefix + "-mode" } name="conditionMode" class="select w-full">
+					<option value="all" selected?={ f.Mode != scheduleConditionModeAny }>All checks must hold</option>
+					<option value="any" selected?={ f.Mode == scheduleConditionModeAny }>Any check may hold</option>
+				</select>
+			}
+			@components.ToggleField("allowOverlap", "Allow overlapping runs", "Off (the default) keeps one run at a time: a tick that fires while the previous run is still going is skipped. On starts a parallel run instead.", f.AllowOverlap, nil)
+		</div>
+	</div>
+}
+
 // scheduleEditForm is the edit form (PRG → POST /schedules/:id/update).
 templ scheduleEditForm(a *ScheduledAgent, defs []AgentDefinitionSummary) {
+	{{ trigger := scheduleTriggerFromConfig(a) }}
 	@ui.Section("Edit schedule", ui.SectionProps{Margin: "mb-6", BodyClass: "memory-density-comfortable"}) {
 		<form class="flex flex-col gap-4" method="post" action={ templ.URL("/schedules/" + a.ID + "/update") } hx-disable="find button.memory-save-btn">
 			@form.FormControl("edit-sched-name", "Name", form.LabelAbove, "", "", nil) {
@@ -259,12 +340,13 @@ templ scheduleEditForm(a *ScheduledAgent, defs []AgentDefinitionSummary) {
 			@form.FormControl("edit-sched-prompt", "Prompt", form.LabelAbove, "The instructions each run executes. Empty uses the definition's system prompt.", "", nil) {
 				<textarea id="edit-sched-prompt" name="prompt" rows="3" class="textarea w-full resize-none">{ schedulePromptValue(a) }</textarea>
 			}
-			@form.FormControl("edit-sched-cron", "Cron schedule", form.LabelAbove, "5-field cron (min hour dom mon dow). Runs more often than every 15 minutes are rejected.", "", nil) {
+			@form.FormControl("edit-sched-cron", "Cron schedule", form.LabelAbove, scheduleCronHint, "", nil) {
 				<input id="edit-sched-cron" name="cronSchedule" type="text" required value={ a.CronSchedule } placeholder="0 8 * * *" class="input w-full font-mono"/>
 			}
 			@form.FormControl("edit-sched-def", "Agent definition", form.LabelAbove, "The agent that powers each run — its model, system prompt, and tools.", "", nil) {
 				@scheduleDefinitionSelect("edit-sched-def", defs, a.AgentDefinitionID)
 			}
+			@scheduleTriggerFields("edit-sched", trigger)
 			<label class="label flex w-full justify-between gap-3">
 				<span class="text-sm font-medium">Enabled</span>
 				<input id="edit-sched-enabled" name="enabled" type="checkbox" if a.Enabled { checked } class="checkbox"/>
@@ -291,7 +373,7 @@ templ scheduleRunsSection(runs []ScheduledAgentRun) {
 						@ui.IconSpan("lucide--activity", "size-4 shrink-0 text-muted-faint")
 						<div class="list-col-grow">
 							<div class="font-medium text-sm">{ scheduleRunTitle(r) }</div>
-							<div class="text-muted text-xs">{ scheduleRunSubtitle(r) }</div>
+							<div class="text-muted text-xs" data-testid="schedule-run-subtitle">{ scheduleRunSubtitle(r) }</div>
 						</div>
 						@ui.Badge(ui.BadgeProps{Label: workRunStatusLabel(r.Status), Variant: scheduleStatusIntent(&r.Status), Size: ui.BadgeSizeXS, Dot: true})
 						@ui.IconSpan("lucide--chevron-right", "size-4 shrink-0 text-muted-subtle")
@@ -394,12 +476,14 @@ templ scheduleCreateForm(defs []AgentDefinitionSummary, draft *scheduleDraft) {
 		defID := ""
 		enabled := true
 		errMsg := ""
+		trigger := defaultScheduleTriggerForm()
 		if draft != nil {
 			name = draft.Name
 			prompt = draft.Prompt
 			cron = draft.CronSchedule
 			defID = draft.AgentDefinitionID
 			enabled = draft.Enabled
+			trigger = draft.Trigger
 			errMsg = draft.Error
 		}
 		var defRef *string
@@ -421,12 +505,13 @@ templ scheduleCreateForm(defs []AgentDefinitionSummary, draft *scheduleDraft) {
 			@form.FormControl("sched-prompt", "Prompt", form.LabelAbove, "The instructions each run executes. Empty uses the definition's system prompt.", "", nil) {
 				<textarea id="sched-prompt" name="prompt" rows="4" placeholder="Summarize yesterday's notes and surface anything that needs my attention…" class="textarea w-full resize-none">{ prompt }</textarea>
 			}
-			@form.FormControl("sched-cron", "Cron schedule", form.LabelAbove, "5-field cron (min hour dom mon dow), e.g. 0 8 * * * for 08:00 daily. Runs more often than every 15 minutes are rejected.", "", nil) {
+			@form.FormControl("sched-cron", "Cron schedule", form.LabelAbove, scheduleCronHint, "", nil) {
 				<input id="sched-cron" name="cronSchedule" type="text" required value={ cron } placeholder="0 8 * * *" class="input w-full font-mono"/>
 			}
 			@form.FormControl("sched-def", "Agent definition", form.LabelAbove, "The agent that powers each run — its model, system prompt, and tools.", "", nil) {
 				@scheduleDefinitionSelect("sched-def", defs, defRef)
 			}
+			@scheduleTriggerFields("sched", trigger)
 			<label class="label flex w-full justify-between gap-3">
 				<span class="text-sm font-medium">Enabled on creation</span>
 				<input id="sched-enabled" name="enabled" type="checkbox" if enabled { checked } class="checkbox"/>

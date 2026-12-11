@@ -1,7 +1,10 @@
 package main
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -57,8 +60,13 @@ func decode[T any](t *testing.T, resp *http.Response) T {
 
 func seed(t *testing.T, base, repo string, files []seedFile) {
 	t.Helper()
+	seedAt(t, base, repo, "main", files)
+}
+
+func seedAt(t *testing.T, base, repo, ref string, files []seedFile) {
+	t.Helper()
 	resp := do(t, "POST", base+"/_control/reset", "", map[string]any{
-		"repo": repo, "ref": "main", "files": files,
+		"repo": repo, "ref": ref, "files": files,
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("seed status = %d", resp.StatusCode)
@@ -234,4 +242,99 @@ func TestStub_UnknownRepoAndRef(t *testing.T) {
 		t.Fatalf("unknown ref status = %d, want 404", resp.StatusCode)
 	}
 	_ = resp.Body.Close()
+}
+
+// TestStub_TarballServesSeededTree proves the codeload route the skill import's
+// tarball hop downloads: the seeded tree at the pinned ref comes back as a
+// gzipped tar under one wrapper directory, each file keeps its bytes and its
+// executable bit, the route requires the token, and an unseeded ref is 404.
+func TestStub_TarballServesSeededTree(t *testing.T) {
+	srv, _ := newTestStub(t)
+	const ref = "0123456789abcdef0123456789abcdef01234567"
+	seedAt(t, srv.URL, "acme/skills", ref, []seedFile{
+		{Path: "skills/hello/SKILL.md", Content: "---\nname: hello\n---\n\n# hi\n"},
+		{Path: "skills/hello/run.sh", Content: "#!/bin/sh\necho hello\n", Mode: 0o755},
+		{Path: "skills/hello/REFERENCE.md", Content: "# ref\n"},
+	})
+
+	resp := do(t, "GET", srv.URL+"/acme/skills/tar.gz/"+ref, "", nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("tarball without token status = %d, want 401", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+
+	resp = do(t, "GET", srv.URL+"/acme/skills/tar.gz/missing", "test-token", nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unseeded ref status = %d, want 404", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+
+	resp = do(t, "GET", srv.URL+"/acme/skills/tar.gz/"+ref, "test-token", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("tarball status = %d, want 200", resp.StatusCode)
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); ct != "application/x-gzip" {
+		t.Errorf("tarball content type = %q, want application/x-gzip", ct)
+	}
+
+	gz, err := gzip.NewReader(resp.Body)
+	if err != nil {
+		t.Fatalf("open tarball gzip: %v", err)
+	}
+	tr := tar.NewReader(gz)
+	modes := map[string]int64{}
+	contents := map[string]string{}
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read tarball: %v", err)
+		}
+		body, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatalf("read tarball entry %q: %v", hdr.Name, err)
+		}
+		modes[hdr.Name] = hdr.Mode
+		contents[hdr.Name] = string(body)
+	}
+
+	// Every entry lives under the one wrapper directory a codeload archive has.
+	const wrapper = "skills-" + ref + "/"
+	for name := range modes {
+		if !strings.HasPrefix(name, wrapper) {
+			t.Errorf("tarball entry %q is outside the wrapper %q", name, wrapper)
+		}
+	}
+	for _, path := range []string{"skills/hello/SKILL.md", "skills/hello/run.sh", "skills/hello/REFERENCE.md"} {
+		if _, ok := modes[wrapper+path]; !ok {
+			t.Errorf("tarball is missing %q", wrapper+path)
+		}
+	}
+	if got := modes[wrapper+"skills/hello/run.sh"]; got != 0o755 {
+		t.Errorf("run.sh mode in tarball = %#o, want 0755", got)
+	}
+	if got := modes[wrapper+"skills/hello/REFERENCE.md"]; got != 0o644 {
+		t.Errorf("REFERENCE.md mode in tarball = %#o, want 0644", got)
+	}
+	if got := contents[wrapper+"skills/hello/run.sh"]; got != "#!/bin/sh\necho hello\n" {
+		t.Errorf("run.sh bytes = %q", got)
+	}
+
+	// The tree reports the same split, so a plan and the tarball agree.
+	tree := decode[struct {
+		Tree []treeEntry `json:"tree"`
+	}](t, do(t, "GET", srv.URL+"/repos/acme/skills/git/trees/"+ref+"?recursive=1", "test-token", nil))
+	entryModes := map[string]string{}
+	for _, entry := range tree.Tree {
+		entryModes[entry.Path] = entry.Mode
+	}
+	if entryModes["skills/hello/run.sh"] != "100755" {
+		t.Errorf("run.sh tree mode = %q, want 100755", entryModes["skills/hello/run.sh"])
+	}
+	if entryModes["skills/hello/REFERENCE.md"] != "100644" {
+		t.Errorf("REFERENCE.md tree mode = %q, want 100644", entryModes["skills/hello/REFERENCE.md"])
+	}
 }

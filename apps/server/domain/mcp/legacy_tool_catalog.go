@@ -1279,10 +1279,14 @@ func staticGraphRelationshipToolDefinitions() []ToolDefinition {
 		{
 			Name:         "relationship-list",
 			OutputSchema: objectOutputSchema(),
-			Description:  "Query relationships with optional filters. Returns paginated list of relationships in the knowledge graph. Returns a slim object (id/type/key/name/labels); pass verbose=true for full metadata and field_strategy/full for properties.",
+			Description:  "Query relationships with optional filters. Returns a paginated list of relationships in the knowledge graph: the response carries has_more and next_cursor, and passing next_cursor back as cursor fetches the following page. Returns a slim object (id/type/key/name/labels); pass verbose=true for full metadata and field_strategy/full for properties.",
 			InputSchema: InputSchema{
 				Type: "object",
 				Properties: map[string]PropertySchema{
+					"cursor": {
+						Type:        "string",
+						Description: "Opaque pagination cursor from a previous response's next_cursor. Omit for the first page.",
+					},
 					"type": {
 						Type:        "string",
 						Description: "Optional filter by relationship type",

@@ -1300,26 +1300,7 @@ func (r *Repository) DeleteAssignment(ctx context.Context, projectID, assignment
 		if err != nil {
 			return apperror.ErrDatabase.WithInternal(err)
 		}
-		// A row is deleted only when no live assignment still installs the pack
-		// for this project: the update above retired this one, but the guard
-		// keeps a second live assignment (were one ever possible) from losing
-		// its own contribution.
-		if _, err := tx.NewRaw(`
-			DELETE FROM kb.project_object_schema_registry r
-			WHERE r.project_id = ?
-			  AND r.schema_id = ?
-			  AND r.superseded_at IS NULL
-			  AND NOT EXISTS (
-			      SELECT 1 FROM kb.project_schemas ps
-			      WHERE ps.project_id = r.project_id
-			        AND ps.schema_id = r.schema_id
-			        AND ps.removed_at IS NULL
-			        AND ps.active = true
-			  )
-		`, projectID, schemaID).Exec(ctx); err != nil {
-			return apperror.NewDatabase("remove the uninstalled pack's types", err)
-		}
-		return nil
+		return deleteAssignmentRegistryRowsTx(ctx, tx, projectID, schemaID)
 	})
 	if err != nil {
 		r.log.Error("failed to delete assignment", logger.Error(err))
@@ -1351,33 +1332,91 @@ func (r *Repository) GetActiveAssignment(ctx context.Context, projectID, schemaI
 // blueprint is the effective owner and no other applied blueprint still claims
 // the pack. Returns true when the assignment was removed, false when left in
 // place (manual, shared, or already removed).
+//
+// The retirement takes the same per-project type-tree lock and, when the
+// assignment is removed, drops the pack's live registry rows through
+// deleteAssignmentRegistryRowsTx. A blueprint unapply is the other uninstall
+// path: without this the retired assignment left the pack's types registered,
+// claimed by uq_object_schema_registry_project_type_lower, so a later install
+// of another pack declaring the same name collided (#2021, same lifecycle gap
+// as #1792 on the DELETE path).
 func (r *Repository) DeleteAssignmentIfOwned(ctx context.Context, projectID, schemaID, blueprintID string) (bool, error) {
-	res, err := r.db.NewRaw(`
-		UPDATE kb.project_schemas ps
-		SET removed_at = now(), active = false, updated_at = now()
-		WHERE ps.project_id = ? AND ps.schema_id = ? AND ps.removed_at IS NULL
-		  AND ps.source_blueprint_id IS NOT NULL
-		  AND (
-		      ps.source_blueprint_id = ?
-		      OR NOT EXISTS (
-		          SELECT 1 FROM kb.blueprint_applications bpa
-		          WHERE bpa.project_id = ps.project_id
-		            AND bpa.blueprint_id = ps.source_blueprint_id
-		            AND bpa.status = 'applied'
-		      )
-		  )
-		  AND NOT EXISTS (
-		      SELECT 1 FROM kb.blueprint_pack_claims bpc
-		      WHERE bpc.project_id = ps.project_id
-		        AND bpc.schema_id = ps.schema_id
-		  )
-	`, projectID, schemaID, blueprintID).Exec(ctx)
+	removed := false
+	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		// Same lock ordering as DeleteAssignment and AssignPackWithTypes: take
+		// the type-tree lock before touching project_schemas, or a concurrent
+		// uninstall and install of the same pack can deadlock on the row.
+		if err := LockTypeTree(ctx, tx, projectID); err != nil {
+			return err
+		}
+		res, err := tx.NewRaw(`
+			UPDATE kb.project_schemas ps
+			SET removed_at = now(), active = false, updated_at = now()
+			WHERE ps.project_id = ? AND ps.schema_id = ? AND ps.removed_at IS NULL
+			  AND ps.source_blueprint_id IS NOT NULL
+			  AND (
+			      ps.source_blueprint_id = ?
+			      OR NOT EXISTS (
+			          SELECT 1 FROM kb.blueprint_applications bpa
+			          WHERE bpa.project_id = ps.project_id
+			            AND bpa.blueprint_id = ps.source_blueprint_id
+			            AND bpa.status = 'applied'
+			      )
+			  )
+			  AND NOT EXISTS (
+			      SELECT 1 FROM kb.blueprint_pack_claims bpc
+			      WHERE bpc.project_id = ps.project_id
+			        AND bpc.schema_id = ps.schema_id
+			  )
+		`, projectID, schemaID, blueprintID).Exec(ctx)
+		if err != nil {
+			return apperror.ErrDatabase.WithInternal(err)
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			return nil
+		}
+		removed = true
+		return deleteAssignmentRegistryRowsTx(ctx, tx, projectID, schemaID)
+	})
 	if err != nil {
 		r.log.Error("failed to delete assignment if owned", logger.Error(err))
-		return false, apperror.ErrDatabase.WithInternal(err)
+		return false, err
 	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	return removed, nil
+}
+
+// deleteAssignmentRegistryRowsTx removes the live kb.project_object_schema_registry
+// rows a pack contributed, once its assignment has been retired in the same
+// transaction. Both uninstall paths (manual DELETE and blueprint unapply) call
+// it so a retired pack stops offering its types, instead of leaving rows that
+// keep the type name claimed by uq_object_schema_registry_project_type_lower
+// and visible to every registry read (#1792, #2021).
+//
+// The caller must hold the project's type-tree lock: this is a registry write.
+// Only rows no remaining live assignment installs go: the NOT EXISTS guard keeps
+// another live assignment of the same pack (were one ever possible) and the
+// schema_id predicate keeps a project-authored row (schema_id NULL) and another
+// pack's rows untouched. Sharing the guard across both paths is deliberate: the
+// definition of "still contributed" lives here, not in each retirement caller.
+// Cross-pack shared type names are tracked separately (#2020).
+func deleteAssignmentRegistryRowsTx(ctx context.Context, tx bun.Tx, projectID, schemaID string) error {
+	if _, err := tx.NewRaw(`
+		DELETE FROM kb.project_object_schema_registry r
+		WHERE r.project_id = ?
+		  AND r.schema_id = ?
+		  AND r.superseded_at IS NULL
+		  AND NOT EXISTS (
+		      SELECT 1 FROM kb.project_schemas ps
+		      WHERE ps.project_id = r.project_id
+		        AND ps.schema_id = r.schema_id
+		        AND ps.removed_at IS NULL
+		        AND ps.active = true
+		  )
+	`, projectID, schemaID).Exec(ctx); err != nil {
+		return apperror.NewDatabase("remove the uninstalled pack's types", err)
+	}
+	return nil
 }
 
 // packChecksum fingerprints a pack's definition so a content change is
