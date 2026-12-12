@@ -11,10 +11,11 @@ These tests run inside a Docker container where the `memory` binary is built fro
 | Variable | Default | Description |
 |---|---|---|
 | `MEMORY_TEST_SERVER` | `http://test-emergent-server:3002` | URL of the Memory API server the tests run against. In Docker Compose the compose-internal hostname is used automatically; override to point at a different server. |
-| `MEMORY_SERVER_IMAGE` | `ghcr.io/emergent-company/memory-server:latest` | Docker image used for the test server in the full-stack Docker Compose run. |
+| `MEMORY_SERVER_IMAGE` | `ghcr.io/emergent-company/memory-server:latest` | Docker image used for the test server in the full-stack Docker Compose run. `:latest` tracks releases, not `dev` — see [the compose image must be built from your checkout](#the-compose-server-image-must-be-built-from-your-checkout). |
 | `TEST_RUN` | _(none)_ | Optional `-run` filter passed to `go test`. Example: `TEST_RUN=TestCLIInstalled_Version`. Unset means "run everything" **only** when you invoke `go test` directly: the container entrypoint — reached through `run_tests.sh` as well as through CI — substitutes the CI allowlist, so a test that is not in it does not run there unless `TEST_RUN` selects it (see [CI](#ci)). |
 | `MEMORY_TEST_BLUEPRINTS_DIR` | _(none)_ | Directory holding the blueprint fixture corpora that `tests/blueprints` and `tests/tools` apply (one subdirectory per blueprint, e.g. `workspace-memory-blueprint`). The corpora are not part of this repo; when the variable is unset — or names a directory without the fixture — those suites skip instead of failing. |
 | `MEMORY_TEST_GITHUB_EGRESS` | _(none)_ | Declares that **the server under test** can reach GitHub, which `TestSkillsImport_GitHubSourceProvenanceRoundTrip` needs for a real `POST /api/skills/import`. Set it (any non-empty value) when the target stack has real egress, e.g. `MEMORY_TEST_GITHUB_EGRESS=1 MEMORY_TEST_SERVER=http://localhost:3012 go test -v ./tests/api/...`. Unset, the test skips before it makes a request; set, every non-expected status fails — no status code is read as "no egress", because on this endpoint a 404 is product behaviour (a scope the caller cannot see, or GitHub's 404 for an unknown repo/ref/misparsed source). The Docker Compose stack is hermetic (`GITHUB_API_BASE_URL` points at its GitHub stub), so it never sets this and the test skips there by design — product #1783 tracks the egress decision. |
+| `MEMORY_E2E_ALLOW_IMAGE_MISMATCH` | _(none)_ | Set to any value to let `task -d e2e server:start` run a server image whose OCI revision label names a different commit than `HEAD`. The check fails by default (#1786); the warning it prints is the reminder that the stack is not this checkout. |
 | `E2E_LITELLM_API_KEY` | `sk-test-reextraction-fixture` | Key the reextraction integration test passes when configuring a LiteLLM-backed provider. Override it when the target stack validates real virtual keys. |
 
 ## Local usage
@@ -22,7 +23,7 @@ These tests run inside a Docker container where the `memory` binary is built fro
 ### Prerequisites
 
 - Docker and Docker Compose
-- Access to pull `ghcr.io/emergent-company/memory-server:latest` (or set `MEMORY_SERVER_IMAGE`)
+- Access to pull `ghcr.io/emergent-company/memory-server:latest` (or set `MEMORY_SERVER_IMAGE`), or a local build of the server (see below) for unreleased API surface
 
 ### Full stack (server + tests)
 
@@ -31,6 +32,37 @@ These tests run inside a Docker container where the `memory` binary is built fro
 ```
 
 Spins up the Memory server container and the test runner container together. Test logs are written to `./test-logs/`.
+
+### The compose server image must be built from your checkout
+
+`task -d e2e server:start` (and therefore `test:compose`) runs the server from
+`MEMORY_SERVER_IMAGE`, defaulting to
+`ghcr.io/emergent-company/memory-server:latest`. That tag is **not** built from
+`dev`: only `publish-self-hosted-images.yml` publishes it, and its `latest`
+alias is gated on the default branch, which a tag push never satisfies — so
+`:latest` is the last release (or the last manual dispatch), not the current
+checkout. A host-run e2e of unreleased API surface then exercises old code: a
+route the checkout added is absent, the router answers `404`, and the failure
+reads like the feature is broken rather than the image being stale (#1786).
+
+`server:start` therefore compares the image's OCI revision label
+(`org.opencontainers.image.revision`) with `git rev-parse HEAD` and refuses to
+start a stack whose image records a different commit. Build the server from the
+tree instead:
+
+```bash
+task -d e2e server:build                       # tags memory-server:local
+MEMORY_SERVER_IMAGE=memory-server:local task -d e2e test:compose
+```
+
+`server:build` takes a few minutes the first time; the Go module and build
+caches make later builds incremental. An image without the label — one built by
+a plain `docker build --tag`, as CI's own jobs do — cannot be verified, so the
+check only warns. To run an older image on purpose, set
+`MEMORY_E2E_ALLOW_IMAGE_MISMATCH=1` and the refusal becomes a warning; an image
+that matches `HEAD` but has uncommitted `apps/server`/`apps/cli`/
+`deploy/self-hosted` changes is also warned about, because those changes are in
+neither.
 
 ### Tests only (against an existing server)
 
