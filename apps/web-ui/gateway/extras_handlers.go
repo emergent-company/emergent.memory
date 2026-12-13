@@ -51,10 +51,11 @@ func (s *Server) getSessionHistory(c echo.Context) error {
 		return c.JSON(http.StatusBadGateway, map[string]string{"error": "memory service unavailable"})
 	}
 	out.Items = renderHistoryHTML(out.Items)
-	// Annotate answered ask_user tool calls with the user's response so the
-	// client can keep the question widget and mark it answered. Non-fatal: on
-	// failure the history still renders, just without the answer highlight.
-	if items, aerr := injectQuestionAnswers(ctx, s.memory, out.Items); aerr == nil {
+	// Annotate ask_user tool calls with the question's lifecycle state and the
+	// user's response, so the client renders an interactive card only while the
+	// question is pending and a static record once it has been answered,
+	// cancelled or expired. Non-fatal: on failure the history still renders.
+	if items, aerr := injectQuestionState(ctx, s.memory, out.Items); aerr == nil {
 		out.Items = items
 	}
 	// Surface pending tool approvals (run paused awaiting a decision) so the
