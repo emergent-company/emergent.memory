@@ -757,7 +757,7 @@ func checkAuth(cfg *config.Config, configPath string) checkResult {
 
 	if creds.IsExpired() {
 		// Attempt silent refresh before giving up.
-		oauthClientID := auth.OAuthClientID()
+		oauthClientID := creds.OAuthClientID()
 		refreshed := false
 		if creds.RefreshToken != "" && creds.IssuerURL != "" {
 			if oidcConfig, err := auth.DiscoverOIDC(creds.IssuerURL); err == nil {
