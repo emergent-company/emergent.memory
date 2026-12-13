@@ -183,8 +183,8 @@ enum ChatTimelineHistory {
     private static func appendTool(_ context: Context, to rows: inout [TimelineItem]) {
         guard let toolName = context.item.toolName, !toolName.isEmpty else { return }
         if toolName == "ask_user",
-           let question = context.item.answeredQuestion(
-               id: context.id,
+           let question = context.item.recordedQuestion(
+               rowID: context.id,
                runID: context.runID,
                createdAt: context.createdAt
            )
@@ -315,22 +315,32 @@ enum ChatTimelineHistory {
 // MARK: - Recorded question cards
 
 extension HistoryItem {
-    /// An answered `ask_user` call as a question card, or nil for a plain tool
-    /// call. The gateway injects the user's answer at `tool_output.response`.
-    func answeredQuestion(id: String, runID: String?, createdAt: Date?) -> TimelineItem? {
+    /// A recorded `ask_user` call as a question card, or nil for a plain tool
+    /// call. A recorded call becomes a card as soon as its `tool_output` names
+    /// the agent question (`question_id`); the card is interactive while the
+    /// question is unanswered and renders the answer once the gateway injects
+    /// it at `tool_output.response`. A run parked on a question therefore keeps
+    /// its card on reload instead of collapsing to a tool chip.
+    ///
+    /// The card's `questionId` is the agent question id from `tool_output`, not
+    /// the tool-call row id: answering posts to
+    /// `/api/chat/questions/{questionId}`, so a row id would resume nothing.
+    func recordedQuestion(rowID: String, runID: String?, createdAt: Date?) -> TimelineItem? {
         guard let input = toolInput?.objectValue,
-              let answer = toolOutput?.objectValue?["response"]?.stringValue,
-              !answer.isEmpty,
+              let output = toolOutput?.objectValue,
+              let questionID = output["question_id"]?.stringValue,
+              !questionID.isEmpty,
               let question = input["question"]?.stringValue,
               !question.isEmpty
         else { return nil }
+        let answer = output["response"]?.stringValue
         let options = input["options"]?.arrayValue ?? []
         return TimelineItem(
-            id: id,
+            id: rowID,
             runID: runID,
             createdAt: createdAt,
             kind: .question(QuestionRequest(
-                questionId: id,
+                questionId: questionID,
                 question: question,
                 interactionType: QuestionInteractionType(wire: input["interaction_type"]?.stringValue),
                 options: options.compactMap { option in
@@ -346,7 +356,7 @@ extension HistoryItem {
                 },
                 placeholder: input["placeholder"]?.stringValue,
                 maxLength: input["max_length"]?.numberValue.map { Int($0) },
-                submittedAnswer: answer
+                submittedAnswer: answer?.isEmpty == false ? answer : nil
             ))
         )
     }

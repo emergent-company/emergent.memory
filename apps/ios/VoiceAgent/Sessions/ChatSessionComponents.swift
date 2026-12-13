@@ -18,6 +18,7 @@ struct ChatTranscriptView: View {
     let onHistoryApproval: (ApprovalRequest, ApprovalDecision) -> Void
     let onLiveApproval: (ApprovalRequest, ApprovalDecision) -> Void
     let onQuestion: (QuestionRequest, String) -> Void
+    let onHistoryQuestion: (QuestionRequest, String) -> Void
     let onSurfaceAction: (ChatUISurface, ChatUIAction) -> Void
 
     @Environment(ChatActivityStore.self) private var activity
@@ -43,6 +44,7 @@ struct ChatTranscriptView: View {
                         onQuestion: onQuestion,
                         onSurfaceAction: onSurfaceAction,
                         onHistoryApproval: onHistoryApproval,
+                        onHistoryQuestion: onHistoryQuestion,
                         isStreamingReply: activity.isGeneratingReply
                     )
 

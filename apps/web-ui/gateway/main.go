@@ -369,9 +369,10 @@ func main() {
 	// Device setup: NO auth — exchanges a one-time setup token (from the QR on
 	// the settings page) for a per-device API key.
 	e.POST("/api/setup", s.setupClient)
-	// OIDC sign-in (auth.go/oidc.go): /auth/login renders the sign-in page,
-	// /auth/start kicks off the OIDC redirect; /auth/callback and /auth/logout
-	// are public; both auth routes no-op to "/" in dev mode.
+	// OIDC sign-in (auth.go/oidc.go): /auth/login sends the browser straight
+	// into the OIDC redirect (no interstitial; the manual card is
+	// /auth/login?manual=1), /auth/start kicks off that redirect; /auth/callback
+	// and /auth/logout are public; both auth routes no-op to "/" in dev mode.
 	e.GET("/auth/login", s.authLogin)
 	e.GET("/auth/start", s.authStart)
 	e.GET("/auth/add", s.authAdd)

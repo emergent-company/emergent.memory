@@ -99,10 +99,11 @@ struct ChatTimelineTests {
     @Test func answeredAskUserBecomesAQuestionCardWithItsAnswer() throws {
         let json = """
         {"items": [
-          {"kind": "tool_call", "id": "q1", "run_id": "r1", "tool_name": "ask_user",
+          {"kind": "tool_call", "id": "call-1", "run_id": "r1", "tool_name": "ask_user",
            "tool_input": {"question": "Which one?", "interaction_type": "buttons",
                           "options": [{"label": "A", "value": "a"}]},
-           "tool_output": {"response": "a"}, "tool_status": "completed"}
+           "tool_output": {"question_id": "q1", "status": "pausing", "response": "a"},
+           "tool_status": "completed"}
         ]}
         """
         let history = try JSONDecoder().decode(ConversationHistory.self, from: Data(json.utf8))
@@ -113,10 +114,58 @@ struct ChatTimelineTests {
             Issue.record("answered ask_user is not a question row")
             return
         }
+        // The card answers the agent question, not the tool-call row.
+        #expect(request.questionId == "q1")
         #expect(request.question == "Which one?")
         #expect(request.options.map(\.value) == ["a"])
         #expect(request.submittedAnswer == "a")
         #expect(request.isAnswered)
+    }
+
+    /// A run parked on a question records its `ask_user` call before anyone
+    /// answers, so the transcript read back has a `question_id` and no
+    /// `response`. It must draw the interactive card, not a tool chip — the
+    /// reload after the question arrives is what used to collapse it.
+    @Test func pendingAskUserBecomesAnInteractiveQuestionCard() throws {
+        let json = """
+        {"items": [
+          {"kind": "tool_call", "id": "call-1", "run_id": "r1", "tool_name": "ask_user",
+           "tool_input": {"question": "Which one?", "interaction_type": "buttons",
+                          "options": [{"label": "A", "value": "a"}, {"label": "B", "value": "b"}]},
+           "tool_output": {"question_id": "q1", "status": "pausing"},
+           "tool_status": "completed"}
+        ]}
+        """
+        let history = try JSONDecoder().decode(ConversationHistory.self, from: Data(json.utf8))
+        let items = ChatTimelineHistory.items(from: history)
+
+        #expect(Fixture.labels(items) == ["question"])
+        guard case let .question(request) = try #require(items.first?.kind) else {
+            Issue.record("pending ask_user is not a question row")
+            return
+        }
+        #expect(request.questionId == "q1")
+        #expect(request.question == "Which one?")
+        #expect(request.options.map(\.value) == ["a", "b"])
+        #expect(request.submittedAnswer == nil)
+        #expect(!request.isAnswered)
+    }
+
+    /// An `ask_user` call that never produced a question (a validation error, an
+    /// old record with no `question_id`) stays a plain tool chip: a card with no
+    /// question id cannot resume anything.
+    @Test func askUserWithoutAQuestionIDStaysAToolChip() throws {
+        let json = """
+        {"items": [
+          {"kind": "tool_call", "id": "call-1", "run_id": "r1", "tool_name": "ask_user",
+           "tool_input": {"question": "Which one?"},
+           "tool_output": {"error": "invalid options"}, "tool_status": "error"}
+        ]}
+        """
+        let history = try JSONDecoder().decode(ConversationHistory.self, from: Data(json.utf8))
+        let items = ChatTimelineHistory.items(from: history)
+
+        #expect(Fixture.labels(items) == ["tool"])
     }
 
     // MARK: - 2. Reload without duplication
