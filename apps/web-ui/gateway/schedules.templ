@@ -199,7 +199,7 @@ templ ScheduleDetailPage(data scheduleDetailData) {
 			@scheduleDetailHeader(data.Agent)
 			@flashToasts(data.FlashMsg, data.FlashErr)
 			@scheduleDetailMeta(data.Agent, data.Defs, data.Runs)
-			@scheduleEditForm(data.Agent, data.Defs)
+			@scheduleEditForm(data.Agent, data.Defs, data.WorkSources)
 			@scheduleRunsSection(data.Runs)
 			@scheduleDangerZone(data.Agent)
 			@scheduleDeleteDialog(data.Agent)
@@ -282,7 +282,7 @@ templ scheduleTriggerFields(prefix string, f scheduleTriggerForm) {
 				<div class="grid gap-3 sm:grid-cols-2">
 					@form.FormControl(prefix+"-work-source", "Pending work source", form.LabelAbove, "", "", nil) {
 						<select id={ prefix + "-work-source" } name="workCheckSource" class="select w-full">
-							for _, s := range scheduleWorkSources {
+							for _, s := range f.workSourcesOrDefault() {
 								<option value={ s.Name } selected?={ s.Name == f.WorkSource }>{ s.Label }</option>
 							}
 						</select>
@@ -324,14 +324,25 @@ templ scheduleTriggerFields(prefix string, f scheduleTriggerForm) {
 					<option value="any" selected?={ f.Mode == scheduleConditionModeAny }>Any check may hold</option>
 				</select>
 			}
-			@components.ToggleField("allowOverlap", "Allow overlapping runs", "Off (the default) keeps one run at a time: a tick that fires while the previous run is still going is skipped. On starts a parallel run instead.", f.AllowOverlap, nil)
+			{{
+				overlapNote := "Off (the default) keeps one run at a time: a tick that fires while the previous run is still going is skipped. On starts a parallel run instead."
+				if f.MaxConcurrentRuns > 1 {
+					overlapNote = "This agent is stored with maxConcurrentRuns=" + strconv.Itoa(f.MaxConcurrentRuns) + ": memory allows up to " + strconv.Itoa(f.MaxConcurrentRuns) + " runs at once, and saves here preserve that number. Off still skips a tick once that many runs are active; On never suppresses an overlap."
+				}
+			}}
+			@components.ToggleField("allowOverlap", "Allow overlapping runs", overlapNote, f.AllowOverlap, nil)
 		</div>
 	</div>
 }
 
 // scheduleEditForm is the edit form (PRG → POST /schedules/:id/update).
-templ scheduleEditForm(a *ScheduledAgent, defs []AgentDefinitionSummary) {
-	{{ trigger := scheduleTriggerFromConfig(a) }}
+templ scheduleEditForm(a *ScheduledAgent, defs []AgentDefinitionSummary, workSources []scheduleWorkSourceOption) {
+	{{
+		trigger := scheduleTriggerFromConfig(a)
+		if len(workSources) > 0 {
+			trigger.WorkSources = workSources
+		}
+	}}
 	@ui.Section("Edit schedule", ui.SectionProps{Margin: "mb-6", BodyClass: "memory-density-comfortable"}) {
 		<form class="flex flex-col gap-4" method="post" action={ templ.URL("/schedules/" + a.ID + "/update") } hx-disable="find button.memory-save-btn">
 			@form.FormControl("edit-sched-name", "Name", form.LabelAbove, "", "", nil) {
@@ -458,17 +469,17 @@ templ scheduleDeleteDialog(a *ScheduledAgent) {
 // breadcrumb/title header and the create form. draft carries the submitted
 // values and error after a rejected save, so the form re-renders exactly what
 // the user typed instead of blanking (issue #239).
-templ SchedulesNewPage(defs []AgentDefinitionSummary, draft *scheduleDraft) {
+templ SchedulesNewPage(defs []AgentDefinitionSummary, draft *scheduleDraft, workSources []scheduleWorkSourceOption) {
 	@layout.Container(layout.ContainerLG, nil) {
 		@detailHeader(crumbsActive(nav.Crumbs("Schedules", "/schedules", "New schedule")), "", "New schedule", "A name, a prompt, and a cron expression — the linked agent definition supplies the model and tools.")
-		@scheduleCreateForm(defs, draft)
+		@scheduleCreateForm(defs, draft, workSources)
 	}
 }
 
 // scheduleCreateForm is the create form (PRG → POST /schedules). When draft is
 // non-nil the fields are prefilled from the prior (rejected) submission and the
 // error is shown inline.
-templ scheduleCreateForm(defs []AgentDefinitionSummary, draft *scheduleDraft) {
+templ scheduleCreateForm(defs []AgentDefinitionSummary, draft *scheduleDraft, workSources []scheduleWorkSourceOption) {
 	{{
 		name := ""
 		prompt := ""
@@ -485,6 +496,9 @@ templ scheduleCreateForm(defs []AgentDefinitionSummary, draft *scheduleDraft) {
 			enabled = draft.Enabled
 			trigger = draft.Trigger
 			errMsg = draft.Error
+		}
+		if len(workSources) > 0 {
+			trigger.WorkSources = workSources
 		}
 		var defRef *string
 		if defID != "" {
