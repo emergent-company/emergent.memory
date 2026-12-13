@@ -79,4 +79,28 @@ struct AgentGlyphTests {
         #expect(AgentTileMetrics.borderOpacity == 0.15)
         #expect(abs(AgentTileMetrics.glyphRatio * AgentTileMetrics.side - 19) < 0.001)
     }
+
+    /// A sub-chat row's tile is the mockup's compact variant, not the row tile
+    /// shrunk: `.childrow .av` is 28pt with a 9pt radius and a 15pt glyph, and
+    /// the numeral badge is a 13pt pill overhanging by 4pt under a 2pt page
+    /// ring.
+    @Test func theChildTileIsTheMockupsCompactVariant() {
+        #expect(AgentTileMetrics.childSide == 28)
+        #expect(abs(AgentTileMetrics.childCornerRatio * AgentTileMetrics.childSide - 9) < 0.001)
+        #expect(abs(AgentTileMetrics.childGlyphRatio * AgentTileMetrics.childSide - 15) < 0.001)
+        #expect(AgentTileMetrics.badgeMinWidth == 13)
+        #expect(AgentTileMetrics.badgeOverhang == 4)
+        #expect(AgentTileMetrics.badgeRing == 2)
+    }
+
+    /// The style carries the whole geometry, so a caller cannot pair the row
+    /// side with the child radius.
+    @Test func theTileStylesCarryTheirOwnGeometry() {
+        #expect(AgentTileStyle.row.side == AgentTileMetrics.side)
+        #expect(AgentTileStyle.row.cornerRatio == AgentTileMetrics.cornerRatio)
+        #expect(AgentTileStyle.row.glyphRatio == AgentTileMetrics.glyphRatio)
+        #expect(AgentTileStyle.child.side == AgentTileMetrics.childSide)
+        #expect(AgentTileStyle.child.cornerRatio == AgentTileMetrics.childCornerRatio)
+        #expect(AgentTileStyle.child.glyphRatio == AgentTileMetrics.childGlyphRatio)
+    }
 }

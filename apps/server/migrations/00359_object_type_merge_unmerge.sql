@@ -1,3 +1,11 @@
+-- Renumbered from 00358: dev carried two migrations at version 358 (this one and
+-- 00358_graph_object_type_retirement_guard.sql), which makes goose panic with
+-- "duplicate version 358 detected" before applying anything -- so no environment
+-- can have recorded this file under 358, and moving it to the next free version
+-- is the documented duplicate-version REPAIR. The DDL is idempotent
+-- (ADD COLUMN IF NOT EXISTS), so even a database that somehow did apply it
+-- re-runs it as a no-op. The fold for #2081 is 00360.
+--
 -- An object-type merge records itself in kb.object_type_merges so it can be
 -- undone, and the unmerge that undoes it has to record itself the same way: the
 -- operation moves every retyped object back, so "was this conversion already
