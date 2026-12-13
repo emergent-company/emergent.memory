@@ -168,6 +168,11 @@ func (h *SSEHandler) HandleSSEConnect(c *echo.Context) error {
 	if _, err := uuid.Parse(projectID); err != nil {
 		return apperror.ErrBadRequest.WithMessage("invalid project ID")
 	}
+	// The deployment project allowlist (#2035) is an MCP-wide boundary: an SSE
+	// route pinned to a project outside it must not open either.
+	if !h.svc.projectAllowed(projectID) {
+		return apperror.NewForbidden("project is not permitted by the MCP project allowlist")
+	}
 
 	// Generate session ID
 	sessionID := h.generateSessionID()
@@ -247,6 +252,11 @@ func (h *SSEHandler) HandleSSEMessage(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if _, err := uuid.Parse(projectID); err != nil {
 		return apperror.ErrBadRequest.WithMessage("invalid project ID")
+	}
+	// Re-check the deployment project allowlist (#2035) on every request, the
+	// same contract the unified transports enforce per tools/call.
+	if !h.svc.projectAllowed(projectID) {
+		return apperror.NewForbidden("project is not permitted by the MCP project allowlist")
 	}
 
 	sessionID := c.QueryParam("sessionId")

@@ -99,8 +99,9 @@ export async function login(page: Page): Promise<void> {
     );
   }
 
+  // /auth/login redirects straight into the OIDC flow (there is no interstitial
+  // card and no click), so this navigation lands on the IdP by itself.
   await page.goto(`${BASE_URL}/auth/login`);
-  await page.getByRole('link', { name: 'Sign in' }).click();
 
   await page.waitForURL(LOGIN_ORIGIN, { timeout: 30_000 });
 

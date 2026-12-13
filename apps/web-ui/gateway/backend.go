@@ -246,6 +246,14 @@ type MemoryBackend interface {
 	GetObjectHistory(ctx context.Context, objectID string) ([]GraphObject, error)
 	LookupGraphObjectByKey(ctx context.Context, typeFilter, key string) (*GraphObject, error)
 	ListGraphObjects(ctx context.Context, branchID, typeFilter string, ids []string) ([]GraphObject, error)
+	// ListGraphObjectsIncludingMerged lists the objects named by ids and also the
+	// canonical an id was absorbed into when the id itself has no object on the
+	// branch. A relationship clone written before merge-time endpoint resolution
+	// can still carry a branch-local endpoint; resolving it here renders the
+	// edge with the live entity's name and type instead of a bare "#id". The same
+	// lookup classifies the ids that exist but have no live HEAD, so their edges
+	// are hidden rather than rendered as a bare id (#2050).
+	ListGraphObjectsIncludingMerged(ctx context.Context, branchID string, ids []string) (*RelatedGraphObjects, error)
 	ListGraphRelationships(ctx context.Context, branchID string) ([]GraphRelationship, error)
 	GetObjectEdges(ctx context.Context, objectID string) ([]GraphRelationship, error)
 	GetSimilarObjects(ctx context.Context, objectID string, limit int) ([]SimilarObject, error)

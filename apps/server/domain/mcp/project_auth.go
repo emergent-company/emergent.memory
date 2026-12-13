@@ -19,6 +19,9 @@ import (
 // This method reconciles that claim against the same contract the middleware
 // enforces for the header/path-scoped routes (issue #868, the #864 class):
 //
+//   - Deployment project allowlist (issue #2035): when MCP_PROJECT_ALLOWLIST is
+//     set, only those projects are addressable at all; this check runs first so
+//     no credential class can widen past the operator's boundary.
 //   - Project-bound API tokens: the claimed project must match the token's bound
 //     project (RequireProjectTokenScope already bound the header; this closes the
 //     initialize-params bypass that could otherwise claim a foreign project).
@@ -43,6 +46,15 @@ func (s *Service) authorizeProjectClaim(ctx context.Context, user *auth.AuthUser
 	// user is guaranteed non-nil by RequireAuth (handlers call auth.MustGetUser).
 	if projectID == "" {
 		return nil
+	}
+	// 0. The deployment's optional project allowlist is the outer boundary
+	//    (issue #2035): organization membership alone lets an agent switch into
+	//    any project in the org, so a connector shared across many projects can
+	//    be steered into one the person never meant it to touch. It is checked
+	//    before the identity branches so no credential — bound token, OAuth
+	//    connector or session — can widen past it. Empty means unrestricted.
+	if !s.projectAllowed(projectID) {
+		return apperror.NewForbidden("project is not permitted by the MCP project allowlist")
 	}
 	if s.db == nil {
 		return nil

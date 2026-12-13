@@ -26,9 +26,10 @@ import (
 // Three host classes are stated once here so they cannot drift:
 //
 //  1. GitHub (fixed). The API hop goes to the deployment's GITHUB_API_BASE_URL
-//     (default api.github.com) and the tarball hop to codeload.github.com. No
-//     part of the caller's string can choose either host: it chooses
-//     owner/repo/ref/path, validated below.
+//     (default api.github.com) and the tarball hop to the deployment's
+//     GITHUB_CODELOAD_BASE_URL (default codeload.github.com). No part of the
+//     caller's string can choose either host: it chooses owner/repo/ref/path,
+//     validated below.
 //  2. Generic archive and well-known index (operator allowlist).
 //     SKILL_IMPORT_ALLOWED_HOSTS, empty by default, so both forms are refused
 //     until an operator names a host and no request is made for a refused one.
@@ -133,8 +134,9 @@ const AcceptedForms = "github:owner/repo[@ref][#path], https://github.com/owner/
 type HostClass string
 
 const (
-	// HostClassGitHub is the fixed GitHub API origin plus codeload.github.com. No
-	// caller string and no operator setting widens it.
+	// HostClassGitHub is the deployment's GitHub API origin plus its codeload
+	// origin (api.github.com and codeload.github.com unless the deployment
+	// overrides them). No caller string widens either.
 	HostClassGitHub HostClass = "github"
 	// HostClassOperatorAllowlist is SKILL_IMPORT_ALLOWED_HOSTS, empty by default.
 	HostClassOperatorAllowlist HostClass = "operator-allowlist"

@@ -11,6 +11,13 @@ import (
 
 // --- Schedules (scheduled agents) UI ---
 
+// scheduleCronHint is the cron field's help text. Memory rejects a cadence
+// below 15 minutes for an unconditional schedule, but 5 minutes for one that
+// declares a triggerCondition (agents.MinCronIntervalForConfig), so the hint
+// names both floors instead of letting a save be the way an operator discovers
+// the lower one.
+const scheduleCronHint = "5-field cron (min hour dom mon dow), e.g. 0 8 * * * for 08:00 daily. Minimum interval is 15 minutes — or 5 minutes when a run condition below is set."
+
 // uiSchedules renders the Schedules page: the list of scheduled agents with
 // run-now and edit actions. A failed list fetch renders the whole-page error
 // state; the agent-definition catalog is best-effort (a failure renders the
@@ -103,7 +110,12 @@ func (s *Server) uiSchedulesNew(c echo.Context) error {
 // always "definition" and agentDefinitionId is required — the schedule runs
 // the selected agent definition (memory resolves model/system-prompt/tools
 // through the FK).
-func scheduleFromForm(c echo.Context) (*ScheduledAgent, error) {
+//
+// base is the config already stored on the agent (nil on create). The form's
+// trigger-condition and concurrency fields are MERGED into it: memory's
+// UpdateAgent replaces config wholesale when the field is present, so sending a
+// freshly-built minimal object would drop every key the form does not model.
+func scheduleFromForm(c echo.Context, base map[string]any) (*ScheduledAgent, error) {
 	name := strings.TrimSpace(c.FormValue("name"))
 	cron := strings.TrimSpace(c.FormValue("cronSchedule"))
 	defID := strings.TrimSpace(c.FormValue("agentDefinitionId"))
@@ -119,6 +131,10 @@ func scheduleFromForm(c echo.Context) (*ScheduledAgent, error) {
 	if defID == "" {
 		return nil, fmt.Errorf("pick an agent definition — the schedule runs that agent")
 	}
+	trigger, err := scheduleTriggerFromForm(c)
+	if err != nil {
+		return nil, err
+	}
 	prompt := c.FormValue("prompt")
 	a := &ScheduledAgent{
 		StrategyType:      "definition",
@@ -128,6 +144,7 @@ func scheduleFromForm(c echo.Context) (*ScheduledAgent, error) {
 		Enabled:           c.FormValue("enabled") == "on",
 		TriggerType:       "schedule",
 		AgentDefinitionID: &defID,
+		Config:            trigger.applyTo(base),
 	}
 	if d := strings.TrimSpace(c.FormValue("description")); d != "" {
 		a.Description = &d
@@ -139,12 +156,12 @@ func scheduleFromForm(c echo.Context) (*ScheduledAgent, error) {
 // to memory and redirects back to the list, or re-renders the form with the
 // submitted values and the error when validation or memory rejects the write.
 func (s *Server) uiScheduleCreate(c echo.Context) error {
-	in, err := scheduleFromForm(c)
+	in, err := scheduleFromForm(c, nil)
 	if err != nil {
 		return s.renderScheduleCreate(c, scheduleDraftFromForm(c), err)
 	}
 	if _, err := s.memory.CreateScheduledAgent(c.Request().Context(), in); err != nil {
-		return s.renderScheduleCreate(c, scheduleDraftFromForm(c), userFacingError(err))
+		return s.renderScheduleCreate(c, scheduleDraftFromForm(c), scheduleWriteError(err))
 	}
 	return c.Redirect(http.StatusSeeOther, "/schedules?created=1")
 }
@@ -157,18 +174,23 @@ type scheduleDraft struct {
 	CronSchedule      string
 	AgentDefinitionID string
 	Enabled           bool
+	Trigger           scheduleTriggerForm
 	Error             string
 }
 
 // scheduleDraftFromForm reads the raw create-form values without validation, so
-// the re-rendered form keeps exactly what the user typed.
+// the re-rendered form keeps exactly what the user typed. The trigger section is
+// parsed leniently: when it is itself what failed validation, the partial result
+// (values assigned before the failing check) is what gets re-rendered.
 func scheduleDraftFromForm(c echo.Context) scheduleDraft {
+	trigger, _ := scheduleTriggerFromForm(c)
 	return scheduleDraft{
 		Name:              strings.TrimSpace(c.FormValue("name")),
 		Prompt:            c.FormValue("prompt"),
 		CronSchedule:      strings.TrimSpace(c.FormValue("cronSchedule")),
 		AgentDefinitionID: strings.TrimSpace(c.FormValue("agentDefinitionId")),
 		Enabled:           c.FormValue("enabled") == "on",
+		Trigger:           trigger,
 	}
 }
 
@@ -183,18 +205,44 @@ func (s *Server) renderScheduleCreate(c echo.Context, draft scheduleDraft, err e
 }
 
 // uiScheduleUpdate handles the edit form on the detail page (PRG). All form
-// fields are sent, so the update is a full replacement of the editable
-// fields.
+// fields are sent, so the update is a full replacement of the editable fields —
+// except config, which is merged into the agent's stored config (see
+// scheduleFromForm): the edit form cannot model a consolidation lane's
+// source/merge_cap/queue_limit, and UpdateAgent would otherwise drop them.
 func (s *Server) uiScheduleUpdate(c echo.Context) error {
+	ctx := c.Request().Context()
 	id := c.Param("id")
-	in, err := scheduleFromForm(c)
+	// Read the stored config first: it is the base the form's condition and
+	// overlap edits merge into.
+	existing, err := s.memory.GetScheduledAgent(ctx, id)
+	if err != nil {
+		return redirectWithError(c, "/schedules", scheduleWriteError(err))
+	}
+	in, err := scheduleFromForm(c, existing.Config)
 	if err != nil {
 		return redirectWithError(c, "/schedules", err)
 	}
-	if _, err := s.memory.UpdateScheduledAgent(c.Request().Context(), id, in); err != nil {
-		return redirectWithError(c, "/schedules", err)
+	if _, err := s.memory.UpdateScheduledAgent(ctx, id, in); err != nil {
+		return redirectWithError(c, "/schedules", scheduleWriteError(err))
 	}
 	return c.Redirect(http.StatusSeeOther, "/schedules?updated=1")
+}
+
+// scheduleWriteError turns a memory rejection of a schedule write into the copy
+// a form shows. A client-class (4xx) rejection carries actionable validation
+// text — "cron interval 5m is below minimum 15m", "unknown work source …" — and
+// that text is what the operator needs; a 5xx or transport failure stays
+// sanitized by userFacingError so no host or backend detail leaks into a page.
+func scheduleWriteError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if status := memoryStatus(err); status >= http.StatusBadRequest && status < http.StatusInternalServerError {
+		if msg := memoryHTTPErrorMessage(err); msg != "" {
+			return fmt.Errorf("%s", msg)
+		}
+	}
+	return userFacingError(err)
 }
 
 // uiScheduleDelete handles the delete confirm form on the detail page (PRG).
@@ -322,18 +370,52 @@ func scheduleRunTitle(r ScheduledAgentRun) string {
 }
 
 // scheduleRunSubtitle is the meta line for a run row: started/finished times
-// plus a short summary preview.
+// plus a short summary preview, or — for a skipped tick — why it was skipped.
 func scheduleRunSubtitle(r ScheduledAgentRun) string {
 	s := "started " + relTime(r.StartedAt)
 	if r.CompletedAt != nil && *r.CompletedAt != "" {
 		s += " · finished " + relTime(*r.CompletedAt)
 	}
-	if failure := runFailureText(r.Status, r.ErrorMessage, r.FailureClass, r.Summary); failure != "" {
+	if reason := scheduleRunSkipReason(r); reason != "" {
+		s += " · skipped: " + truncateRunes(reason, 70)
+	} else if failure := runFailureText(r.Status, r.ErrorMessage, r.FailureClass, r.Summary); failure != "" {
 		s += " · " + truncateRunes(failure, 60)
 	} else if p := scheduleRunSummary(r); p != "" {
 		s += " · " + p
 	}
 	return s
+}
+
+// scheduleRunSkipReason returns the trimmed skip reason of a skipped run, or ""
+// for a run that is not skipped or carries no reason. Memory populates
+// skipReason whenever a trigger condition (or a work lease) suppresses a tick,
+// e.g. "pending_work_min(consolidation_pairs)=0 (min 1)".
+func scheduleRunSkipReason(r ScheduledAgentRun) string {
+	if strings.ToLower(strings.TrimSpace(r.Status)) != "skipped" {
+		return ""
+	}
+	if r.SkipReason == nil {
+		return ""
+	}
+	return strings.TrimSpace(*r.SkipReason)
+}
+
+// scheduleLastSkipReason returns why the schedule's most recent run was
+// skipped, so the detail header can pair the "skipped" badge with its cause.
+// The agent DTO carries only lastRunStatus, so the reason is read from the runs
+// list (newest first); "" when the last run did not skip or the reason is gone
+// from the history window.
+func scheduleLastSkipReason(a *ScheduledAgent, runs []ScheduledAgentRun) string {
+	if a == nil || a.LastRunStatus == nil || strings.ToLower(*a.LastRunStatus) != "skipped" {
+		return ""
+	}
+	for _, r := range runs {
+		if strings.ToLower(strings.TrimSpace(r.Status)) != "skipped" {
+			continue
+		}
+		return scheduleRunSkipReason(r)
+	}
+	return ""
 }
 
 // scheduleRunSummary renders a short preview of a run's summary for the

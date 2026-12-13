@@ -183,15 +183,47 @@ func randomBase64URL(n int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// authLogin renders the standalone sign-in page (GET /auth/login). Its "Sign
-// in" action links to authStart, which runs the actual OIDC redirect. In dev
-// mode there is no session to protect, so it redirects back to the open UI.
+// authLogin is the sign-in entry point (GET /auth/login). An unauthenticated
+// visitor is sent straight into the OIDC redirect (authStart) — no interstitial
+// card and no click, because the identity provider owns the sign-in UI and
+// every internal redirect (requireSession, the OAuth consent page, invite
+// links, the error page) already names this route.
+//
+// The standalone card survives as a deliberate fallback at
+// /auth/login?manual=1 for the case where the automatic hop keeps failing (the
+// error page links to it): it offers one visible "Sign in" action pointing at
+// authStart again, plus the Sentry instrumentation the plain error page lacks.
+// In dev mode there is no session to protect, so it redirects to the open UI.
 func (s *Server) authLogin(c echo.Context) error {
 	if s.cfg.AuthMode != "session" {
 		return c.Redirect(http.StatusFound, "/")
 	}
-	render.RenderPage(c.Response().Writer, c.Request(), loginPage(s.cfg.SentryDSN, s.cfg.SentryEnvironment, s.cfg.SentryTracesSampleRate, s.cfg.SentryReplaySessionSampleRate, s.cfg.SentryReplayOnErrorSampleRate, safeLocalPath(c.QueryParam("return_to"))))
-	return nil
+	if c.QueryParam("manual") == "1" {
+		render.RenderPage(c.Response().Writer, c.Request(), loginPage(s.cfg.SentryDSN, s.cfg.SentryEnvironment, s.cfg.SentryTracesSampleRate, s.cfg.SentryReplaySessionSampleRate, s.cfg.SentryReplayOnErrorSampleRate, safeLocalPath(c.QueryParam("return_to"))))
+		return nil
+	}
+	target := authStartHref(safeLocalPath(c.QueryParam("return_to")))
+	// An htmx request cannot follow the redirect chain: /auth/login hops to
+	// /auth/start and then to the identity provider, which is cross-origin, so a
+	// 302 surfaces to htmx as a CORS/network error (htmx:error) and its swap
+	// guard never runs. Answer 200 with HX-Redirect instead — htmx turns that
+	// into a full-page navigation, so an in-place request whose session expired
+	// still lands on the sign-in page rather than failing silently.
+	if c.Request().Header.Get("HX-Request") != "" {
+		c.Response().Header().Set("HX-Redirect", target)
+		return c.NoContent(http.StatusOK)
+	}
+	return c.Redirect(http.StatusFound, target)
+}
+
+// authStartHref is the sign-in entry point's next hop: /auth/start, carrying a
+// post-login local return path when one was supplied. Shared by authLogin's
+// automatic redirect and the manual card's action so the two cannot drift.
+func authStartHref(returnTo string) string {
+	if returnTo == "" {
+		return "/auth/start"
+	}
+	return "/auth/start?return_to=" + url.QueryEscape(returnTo)
 }
 
 // authStart begins the OIDC authorization-code + PKCE flow: it stores a
@@ -584,7 +616,8 @@ func (s *Server) refreshSessionTokens(ctx context.Context, refreshToken string) 
 // authLogout clears the session (and any leftover oauth flow) cookie and then
 // redirects to Zitadel's RP-initiated logout (end_session) when an
 // end_session_endpoint is available, terminating the SSO session too; otherwise
-// it returns to the root. Local sign-out is unconditional and happens first, so
+// it lands on the manual sign-in card (session mode) or the root (dev mode) —
+// see logoutFallbackPath. Local sign-out is unconditional and happens first, so
 // it never depends on Zitadel being reachable. It signs out only the current
 // account (design D5): other accounts remain in the registry. The install-id
 // cookie is intentionally left in place so a re-login still sees the other
@@ -608,13 +641,34 @@ func (s *Server) authLogout(c echo.Context) error {
 	if target := s.endSessionRedirectURL(c, current); target != "" {
 		return c.Redirect(http.StatusFound, target)
 	}
-	return c.Redirect(http.StatusFound, "/")
+	return c.Redirect(http.StatusFound, s.logoutFallbackPath())
+}
+
+// logoutFallbackPath is where authLogout lands when RP-initiated logout is
+// unavailable (discovery failed, the IdP has no end_session_endpoint, or no
+// client id is configured).
+//
+// Session mode returns the manual sign-in card, never "/": "/" resolves a
+// session, and with the session just cleared it sends the visitor to
+// /auth/login, which in turn redirects straight into /auth/start → the IdP. A
+// discovery outage during sign-out would then silently re-establish the
+// session whenever the IdP still has one — "sign out" re-signing you in (#2107).
+// The manual card is the deliberate escape hatch that does not re-enter the IdP
+// until the user clicks "Sign in".
+//
+// Dev/API-key mode has no session to protect (and no IdP to re-enter), so the
+// root is the right landing and skips an extra hop through /auth/login.
+func (s *Server) logoutFallbackPath() string {
+	if s.cfg.AuthMode != "session" {
+		return "/"
+	}
+	return "/auth/login?manual=1"
 }
 
 // endSessionRedirectURL builds the Zitadel RP-initiated logout URL from the
 // discovered end_session_endpoint, or "" when it is unset or discovery fails
-// (the caller then falls back to "/"). id_token_hint is sent when the session
-// retained the id token; otherwise client_id alone identifies the relying
+// (the caller then falls back via logoutFallbackPath). id_token_hint is sent
+// when the session retained the id token; otherwise client_id alone identifies the relying
 // party. post_logout_redirect_uri is only added when PUBLIC_BASE_URL is set,
 // because Zitadel rejects (or logs) an unregistered redirect URI.
 func (s *Server) endSessionRedirectURL(c echo.Context, claims *sessionClaims) string {
@@ -637,10 +691,13 @@ func (s *Server) endSessionRedirectURL(c echo.Context, claims *sessionClaims) st
 }
 
 // oidcErrorPage renders a minimal HTML error page and aborts the request.
+// "Try again" restarts the OIDC redirect directly; the second link opens the
+// manual sign-in card (/auth/login?manual=1), because /auth/login itself now
+// redirects straight back into the flow that just failed.
 func oidcErrorPage(c echo.Context, status int, msg string) error {
 	body := "<!doctype html><html><head><meta charset=\"utf-8\"><title>Sign-in failed</title></head>" +
 		"<body><h1>Sign-in failed</h1><p>" + htmlEscape(msg) + "</p>" +
-		"<p><a href=\"/auth/login\">Try again</a></p></body></html>"
+		"<p><a href=\"/auth/start\">Try again</a> or <a href=\"/auth/login?manual=1\">sign in manually</a>.</p></body></html>"
 	return c.HTML(status, body)
 }
 

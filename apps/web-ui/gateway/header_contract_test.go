@@ -190,9 +190,8 @@ func TestRunPageHeaderKeepsTrailLinks(t *testing.T) {
 	}))
 
 	for _, want := range []string{
-		`href="/agents"`,            // the nav group comes first, as a link
-		`href="/schedules"`,         // trail root stays a link
-		`href="/schedules/sched_1"`, // trail leaf stays a link
+		`href="/agents"`,         // the agent is the run's parent, as a link
+		`href="/agents/sched_1"`, // trail leaf stays a link
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("run header missing %s in:\n%s", want, html)

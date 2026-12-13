@@ -98,6 +98,7 @@ export default defineConfig({
             { label: 'Documents', slug: 'user-guide/documents' },
             { label: 'Chat', slug: 'user-guide/chat' },
             { label: 'Agents', slug: 'user-guide/agents' },
+            { label: 'Agent Skills', slug: 'user-guide/agent-skills' },
             { label: 'Blueprints', slug: 'user-guide/blueprints' },
             { label: 'Branches', slug: 'user-guide/branches' },
             { label: 'Data Sources', slug: 'user-guide/datasources' },

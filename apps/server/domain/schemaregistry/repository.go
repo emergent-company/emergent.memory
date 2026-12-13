@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/uptrace/bun"
 
+	"github.com/emergent-company/emergent.memory/domain/graph"
 	"github.com/emergent-company/emergent.memory/domain/schemas"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
@@ -36,16 +37,54 @@ type Repository struct {
 	// registry create projects a catalogue parent's chain through the same code
 	// the reconciliation does instead of a second projection.
 	tree *TreeReconciler
+	// audit records schema mutations in the project journal. Optional: it is
+	// attached by the server's fx graph (journal.Module provides the sink) and
+	// absent in a CLI or a test that builds the repository by hand.
+	audit graph.EventSink
+	// enqueuer re-queues objects for embedding. A merge changes every retyped
+	// object's type, which is part of the embedding text, so the stored vectors
+	// are stale until it runs. Optional for the same reason as audit.
+	enqueuer graph.EmbeddingEnqueuer
+}
+
+// RepositoryOption attaches an optional dependency to a Repository. It exists so
+// the two side-effect sinks a merge needs can be wired by the fx graph without
+// making every caller (a CLI, a test) construct them.
+type RepositoryOption func(*Repository)
+
+// WithEventSink makes the repository record schema mutations through sink.
+func WithEventSink(sink graph.EventSink) RepositoryOption {
+	return func(r *Repository) { r.audit = sink }
+}
+
+// WithEmbeddingEnqueuer makes the repository re-queue retyped objects for
+// embedding.
+func WithEmbeddingEnqueuer(enqueuer graph.EmbeddingEnqueuer) RepositoryOption {
+	return func(r *Repository) { r.enqueuer = enqueuer }
+}
+
+// withOptions attaches optional dependencies to an existing repository. It is
+// the decorator's entry point: fx builds the repository, then the module hands it
+// the sinks the rest of the graph provides.
+func (r *Repository) withOptions(opts ...RepositoryOption) *Repository {
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r
 }
 
 // NewRepository creates a new schema registry repository
-func NewRepository(db bun.IDB, catalogue Catalogue) *Repository {
-	return &Repository{
+func NewRepository(db bun.IDB, catalogue Catalogue, opts ...RepositoryOption) *Repository {
+	r := &Repository{
 		db:             db,
 		catalogue:      catalogue,
 		catalogueNodes: catalogue.typeNodes(),
 		tree:           NewTreeReconciler(db, catalogue),
 	}
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r
 }
 
 // TypePropertyNames returns, for every object type registered in the project,
@@ -540,6 +579,11 @@ func (r *Repository) getRelationshipsForType(ctx context.Context, projectID, typ
 		return nil, nil, fmt.Errorf("failed to query memory schemas: %w", err)
 	}
 
+	liveEdgeTypes, retiredEdgeTypes, err := r.edgeTypeOfferings(ctx, projectID)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	outgoing := []RelationshipTypeInfo{}
 	incoming := []RelationshipTypeInfo{}
 	seenOutgoing := make(map[string]bool)
@@ -556,6 +600,9 @@ func (r *Repository) getRelationshipsForType(ctx context.Context, projectID, typ
 		}
 
 		for relType, schema := range schemas {
+			if edgeTypeSuppressed(relType, liveEdgeTypes, retiredEdgeTypes) {
+				continue
+			}
 			sourceTypes := schema.GetSourceTypes()
 			targetTypes := schema.GetTargetTypes()
 
@@ -1153,6 +1200,49 @@ func (r *Repository) DeleteType(ctx context.Context, projectID, typeName string)
 	})
 }
 
+// edgeTypeOfferings reads which relationship type names the project's edge
+// registry still offers. `kb.graph_schemas.relationship_type_schemas` is the pack
+// declaration and cannot be edited, so an edge retirement is expressed here: a
+// retired row's archived spelling suppresses the declared name, while a live row
+// with the same folded name keeps it (a re-declaration after a retirement is a
+// new type). This is the edge registry's counterpart to the object side's
+// pkg/typeretirement filter.
+func (r *Repository) edgeTypeOfferings(ctx context.Context, projectID string) (map[string]struct{}, []string, error) {
+	spellings, err := loadEdgeRegistrySpellings(ctx, r.db, projectID)
+	if err != nil {
+		return nil, nil, err
+	}
+	live := make(map[string]struct{}, len(spellings))
+	retired := make([]string, 0, len(spellings))
+	for _, spelling := range spellings {
+		folded := strings.ToLower(spelling.TypeName)
+		if spelling.SupersededAt == nil {
+			live[folded] = struct{}{}
+			continue
+		}
+		retired = append(retired, folded)
+	}
+	return live, retired, nil
+}
+
+// edgeTypeSuppressed reports whether a declared relationship type name is retired
+// and has no live re-declaration.
+func edgeTypeSuppressed(name string, live map[string]struct{}, retired []string) bool {
+	folded := strings.ToLower(strings.TrimSpace(name))
+	if folded == "" {
+		return false
+	}
+	if _, ok := live[folded]; ok {
+		return false
+	}
+	for _, archived := range retired {
+		if archived == folded || strings.HasPrefix(archived, folded+archiveInfix) {
+			return true
+		}
+	}
+	return false
+}
+
 // ListRelationshipTypes returns all relationship types from all active schemas for a project.
 func (r *Repository) ListRelationshipTypes(ctx context.Context, projectID string) ([]RelationshipTypeInfo, error) {
 	sql := `
@@ -1169,6 +1259,11 @@ func (r *Repository) ListRelationshipTypes(ctx context.Context, projectID string
 		return nil, fmt.Errorf("failed to query relationship types: %w", err)
 	}
 
+	liveEdgeTypes, retiredEdgeTypes, err := r.edgeTypeOfferings(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+
 	seen := make(map[string]bool)
 	out := []RelationshipTypeInfo{}
 	for _, row := range results {
@@ -1180,7 +1275,7 @@ func (r *Repository) ListRelationshipTypes(ctx context.Context, projectID string
 			continue
 		}
 		for name, schema := range schemas {
-			if seen[name] {
+			if seen[name] || edgeTypeSuppressed(name, liveEdgeTypes, retiredEdgeTypes) {
 				continue
 			}
 			seen[name] = true

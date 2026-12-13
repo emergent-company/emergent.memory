@@ -51,6 +51,45 @@ Upgrades: `memory upgrade`.
 
 Self-hosting details are in [`deploy/self-hosted/`](deploy/self-hosted/README.md).
 
+## Install the skills in your agent
+
+Memory ships eleven built-in `memory-*` skills that teach a coding agent how to
+use the platform. The fastest path needs no clone:
+
+```bash
+npx skills add api.memory.emergent-company.ai --skill 'memory-*' -g
+```
+
+Inside Claude Code, the same set is available from the plugin marketplace:
+
+```text
+/plugin marketplace add emergent-company/emergent.memory
+/plugin install memory@emergent-memory
+```
+
+From the repository (clones the monorepo, about 1.2 GB):
+
+```bash
+npx skills add emergent-company/emergent.memory
+```
+
+Without Node, the CLI embeds and installs the same catalog:
+
+```bash
+memory init                       # offers to install during project setup
+memory install-memory-skills      # into .agents/skills/ in the current directory
+memory install-memory-skills --global   # also into existing global agent dirs
+```
+
+`-g` and `--global` install for every project on the machine
+(`~/.agents/skills/`, plus `~/.claude/skills/` links for Claude Code); without
+them the skills land in the current project's `.agents/skills/`. Only the eleven
+built-in `memory-*` skills are published through these paths — curated
+third-party skills are not part of the public index.
+
+See [Install skills in your agent](https://docs.memory.emergent-company.ai/user-guide/agent-skills/)
+for every option and how to verify the install.
+
 ## Repository layout
 
 This is a monorepo:

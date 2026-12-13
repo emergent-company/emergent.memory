@@ -128,6 +128,15 @@ stay available, so an agent can inspect and switch before its first write. This
 closes the "agent silently wrote into whatever project the session defaulted
 to" failure mode; it is off by default.
 
+Organisation membership is otherwise the whole gate, so a member can switch into
+every project the organisation owns. Set `MCP_PROJECT_ALLOWLIST` to a
+comma-separated list of project UUIDs to narrow the session to those projects:
+`project` `action=use`, an initialize `project_id` and the per-request re-check
+all refuse a project outside the list (even one the caller is an org member of,
+and even a project-bound token's own project), and `project` `action=list`
+advertises only the listed projects. It is empty by default, which keeps
+organisation membership as the only gate; a malformed entry fails startup.
+
 ## Protocol Methods
 
 ### Core Methods

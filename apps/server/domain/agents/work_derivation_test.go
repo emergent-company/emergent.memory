@@ -3,20 +3,18 @@ package agents
 import (
 	"encoding/json"
 	"reflect"
-	"strings"
 	"testing"
 )
 
-// prodReviewReactionConfig is the reaction config the deployed `review`
-// definition carries today, authored directly on its runtime agent. Deriving it
-// from the definition's rules must reproduce it exactly: one reviewer lane per
-// pull request, woken when the lane is created and when a new head updates it.
-const prodReviewReactionConfig = `{
+// reviewLaneDerivedConfig is the reaction config an ordinary review-lane rule
+// derives: one lane per pull request per reviewer, woken when the lane is
+// created and when a new head updates it in place. Review is no longer a field
+// on the config — the rule's own conditions and its lane object type are the
+// whole registration.
+const reviewLaneDerivedConfig = `{
   "objectTypes": ["GitHubReviewLane"],
   "events": ["created", "updated"],
   "match": [{"path": "/status", "operator": "equals", "value": "ready"}],
-  "reviewer": true,
-  "reviewSubjectType": "GitHubPullRequest",
   "concurrencyStrategy": "skip"
 }`
 
@@ -43,19 +41,18 @@ func derivedJSON(t *testing.T, rc *ReactionConfig) map[string]any {
 	return reactionJSON(t, string(raw))
 }
 
-// TestDeriveReactionConfigReproducesProdReview pins the behaviour-preserving
-// move: the authored review rule derives the exact reaction config the source
-// review gate reads from the runtime agent today.
-func TestDeriveReactionConfigReproducesProdReview(t *testing.T) {
+// TestDeriveReactionConfigReviewLaneWakesOnUpdated pins the one signal that is
+// still producer-specific: a review lane is updated in place when a new head
+// lands, so the rule must subscribe to `updated` as well as `created`/`status_changed`.
+func TestDeriveReactionConfigReviewLaneWakesOnUpdated(t *testing.T) {
 	def := &AgentDefinition{WorkConfig: AgentWorkConfig{
 		ObjectRules: []AgentObjectRule{{
-			ObjectType: "GitHubReviewLane",
+			ObjectType: ReviewLaneObjectType,
 			Triggers:   []AgentWorkTrigger{{Status: "ready"}},
-			Review:     &AgentObjectRuleReview{SubjectType: "GitHubPullRequest"},
 		}},
 	}}
 	got := derivedJSON(t, DeriveReactionConfig(def))
-	want := reactionJSON(t, prodReviewReactionConfig)
+	want := reactionJSON(t, reviewLaneDerivedConfig)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("derived reaction config = %#v, want %#v", got, want)
 	}
@@ -101,30 +98,28 @@ func TestDeriveReactionConfig(t *testing.T) {
 		def := &AgentDefinition{WorkConfig: AgentWorkConfig{
 			ObjectRules: []AgentObjectRule{
 				{ObjectType: "GitHubIssue", Triggers: []AgentWorkTrigger{{Status: "ready"}}},
-				{ObjectType: "GitHubReviewLane", Triggers: []AgentWorkTrigger{{Status: "ready"}},
-					Review: &AgentObjectRuleReview{SubjectType: "GitHubPullRequest"}},
+				{ObjectType: ReviewLaneObjectType, Triggers: []AgentWorkTrigger{{Status: "ready"}}},
 			},
 		}}
 		rc := DeriveReactionConfig(def)
 		if rc == nil {
 			t.Fatal("expected a derived config")
 		}
-		if got, want := rc.ObjectTypes, []string{"GitHubIssue", "GitHubReviewLane"}; !reflect.DeepEqual(got, want) {
+		if got, want := rc.ObjectTypes, []string{"GitHubIssue", ReviewLaneObjectType}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("object types = %#v, want %#v", got, want)
 		}
 		if got, want := rc.Events, []ReactionEventType{EventTypeCreated, EventTypeStatusChanged, EventTypeUpdated}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("events = %#v, want %#v", got, want)
 		}
-		if !rc.Reviewer || rc.ReviewSubjectType != "GitHubPullRequest" {
-			t.Fatalf("reviewer registration lost: %+v", rc)
+		if rc.Reviewer || rc.ReviewSubjectType != "" || len(rc.ReviewMatch) != 0 {
+			t.Fatalf("review is not a rule concept, but the derived config carries %+v", rc)
 		}
 	})
 
-	t.Run("a review rule without a trigger derives nothing", func(t *testing.T) {
+	t.Run("a lane rule without a trigger derives nothing", func(t *testing.T) {
 		def := &AgentDefinition{WorkConfig: AgentWorkConfig{
 			ObjectRules: []AgentObjectRule{{
-				ObjectType: "GitHubReviewLane",
-				Review:     &AgentObjectRuleReview{SubjectType: "GitHubPullRequest"},
+				ObjectType: ReviewLaneObjectType,
 			}},
 		}}
 		if rc := DeriveReactionConfig(def); rc != nil {
@@ -142,85 +137,81 @@ func TestDeriveReactionConfig(t *testing.T) {
 	})
 }
 
-// TestValidateWorkRulesReview pins the review-block constraints: one reviewer
-// per definition (a reaction config carries one reviewer identity), a trigger to
-// wake it, a subject type, and only the match operators the gate evaluates.
-func TestValidateWorkRulesReview(t *testing.T) {
-	valid := func() *AgentDefinition {
-		return &AgentDefinition{WorkConfig: AgentWorkConfig{
-			ObjectRules: []AgentObjectRule{
-				{ObjectType: "GitHubIssue", Triggers: []AgentWorkTrigger{{Status: "ready"}}},
-				{ObjectType: "GitHubReviewLane", Triggers: []AgentWorkTrigger{{Status: "ready"}},
-					Review: &AgentObjectRuleReview{SubjectType: "GitHubPullRequest"}},
-			},
-		}}
+// TestAgentObjectRuleUnmarshalFoldsLegacyReview is the read alias for a stored
+// definition written before review became an ordinary rule: the `review` block's
+// conditions are folded into the rule's own Match so selection still works.
+func TestAgentObjectRuleUnmarshalFoldsLegacyReview(t *testing.T) {
+	const stored = `{
+		"objectType": "GitHubReviewLane",
+		"triggers": [{"status": "ready"}],
+		"match": [{"path": "/status", "operator": "equals", "value": "ready"}],
+		"review": {
+			"subjectType": "GitHubPullRequest",
+			"match": [{"path": "/draft", "operator": "equals", "value": "false"}]
+		}
+	}`
+	var rule AgentObjectRule
+	if err := json.Unmarshal([]byte(stored), &rule); err != nil {
+		t.Fatalf("unmarshal stored rule: %v", err)
 	}
-	if err := ValidateWorkRules(valid(), nil); err != nil {
-		t.Fatalf("valid review rule rejected: %v", err)
+	if rule.ObjectType != ReviewLaneObjectType {
+		t.Fatalf("object type = %q, want %q", rule.ObjectType, ReviewLaneObjectType)
 	}
+	want := []ReactionPropertyMatch{
+		{Path: "/status", Operator: "equals", Value: "ready"},
+		{Path: "/draft", Operator: "equals", Value: "false"},
+	}
+	if !reflect.DeepEqual(rule.Match, want) {
+		t.Fatalf("folded match = %#v, want %#v", rule.Match, want)
+	}
+}
 
-	badValue := valid()
-	badValue.WorkConfig.ObjectRules[1].Review.Match = []ReactionPropertyMatch{{Path: "/draft", Operator: "equals"}}
-	if err := ValidateWorkRules(badValue, nil); err == nil {
-		t.Fatal("an equals condition with no value must be rejected; it can never match")
-	}
-
-	two := valid()
-	two.WorkConfig.ObjectRules[0].Review = &AgentObjectRuleReview{SubjectType: "GitHubPullRequest"}
-	if err := ValidateWorkRules(two, nil); err == nil {
-		t.Fatal("a review rule on a non-lane object type must be rejected")
-	}
-
-	wrongType := &AgentDefinition{WorkConfig: AgentWorkConfig{
+// TestSelectsObject pins selection through a rule: the type and a declared
+// pickup trigger are required, and the rule's conditions must accept the item.
+func TestSelectsObject(t *testing.T) {
+	def := &AgentDefinition{WorkConfig: AgentWorkConfig{
 		ObjectRules: []AgentObjectRule{{
-			ObjectType: "Bug",
+			ObjectType: ReviewLaneObjectType,
 			Triggers:   []AgentWorkTrigger{{Status: "ready"}},
-			Review:     &AgentObjectRuleReview{SubjectType: "GitHubPullRequest"},
+			Match:      []ReactionPropertyMatch{{Path: "/draft", Operator: "equals", Value: "false"}},
 		}},
 	}}
-	err := ValidateWorkRules(wrongType, nil)
-	if err == nil || !strings.Contains(err.Error(), ReviewLaneObjectType) {
-		t.Fatalf("review rule on %q rejected with %v, want a %s lane-type error", "Bug", err, ReviewLaneObjectType)
+
+	cases := []struct {
+		name       string
+		objectType string
+		properties map[string]any
+		want       bool
+	}{
+		{"matching type and condition", ReviewLaneObjectType, map[string]any{"draft": "false"}, true},
+		{"condition fails", ReviewLaneObjectType, map[string]any{"draft": "true"}, false},
+		{"different type", "GitHubIssue", map[string]any{"draft": "false"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := def.SelectsObject(tc.objectType, tc.properties); got != tc.want {
+				t.Fatalf("SelectsObject(%q, %#v) = %v, want %v", tc.objectType, tc.properties, got, tc.want)
+			}
+		})
 	}
 
-	noTrigger := valid()
-	noTrigger.WorkConfig.ObjectRules[1].Triggers = nil
-	if err := ValidateWorkRules(noTrigger, nil); err == nil {
-		t.Fatal("a review rule with no trigger must be rejected")
-	}
-
-	noSubject := valid()
-	noSubject.WorkConfig.ObjectRules[1].Review = &AgentObjectRuleReview{}
-	if err := ValidateWorkRules(noSubject, nil); err == nil {
-		t.Fatal("a review rule with no subject type must be rejected")
-	}
-
-	badOp := valid()
-	badOp.WorkConfig.ObjectRules[1].Review.Match = []ReactionPropertyMatch{{Path: "/labels", Operator: "matches", Value: "bug"}}
-	if err := ValidateWorkRules(badOp, nil); err == nil {
-		t.Fatal("an unsupported review match operator must be rejected")
-	}
-
-	withMatch := valid()
-	withMatch.WorkConfig.ObjectRules[1].Review.Match = []ReactionPropertyMatch{
-		{Path: "/draft", Operator: "equals", Value: "false"},
-		{Path: "/callers", Operator: "exists"},
-	}
-	if err := ValidateWorkRules(withMatch, nil); err != nil {
-		t.Fatalf("valid review match rejected: %v", err)
+	noTrigger := &AgentDefinition{WorkConfig: AgentWorkConfig{
+		ObjectRules: []AgentObjectRule{{ObjectType: ReviewLaneObjectType}},
+	}}
+	if noTrigger.SelectsObject(ReviewLaneObjectType, nil) {
+		t.Fatal("a rule with no pickup trigger must select nothing")
 	}
 }
 
 // TestValidateWorkPickupForDefinitionDerivesRules guards the store path: a rules
 // definition with no explicit reaction config is validated against the config
-// its rules imply, so a reviewer registration cannot persist in a shape the
-// pickup path would refuse.
+// its rules imply, so a reviewer lane rule cannot persist in a shape the pickup
+// path would refuse.
 func TestValidateWorkPickupForDefinitionDerivesRules(t *testing.T) {
 	def := &AgentDefinition{WorkConfig: AgentWorkConfig{
 		ObjectRules: []AgentObjectRule{{
-			ObjectType: "GitHubReviewLane",
+			ObjectType: ReviewLaneObjectType,
 			Triggers:   []AgentWorkTrigger{{Status: "ready"}},
-			Review:     &AgentObjectRuleReview{SubjectType: "GitHubPullRequest"},
 		}},
 	}}
 	if err := ValidateWorkPickupForDefinition(def, nil); err != nil {

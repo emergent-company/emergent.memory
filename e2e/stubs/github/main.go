@@ -4,8 +4,15 @@
 // fetch, revision-based incremental sync, and version-on-update — without a
 // real repository, a real token, or network egress.
 //
-// It impersonates a *private* repo: every /repos and /user request requires the
-// configured bearer token and answers 401 Bad credentials otherwise.
+// It impersonates a *private* repo: every /repos, /user and tarball request
+// requires the configured token and answers 401 Bad credentials otherwise.
+// Both credential spellings GitHub accepts are recognised: "Bearer <token>" (the
+// REST API client) and "token <token>" (the codeload fetcher).
+//
+// It also serves the codeload tarball the skill-import endpoint downloads
+// (GITHUB_CODELOAD_BASE_URL), preserving each seeded file's executable bit, so a
+// pinned-commit install runs hermetically end to end — ref resolution through
+// GITHUB_API_BASE_URL and the tarball hop through GITHUB_CODELOAD_BASE_URL.
 //
 // GitHub-compatible routes:
 //
@@ -13,12 +20,13 @@
 //	GET /user/repos                                  repositories the token can see
 //	GET /repos/{owner}/{repo}/git/trees/{ref}        tree (recursive=1 supported)
 //	GET /repos/{owner}/{repo}/git/blobs/{sha}        base64 blob content
+//	GET /{owner}/{repo}/tar.gz/{ref}                 tarball (codeload contract)
 //	GET /healthz                                     200 "ok"
 //
 // Test-control routes (no auth; not part of the GitHub contract):
 //
-//	POST   /_control/reset   seed/replace a repository: {repo, ref, files:[{path,content}]}
-//	POST   /_control/files   upsert one file (new blob sha): {repo, ref?, path, content}
+//	POST   /_control/reset   seed/replace a repository: {repo, ref, files:[{path,content,mode?}]}
+//	POST   /_control/files   upsert one file (new blob sha): {repo, ref?, path, content, mode?}
 //	DELETE /_control/files   remove one file: {repo, ref?, path}
 //	GET    /_control/state   inspect a repository: ?repo=owner/name
 //
@@ -30,6 +38,9 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/hex"
@@ -50,6 +61,14 @@ const (
 	defaultToken = "e2e-github-token"
 )
 
+// repoFile is one seeded file: its bytes and the unix mode the tree and the
+// tarball report. Only the executable bit is meaningful, matching the two modes
+// a skill store can hold (0644 and 0755).
+type repoFile struct {
+	content string
+	mode    int64
+}
+
 // repository is one seeded fake repository. files is keyed by ref, then by
 // repository-relative path. blobs maps a git blob SHA to its content so a blob
 // can be fetched by revision id exactly as GitHub serves it.
@@ -57,7 +76,7 @@ type repository struct {
 	fullName      string
 	private       bool
 	defaultBranch string
-	files         map[string]map[string]string
+	files         map[string]map[string]repoFile
 	blobs         map[string]string
 }
 
@@ -123,6 +142,13 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// /{owner}/{repo}/tar.gz/{ref...} — the codeload tarball route. A ref may
+	// contain '/', so the remaining segments are joined back into one ref.
+	if len(segments) >= 4 && segments[2] == "tar.gz" {
+		s.serveTarball(w, r, segments[0]+"/"+segments[1], strings.Join(segments[3:], "/"))
+		return
+	}
+
 	writeGitHubError(w, http.StatusNotFound, "Not Found")
 }
 
@@ -177,10 +203,10 @@ func (s *stub) serveTree(w http.ResponseWriter, repo *repository, ref string) {
 
 	entries := make([]treeEntry, 0, len(files))
 	seenDirs := map[string]bool{}
-	for path, content := range files {
+	for path, file := range files {
 		entries = append(entries, treeEntry{
-			Path: path, Mode: "100644", Type: "blob",
-			SHA: blobSHA(content), Size: int64(len(content)),
+			Path: path, Mode: gitMode(file.mode), Type: "blob",
+			SHA: blobSHA(file.content), Size: int64(len(file.content)),
 		})
 		for dir := parentDir(path); dir != ""; dir = parentDir(dir) {
 			if seenDirs[dir] {
@@ -214,6 +240,84 @@ func (s *stub) serveBlob(w http.ResponseWriter, repo *repository, sha string) {
 		"encoding": "base64",
 		"content":  wrapBase64(base64.StdEncoding.EncodeToString([]byte(content))),
 	})
+}
+
+// serveTarball answers GET /{owner}/{repo}/tar.gz/{ref}: the seeded tree at ref
+// as a gzipped tar, wrapped in one "<repo>-<ref>/" directory exactly as a
+// codeload archive is. Each file keeps its seeded mode, so an executable file
+// survives the round trip. A ref that was never seeded is 404, like an unknown
+// branch on GitHub.
+func (s *stub) serveTarball(w http.ResponseWriter, r *http.Request, fullName, ref string) {
+	if r.Method != http.MethodGet {
+		writeGitHubError(w, http.StatusMethodNotAllowed, "GET required")
+		return
+	}
+
+	s.mu.Lock()
+	repo, ok := s.repos[fullName]
+	var files map[string]repoFile
+	if ok {
+		files, ok = repo.files[ref]
+	}
+	var (
+		payload []byte
+		err     error
+	)
+	if ok {
+		_, repoName, _ := strings.Cut(fullName, "/")
+		wrapper := repoName + "-" + strings.ReplaceAll(ref, "/", "-")
+		payload, err = buildTarGz(wrapper, files)
+	}
+	s.mu.Unlock()
+
+	if !ok {
+		writeGitHubError(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	if err != nil {
+		writeGitHubError(w, http.StatusInternalServerError, "failed to build archive: "+err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-gzip")
+	_, _ = w.Write(payload)
+}
+
+// buildTarGz renders files as a gzipped tar under wrapper, the single top-level
+// directory codeload archives carry. Entries are written in path order and with
+// a zero modification time, so the same seeded tree always produces the same
+// bytes.
+func buildTarGz(wrapper string, files map[string]repoFile) ([]byte, error) {
+	paths := make([]string, 0, len(files))
+	for path := range files {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, path := range paths {
+		file := files[path]
+		hdr := &tar.Header{
+			Name:     wrapper + "/" + path,
+			Mode:     file.mode,
+			Size:     int64(len(file.content)),
+			Typeflag: tar.TypeReg,
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return nil, err
+		}
+		if _, err := tw.Write([]byte(file.content)); err != nil {
+			return nil, err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return nil, err
+	}
+	if err := gz.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func (s *stub) listRepos(w http.ResponseWriter) {
@@ -256,9 +360,12 @@ func (s *stub) serveControl(w http.ResponseWriter, r *http.Request, rest []strin
 	}
 }
 
+// seedFile is one file in a control request. Mode is optional and defaults to
+// 0644; a mode with any executable bit becomes 0755.
 type seedFile struct {
 	Path    string `json:"path"`
 	Content string `json:"content"`
+	Mode    int64  `json:"mode,omitempty"`
 }
 
 func (s *stub) controlReset(w http.ResponseWriter, r *http.Request) {
@@ -291,7 +398,7 @@ func (s *stub) controlReset(w http.ResponseWriter, r *http.Request) {
 		fullName:      req.Repo,
 		private:       true,
 		defaultBranch: ref,
-		files:         map[string]map[string]string{ref: {}},
+		files:         map[string]map[string]repoFile{ref: {}},
 		blobs:         map[string]string{},
 	}
 	out := make([]map[string]any, 0, len(req.Files))
@@ -300,7 +407,7 @@ func (s *stub) controlReset(w http.ResponseWriter, r *http.Request) {
 		if path == "" {
 			continue
 		}
-		repo.files[ref][path] = f.Content
+		repo.files[ref][path] = repoFile{content: f.Content, mode: normalizeFileMode(f.Mode)}
 		sha := blobSHA(f.Content)
 		repo.blobs[sha] = f.Content
 		out = append(out, map[string]any{"path": path, "sha": sha})
@@ -320,6 +427,7 @@ func (s *stub) controlFiles(w http.ResponseWriter, r *http.Request) {
 			Ref     string `json:"ref"`
 			Path    string `json:"path"`
 			Content string `json:"content"`
+			Mode    int64  `json:"mode"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"message": "invalid body: " + err.Error()})
@@ -343,9 +451,19 @@ func (s *stub) controlFiles(w http.ResponseWriter, r *http.Request) {
 			ref = repo.defaultBranch
 		}
 		if _, ok := repo.files[ref]; !ok {
-			repo.files[ref] = map[string]string{}
+			repo.files[ref] = map[string]repoFile{}
 		}
-		repo.files[ref][path] = req.Content
+		// A content update keeps the file's current mode unless the caller
+		// sets one, so "edit this file" does not silently drop its executable
+		// bit.
+		mode := int64(0o644)
+		if existing, ok := repo.files[ref][path]; ok {
+			mode = existing.mode
+		}
+		if req.Mode != 0 {
+			mode = normalizeFileMode(req.Mode)
+		}
+		repo.files[ref][path] = repoFile{content: req.Content, mode: mode}
 		sha := blobSHA(req.Content)
 		repo.blobs[sha] = req.Content
 		writeJSON(w, http.StatusOK, map[string]any{"repo": req.Repo, "ref": ref, "path": path, "sha": sha})
@@ -400,17 +518,27 @@ func (s *stub) controlState(w http.ResponseWriter, r *http.Request) {
 		ref = repo.defaultBranch
 	}
 	files := make([]map[string]any, 0, len(repo.files[ref]))
-	for path, content := range repo.files[ref] {
-		files = append(files, map[string]any{"path": path, "sha": blobSHA(content), "content": content})
+	for path, file := range repo.files[ref] {
+		files = append(files, map[string]any{
+			"path": path, "sha": blobSHA(file.content), "content": file.content, "mode": file.mode,
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"repo": repo.fullName, "ref": ref, "private": repo.private, "files": files,
 	})
 }
 
+// authorized accepts both credential spellings GitHub does: "Bearer <token>"
+// (the REST API client) and "token <token>" (the codeload fetcher). A missing
+// header or any other scheme is not authorized.
 func (s *stub) authorized(r *http.Request) bool {
-	got := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer"))
-	return got == s.token
+	header := strings.TrimSpace(r.Header.Get("Authorization"))
+	for _, prefix := range []string{"Bearer ", "token "} {
+		if got, ok := strings.CutPrefix(header, prefix); ok {
+			return strings.TrimSpace(got) == s.token
+		}
+	}
+	return false
 }
 
 func (s *stub) getRepo(fullName string) (*repository, bool) {
@@ -437,6 +565,24 @@ func pathSegments(escapedPath string) []string {
 	return out
 }
 
+// normalizeFileMode reduces a seeded mode to the two a skill store can hold. A
+// mode with any executable bit is 0755; everything else (including an omitted
+// mode) is a plain 0644 file.
+func normalizeFileMode(mode int64) int64 {
+	if mode&0o111 != 0 {
+		return 0o755
+	}
+	return 0o644
+}
+
+// gitMode is the tree-entry mode string for a file mode.
+func gitMode(mode int64) string {
+	if mode&0o111 != 0 {
+		return "100755"
+	}
+	return "100644"
+}
+
 // blobSHA returns the git blob object id for content, matching `git hash-object`.
 func blobSHA(content string) string {
 	h := sha1.New()
@@ -446,14 +592,14 @@ func blobSHA(content string) string {
 }
 
 // treeSHA derives a stable tree id from a directory's direct children.
-func treeSHA(dir string, files map[string]string) string {
+func treeSHA(dir string, files map[string]repoFile) string {
 	type child struct{ name, sha string }
 	var children []child
 	prefix := ""
 	if dir != "" {
 		prefix = dir + "/"
 	}
-	for path, content := range files {
+	for path, file := range files {
 		if !strings.HasPrefix(path, prefix) {
 			continue
 		}
@@ -461,7 +607,7 @@ func treeSHA(dir string, files map[string]string) string {
 		if strings.Contains(rest, "/") {
 			continue // not a direct child
 		}
-		children = append(children, child{name: rest, sha: blobSHA(content)})
+		children = append(children, child{name: rest, sha: blobSHA(file.content)})
 	}
 	sort.Slice(children, func(i, j int) bool { return children[i].name < children[j].name })
 

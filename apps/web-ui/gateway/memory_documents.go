@@ -31,6 +31,11 @@ type Document struct {
 	ProcessingStatus     string `json:"processingStatus"`
 	ObjectsCreated       int    `json:"objectsCreated"`
 	RelationshipsCreated int    `json:"relationshipsCreated"`
+	// ConversionStatus/ConversionError report the parsing pipeline's outcome.
+	// ConversionError carries the specific reason a conversion failed, which the
+	// document page shows instead of a bare "Conversion failed" badge (#2083).
+	ConversionStatus string `json:"conversionStatus,omitempty"`
+	ConversionError  string `json:"conversionError,omitempty"`
 	// Version is the document's version number: 1 for an original, N for the
 	// Nth revision of a source document.
 	Version int `json:"version"`

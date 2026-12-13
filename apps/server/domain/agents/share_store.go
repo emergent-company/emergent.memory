@@ -761,18 +761,17 @@ func (r *Repository) ListPausedShareRuns(ctx context.Context) ([]shareReapCandid
 	return out, nil
 }
 
-// ListAnsweredQuestionsForSession returns the questions whose run belongs to
-// the given session and that carry a non-empty response, so the full-timeline
-// transcript can annotate each answered ask_user tool call with the end user's
-// answer. Cancelled/expired questions have no response and are excluded.
-func (r *Repository) ListAnsweredQuestionsForSession(ctx context.Context, sessionID string) ([]*AgentQuestion, error) {
+// ListQuestionsForSession returns every question whose run belongs to the given
+// session, so the full-timeline transcript can annotate each ask_user tool call
+// with the question's lifecycle state and, when answered, the end user's answer.
+// Both are needed: a cancelled/expired question has no response, so only the
+// status distinguishes it from one still awaiting input (#2097).
+func (r *Repository) ListQuestionsForSession(ctx context.Context, sessionID string) ([]*AgentQuestion, error) {
 	var questions []*AgentQuestion
 	err := r.db.NewSelect().
 		Model(&questions).
 		Join("JOIN kb.agent_runs AS ar ON ar.id = aq.run_id").
 		Where("ar.session_id = ?", sessionID).
-		Where("aq.response IS NOT NULL").
-		Where("aq.response <> ''").
 		Order("aq.created_at ASC").
 		Scan(ctx)
 	if err != nil {

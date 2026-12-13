@@ -552,11 +552,17 @@ func enrichToolItem(data []byte) []byte {
 	return out
 }
 
-// injectQuestionAnswers annotates answered ask_user tool calls with the user's
-// response (tool_output.response). It collects question ids from the timeline,
-// looks them up in one ListAgentQuestions call, and injects them so the client
-// can keep the question widget and mark it answered.
-func injectQuestionAnswers(ctx context.Context, mem MemoryBackend, items []json.RawMessage) ([]json.RawMessage, error) {
+// injectQuestionState annotates ask_user tool calls with the question's
+// lifecycle state. It collects question ids from the timeline, looks them up in
+// one ListAgentQuestions call, and injects that state plus the user's response
+// (tool_output.response). A client must render an interactive card only while
+// the question is pending: a cancelled or expired question has no response, so
+// "no answer yet" cannot tell it apart from one still awaiting input (#2097).
+//
+// The state is written to `question_status`, not `status`: the ask_user tool's
+// own output already carries a `status` ("pausing"), which describes the tool
+// call, not the question's lifecycle.
+func injectQuestionState(ctx context.Context, mem MemoryBackend, items []json.RawMessage) ([]json.RawMessage, error) {
 	ids := make(map[string]bool)
 	for _, item := range items {
 		var m map[string]any
@@ -582,11 +588,9 @@ func injectQuestionAnswers(ctx context.Context, mem MemoryBackend, items []json.
 	if err != nil {
 		return items, err
 	}
-	responses := make(map[string]string, len(questions))
+	states := make(map[string]AgentQuestionItem, len(questions))
 	for _, q := range questions {
-		if q.Response != nil && *q.Response != "" {
-			responses[q.ID] = *q.Response
-		}
+		states[q.ID] = q
 	}
 	out := make([]json.RawMessage, len(items))
 	for i, item := range items {
@@ -606,11 +610,17 @@ func injectQuestionAnswers(ctx context.Context, mem MemoryBackend, items []json.
 			continue
 		}
 		qid, _ := toolOut["question_id"].(string)
-		answer, ok := responses[qid]
-		if qid == "" || !ok {
+		if qid == "" {
 			continue
 		}
-		toolOut["response"] = answer
+		q, ok := states[qid]
+		if !ok {
+			continue
+		}
+		toolOut["question_status"] = q.Status
+		if q.Response != nil && *q.Response != "" {
+			toolOut["response"] = *q.Response
+		}
 		if re, err := marshalNoEscape(m); err == nil {
 			out[i] = re
 		}

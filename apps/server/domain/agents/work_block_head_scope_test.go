@@ -15,6 +15,7 @@ func TestHeadScopedFailureClass(t *testing.T) {
 		FailureClassNoArtifact,
 		FailureClassRetryable,
 		FailureClassTimeout,
+		FailureClassStepWatchdog,
 	} {
 		require.True(t, headScopedFailureClass(class), "%s describes one run against one head", class)
 	}

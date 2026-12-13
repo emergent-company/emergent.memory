@@ -71,10 +71,11 @@ func TestGitHubIssueStartAllowed(t *testing.T) {
 		return &agents.AgentDefinition{WorkConfig: agents.AgentWorkConfig{ObjectRules: rules}}
 	}
 	tests := []struct {
-		name string
-		def  *agents.AgentDefinition
-		lane string
-		want bool
+		name  string
+		def   *agents.AgentDefinition
+		lane  string
+		props map[string]any
+		want  bool
 	}{
 		{name: "no definition starts nothing", def: nil, lane: GitHubIssueInitialStatus},
 		{name: "no definition starts nothing in ready", def: nil, lane: GitHubIssueReadyStatus},
@@ -89,6 +90,30 @@ func TestGitHubIssueStartAllowed(t *testing.T) {
 		{name: "other type only does not start issues", def: def(rule("GitHubReviewLane", "ready")), lane: GitHubIssueInitialStatus},
 		{name: "other type only does not start issues in ready", def: def(rule("GitHubReviewLane", "ready")), lane: GitHubIssueReadyStatus},
 		{name: "rule without triggers starts nothing", def: def(rule("GitHubIssue")), lane: GitHubIssueReadyStatus},
+		// The rule's conditions are part of the start decision: an issue that
+		// fails them is not claimed or routed at ingest, because the reconciler
+		// would skip it and leave a claimed-but-never-run board card.
+		{
+			name: "condition that matches starts the item",
+			def: def(agents.AgentObjectRule{
+				ObjectType: "GitHubIssue",
+				Triggers:   []agents.AgentWorkTrigger{{Status: "ready"}},
+				Match:      []agents.ReactionPropertyMatch{{Path: "repo", Operator: "equals", Value: "acme/widgets"}},
+			}),
+			lane:  GitHubIssueReadyStatus,
+			props: map[string]any{"repo": "acme/widgets"},
+			want:  true,
+		},
+		{
+			name: "condition that rejects does not start the item",
+			def: def(agents.AgentObjectRule{
+				ObjectType: "GitHubIssue",
+				Triggers:   []agents.AgentWorkTrigger{{Status: "ready"}},
+				Match:      []agents.ReactionPropertyMatch{{Path: "repo", Operator: "equals", Value: "acme/widgets"}},
+			}),
+			lane:  GitHubIssueReadyStatus,
+			props: map[string]any{"repo": "other/project"},
+		},
 		// Legacy definitions keep the agent-level triggerStatuses behaviour, which
 		// defaults to the ready lane — unchanged for a project with no per-type
 		// rules.
@@ -98,7 +123,7 @@ func TestGitHubIssueStartAllowed(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := githubIssueStartAllowed(tc.def, tc.lane); got != tc.want {
+			if got := githubIssueStartAllowed(tc.def, tc.lane, tc.props); got != tc.want {
 				t.Fatalf("githubIssueStartAllowed(lane=%q) = %v, want %v", tc.lane, got, tc.want)
 			}
 		})

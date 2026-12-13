@@ -10,8 +10,15 @@ enum ObjectTypeAppearance {
     /// unknown or undeclared icon to `box`, and anything unmapped here falls
     /// back to the same box.
     static func symbol(forLucide name: String) -> String {
-        let bare = normalizeIconName(name)
-        return lucideSymbols[bare] ?? tablerSymbols[bare] ?? fallbackSymbol
+        symbolIfKnown(forLucide: name) ?? fallbackSymbol
+    }
+
+    /// The symbol for a name the table knows, or `nil` when it does not, so a
+    /// caller can choose its own fallback: an agent falls back to the bot head,
+    /// an object type to its box.
+    static func symbolIfKnown(forLucide name: String) -> String? {
+        let bare = normalizedIconName(name)
+        return lucideSymbols[bare] ?? tablerSymbols[bare]
     }
 
     static let fallbackSymbol = "shippingbox"
@@ -20,7 +27,7 @@ enum ObjectTypeAppearance {
     /// colon/underscore variants) so one lookup table serves both families.
     /// The gateway already normalizes most values; this keeps a raw schema value
     /// safe.
-    private static func normalizeIconName(_ raw: String) -> String {
+    static func normalizedIconName(_ raw: String) -> String {
         var name = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         for prefix in ["lucide--", "lucide:", "lucide_", "tabler--", "tabler:", "tabler_"]
             where name.hasPrefix(prefix)
@@ -100,7 +107,6 @@ enum ObjectTypeAppearance {
         "bell": "bell",
         "book": "book.closed",
         "book-open": "book",
-        "bot": "cpu",
         "briefcase": "briefcase",
         "calendar": "calendar",
         "camera": "camera",
@@ -232,9 +238,14 @@ struct ObjectTypeIconTile: View {
                 Text(verbatim: type.glyph)
                     .font(.title3)
             } else {
-                Image(systemName: ObjectTypeAppearance.symbol(forLucide: type.icon))
-                    .font(.title3.weight(.medium))
-                    .foregroundStyle(tint)
+                IconGlyphView(
+                    glyph: IconGlyph.resolve(
+                        icon: type.icon,
+                        fallback: .system(ObjectTypeAppearance.fallbackSymbol)
+                    ),
+                    tint: tint,
+                    box: size * 0.45
+                )
             }
         }
         .frame(width: size, height: size)

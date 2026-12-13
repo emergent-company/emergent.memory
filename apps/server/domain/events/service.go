@@ -231,6 +231,29 @@ func (s *Service) EmitAssigned(ctx context.Context, entity EntityType, id string
 	s.Emit(event)
 }
 
+// EmitAgentUpdated emits an agent.updated event carrying the runtime agent's
+// health facts. This is the event the work board's live stream re-renders its
+// health readout from: without it the banner that exists to warn about a
+// disabled or failing agent went stale until an unrelated work-item event
+// arrived (#2011). The separate event type keeps the mutation off the graph
+// object event feed, so agent health cannot trigger a wildcard reaction agent.
+func (s *Service) EmitAgentUpdated(ctx context.Context, id string, projectID string, opts *EmitOptions) {
+	event := EntityEvent{
+		Type:      EventTypeAgentUpdated,
+		Entity:    EntityAgent,
+		ID:        &id,
+		ProjectID: projectID,
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+	}
+
+	if opts != nil {
+		event.Data = opts.Data
+	}
+	event.Actor = resolveActor(ctx, opts)
+
+	s.Emit(event)
+}
+
 // EmitBatch emits an entity.batch event for multiple entities
 func (s *Service) EmitBatch(ctx context.Context, entity EntityType, ids []string, projectID string, data map[string]any) {
 	event := EntityEvent{

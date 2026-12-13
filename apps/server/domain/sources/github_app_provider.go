@@ -86,7 +86,7 @@ func (p *githubAppProvider) Catalog() Provider {
 		// The pack this provider installs, so the Schema UI can group it under
 		// Data Sources and link it to the installed apps.
 		SchemaPack:        "github-app-workflow",
-		SchemaPackVersion: "1.8.0",
+		SchemaPackVersion: "1.10.0",
 	}
 }
 
@@ -284,10 +284,13 @@ func (p *githubAppProvider) ObjectTypes() *ObjectTypePack {
 		"reviewed_sha":   map[string]any{"type": "string"},
 		"reviewed_at":    map[string]any{"type": "string"},
 		"review_summary": map[string]any{"type": "string"},
+		// draft mirrors GitHub's draft flag so a reviewer's ordinary rule can
+		// condition on it (a draft head is bookkept but not reviewed, #1822).
+		"draft": map[string]any{"type": "boolean"},
 	}
 	return &ObjectTypePack{
 		Name:          "github-app-workflow",
-		Version:       "1.8.0",
+		Version:       "1.10.0",
 		Description:   "GitHub App issue and pull-request workflow objects.",
 		Source:        "provider:github_app",
 		SkipDiscovery: true,
@@ -320,11 +323,18 @@ func (p *githubAppProvider) ObjectTypes() *ObjectTypePack {
 				// this pack, which stopped every pull_request webhook before
 				// dispatch — no review run, no `reviewed` check (2026-11-29).
 				Properties: map[string]any{
-					"repo":              map[string]any{"type": "string"},
-					"issue_number":      map[string]any{"type": "number"},
-					"title":             map[string]any{"type": "string"},
-					"body":              map[string]any{"type": "string"},
-					"state":             map[string]any{"type": "string"},
+					"repo":         map[string]any{"type": "string"},
+					"issue_number": map[string]any{"type": "number"},
+					"title":        map[string]any{"type": "string"},
+					"body":         map[string]any{"type": "string"},
+					"state":        map[string]any{"type": "string"},
+					// reporter is who opened the issue on GitHub — the login in
+					// the payload's `issue.user`, distinct from `assignee`,
+					// which is the agent that claimed the item. reporter_type
+					// is GitHub's "User"/"Bot", so a work rule can tell a
+					// bot-filed issue from one a person reported.
+					"reporter":          map[string]any{"type": "string"},
+					"reporter_type":     map[string]any{"type": "string"},
 					"labels":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"url":               map[string]any{"type": "url"},
 					"source_id":         map[string]any{"type": "string"},
@@ -352,17 +362,28 @@ func (p *githubAppProvider) ObjectTypes() *ObjectTypePack {
 				AllowedStatuses: []string{"ready", "review", "revision", "blocked", "done", "cancelled"},
 				InitialStatus:   "ready",
 				Properties: map[string]any{
-					"lane":        map[string]any{"type": "string"},
-					"agent":       map[string]any{"type": "string"},
-					"repo":        map[string]any{"type": "string"},
-					"pr_number":   map[string]any{"type": "number"},
-					"head_sha":    map[string]any{"type": "string"},
-					"base_sha":    map[string]any{"type": "string"},
-					"title":       map[string]any{"type": "string"},
-					"state":       map[string]any{"type": "string"},
-					"status":      map[string]any{"type": "string"},
-					"source_id":   map[string]any{"type": "string"},
-					"external_id": map[string]any{"type": "string"},
+					"lane":      map[string]any{"type": "string"},
+					"agent":     map[string]any{"type": "string"},
+					"repo":      map[string]any{"type": "string"},
+					"pr_number": map[string]any{"type": "number"},
+					"head_sha":  map[string]any{"type": "string"},
+					"base_sha":  map[string]any{"type": "string"},
+					"title":     map[string]any{"type": "string"},
+					"state":     map[string]any{"type": "string"},
+					// reporter is the pull request's author (`pull_request.user`),
+					// mirrored here so a reviewer's lane carries whose work it
+					// reviews without a join back to the parent object. It is the
+					// same identity GitHubPullRequest stores as author/author_type.
+					"reporter":      map[string]any{"type": "string"},
+					"reporter_type": map[string]any{"type": "string"},
+					"status":        map[string]any{"type": "string"},
+					"source_id":     map[string]any{"type": "string"},
+					"external_id":   map[string]any{"type": "string"},
+					// labels and draft mirror the pull request so a reviewer's
+					// ordinary rule is evaluated against the lane it takes, with
+					// the same values the gate offers at selection time.
+					"labels": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"draft":  map[string]any{"type": "boolean"},
 				},
 				SkipExtraction: true,
 			},

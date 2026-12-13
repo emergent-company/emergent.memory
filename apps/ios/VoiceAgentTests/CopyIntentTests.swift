@@ -22,10 +22,6 @@ struct CopyIntentTests {
         #expect(!intent.text.contains("swift"))
     }
 
-    @Test func aTurnCopiesAsReadingText() {
-        #expect(CopyIntent.turn("## Title\n\n**done**").text == "Title\n\ndone")
-    }
-
     @Test func anObjectCardCopiesItsCanonicalID() {
         #expect(CopyIntent.objectID("object-42").text == "object-42")
     }

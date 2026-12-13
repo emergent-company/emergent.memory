@@ -124,7 +124,7 @@ func TestGitHubAppPackProvenanceAndPresentation(t *testing.T) {
 	if pack == nil {
 		t.Fatal("github app provider declares no pack")
 	}
-	if pack.Name != "github-app-workflow" || pack.Version != "1.8.0" {
+	if pack.Name != "github-app-workflow" || pack.Version != "1.10.0" {
 		t.Errorf("pack identity = %s@%s", pack.Name, pack.Version)
 	}
 	if pack.Source != "provider:github_app" {
@@ -190,6 +190,39 @@ func TestGitHubAppPackProvenanceAndPresentation(t *testing.T) {
 			t.Errorf("GitHubReviewLane initialStatus = %q, want ready", def.InitialStatus)
 		}
 	}
+	// Both board types carry the person who opened the issue/pull request so the
+	// board can show it and a rule can tell a bot-filed item from a human one.
+	// The property must be declared for the object preview to label it and for
+	// the provider pack to be the record of the type's shape.
+	for _, typeName := range []string{"GitHubIssue", "GitHubReviewLane"} {
+		def := objectTypeDef(pack, typeName)
+		if def == nil {
+			t.Fatalf("github_app pack declares no %s type", typeName)
+		}
+		for _, prop := range []string{"reporter", "reporter_type"} {
+			decl, ok := def.Properties[prop].(map[string]any)
+			if !ok {
+				t.Errorf("%s does not declare %q", typeName, prop)
+				continue
+			}
+			if typ, _ := decl["type"].(string); typ != "string" {
+				t.Errorf("%s.%s type = %q, want string", typeName, prop, typ)
+			}
+		}
+	}
+}
+
+// objectTypeDef returns the pack's declaration of typeName, or nil.
+func objectTypeDef(pack *ObjectTypePack, typeName string) *ObjectTypeDefinition {
+	if pack == nil {
+		return nil
+	}
+	for i := range pack.ObjectTypes {
+		if pack.ObjectTypes[i].Name == typeName {
+			return &pack.ObjectTypes[i]
+		}
+	}
+	return nil
 }
 
 // issueTypeDef returns the pack's GitHubIssue declaration, or nil.

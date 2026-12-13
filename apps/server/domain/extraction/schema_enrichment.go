@@ -4,11 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
+
+	"github.com/emergent-company/emergent.memory/pkg/adk"
 )
+
+// DecisionSchemaFieldGuidance tells the schema generators which qualifier
+// fields a rule-like type must declare. Without slots for scope, decider, start
+// date and reason, extraction has nowhere to put them and a scoped decision
+// becomes an over-broad rule (#2030).
+const DecisionSchemaFieldGuidance = `When a type models a decision, rule, policy, instruction, permission or prohibition, include properties for its qualifiers: scope (who and what it applies to, and who/what it does not), decided_by (the person or role that made it), applies_from (the date or trigger it takes effect), reason (why it was made), and exceptions (conditions, exceptions or limits). Do not add these properties to types that do not model a rule or decision.`
 
 // EnrichSchemaProperties fills null/empty property maps in an existing object_type_schemas
 // map by calling the LLM once with all sparse types batched together.
@@ -71,6 +80,7 @@ The following entity types were discovered from this document but have no proper
 For EACH type above, generate a JSON Schema with 4-8 properties that could be extracted from this document.
 Use snake_case field names. Each property must have "type" (string|number|boolean) and "description".
 Also include a "description" for the type itself, and "required" (1-3 essential field names).
+%s
 
 Return ONLY a JSON object where keys are type names:
 {
@@ -81,7 +91,7 @@ Return ONLY a JSON object where keys are type names:
     },
     "required": ["field_name"]
   }
-}`, kbPurpose, excerpt, typeList.String())
+}`, kbPurpose, excerpt, typeList.String(), DecisionSchemaFieldGuidance)
 
 	respText, err := callLLMJSON(ctx, llm, prompt)
 	if err != nil {
@@ -148,6 +158,7 @@ For each type provide:
 - description: one sentence
 - properties: 4-8 fields, each with "type" (string|number|boolean) and "description"
 - required: 1-3 essential field names
+%s
 
 Return ONLY JSON:
 {
@@ -161,7 +172,7 @@ Return ONLY JSON:
       "required": ["field_name"]
     }
   ]
-}`, kbPurpose, excerpt)
+}`, kbPurpose, excerpt, DecisionSchemaFieldGuidance)
 
 	respText, err := callLLMJSON(ctx, llm, prompt)
 	if err != nil {
@@ -267,6 +278,7 @@ For each type:
 - description: one sentence
 - properties: 4-8 fields, each {"type": "string|number|boolean", "description": "what to extract"}
 - required: 1-3 essential field names
+%s
 
 PART 2 — Graph edge types (3-8 types):
 These are typed directed edges between entity nodes. They replace any "Relationship" object type.
@@ -303,7 +315,7 @@ Return ONLY JSON:
       "inverseLabel": "inverse label"
     }
   ]
-}`, kbPurpose, excerpt)
+}`, kbPurpose, excerpt, DecisionSchemaFieldGuidance)
 
 	respText, err := callLLMJSON(ctx, llm, prompt)
 	if err != nil {
@@ -514,31 +526,61 @@ func callLLMJSON(ctx context.Context, llm model.LLM, prompt string) (string, err
 	return callLLMWithConfig(ctx, llm, prompt, 4096)
 }
 
+// callLLMWithConfig is the one request shape all schema enrichment/generation
+// LLM calls go through. It asks for a closed JSON answer rather than an
+// analysis of one: the reasoning opt-out and the JSON MIME type are the same
+// contract the discovery path uses (#1790), applied here so the sibling call
+// sites cannot drift from it (#1801).
 func callLLMWithConfig(ctx context.Context, llm model.LLM, prompt string, maxTokens int32) (string, error) {
+	// A model without the toggle (or one an operator explicitly configured)
+	// is left exactly as it is; see adk.DisableThinking.
+	adk.DisableThinking(llm)
 	req := &model.LLMRequest{
 		Contents: []*genai.Content{
 			{Role: "user", Parts: []*genai.Part{{Text: prompt}}},
 		},
 		Config: &genai.GenerateContentConfig{
-			MaxOutputTokens: maxTokens,
+			MaxOutputTokens:  maxTokens,
+			ResponseMIMEType: "application/json",
 		},
 	}
 	var sb strings.Builder
 	var firstErr error
+	truncated := false
 	for resp, err := range llm.GenerateContent(ctx, req, false) {
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
-		if resp != nil && resp.Content != nil {
-			for _, part := range resp.Content.Parts {
-				sb.WriteString(part.Text)
+		if resp != nil {
+			if resp.FinishReason == genai.FinishReasonMaxTokens {
+				truncated = true
+			}
+			if resp.Content != nil {
+				for _, part := range resp.Content.Parts {
+					sb.WriteString(part.Text)
+				}
 			}
 		}
 	}
 	if firstErr != nil {
 		return "", firstErr
 	}
-	return sb.String(), nil
+
+	text := sb.String()
+	// An empty or cut-off answer is a budget/model problem, not a malformed
+	// one. Callers treat a parse failure as "the model had nothing to add" and
+	// keep the unenriched schema, so name these cases distinctly here instead
+	// of letting the generic parse warning hide them.
+	switch {
+	case strings.TrimSpace(text) == "":
+		slog.Warn("schema enrichment: model returned an empty response",
+			slog.Int("max_output_tokens", int(maxTokens)))
+	case truncated:
+		slog.Warn("schema enrichment: model response was truncated at the output limit",
+			slog.Int("max_output_tokens", int(maxTokens)),
+			slog.Int("response_length", len(text)))
+	}
+	return text, nil
 }
 
 // extractJSONObject strips markdown fences and prose preamble, returning the first

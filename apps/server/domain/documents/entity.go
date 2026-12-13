@@ -407,6 +407,11 @@ type DeleteSummary struct {
 	GraphObjects       int `json:"graphObjects"`
 	GraphRelationships int `json:"graphRelationships"`
 	Notifications      int `json:"notifications"`
+
+	// ImageKeys are the object-store keys of the deleted documents' images,
+	// captured inside the delete transaction so the service can reap the bytes
+	// after the rows are gone. Internal plumbing, never part of the API body.
+	ImageKeys []string `json:"-"`
 }
 
 // UploadDocumentResponse is the response for file upload.

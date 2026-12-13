@@ -1,17 +1,20 @@
 import SwiftUI
 
-/// A finished turn's footer: model, wall-clock duration, end time, and a
-/// "Copy turn" action — drawn only when the turn's run carries an end boundary.
+/// A finished turn's footer: model, wall-clock duration, and end time — drawn
+/// only when the turn's run carries an end boundary.
 ///
 /// `ChatTimelineView` places it on the last reply of each ended run, the same
 /// one-footer-per-turn rule as the web's `attachTurnFooters`; the run-boundary
 /// rows themselves are never drawn. A run with no end boundary (still going, or
 /// never recorded one) has no footer.
+///
+/// The footer carries run metadata only. The last reply already has its
+/// per-message copy button, so a second "Copy turn" action here would render
+/// two identical icons on that bubble — the web's `attachTurnFooters` omits
+/// one for the same reason (`chat.js`, #697).
 struct TurnFooterView: View {
     /// The turn's run, once its record has both boundaries.
     let run: TurnRunInfo?
-    /// What "Copy turn" writes: that reply's plain text.
-    let text: () -> String
     var timeZone: TimeZone = .current
     var locale: Locale = .current
 
@@ -24,8 +27,7 @@ struct TurnFooterView: View {
                     .font(MemoryFont.meta)
                     .foregroundStyle(.fg3)
                     .textSelection(.enabled)
-                Spacer(minLength: 2 * .grid)
-                CopyButton(intent: { .turn(text()) }, label: "chat.turn.copy")
+                Spacer(minLength: 0)
             }
             .padding(.leading, 1 * .grid)
         }
@@ -40,11 +42,10 @@ struct TurnFooterView: View {
                 model: "deepseek-v4-flash",
                 startedAt: Date(timeIntervalSince1970: 1_800_000_000),
                 endedAt: Date(timeIntervalSince1970: 1_800_000_123)
-            ),
-            text: { "The reply's text." }
+            )
         )
         // Renders nothing: this turn has no run window.
-        TurnFooterView(run: nil, text: { "" })
+        TurnFooterView(run: nil)
     }
     .padding()
     .background(.bg1)

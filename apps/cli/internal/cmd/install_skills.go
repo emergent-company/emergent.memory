@@ -300,6 +300,7 @@ func knownSkillDirs() []string {
 
 	return []string{
 		".agents/skills",
+		expand("~/.agents/skills"),
 		expand("~/.claude/skills"),
 		expand("~/.config/claude/skills"),
 		expand("~/.local/share/claude/skills"),

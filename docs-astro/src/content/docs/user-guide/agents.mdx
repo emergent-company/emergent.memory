@@ -285,6 +285,23 @@ Specify tools as a comma-separated list in the agent definition. Glob patterns a
 
 Skills are reusable Markdown workflow instructions stored in the database. An agent with the `skill` tool can load any skill by name at runtime, keeping system prompts lean and instructions easy to update without redeploying agents.
 
+### Install the built-in skills in your agent
+
+The database skills above are loaded through the `skill` tool at run time. The
+eleven built-in `memory-*` skills are also published as host-side agent skills,
+so a coding agent (Claude Code, Codex, Cursor, OpenCode, …) can read them
+directly. The preferred path needs no clone:
+
+```bash
+npx skills add api.memory.emergent-company.ai --skill 'memory-*' -g
+```
+
+The Claude Code marketplace
+(`/plugin marketplace add emergent-company/emergent.memory`) and
+`memory install-memory-skills` install the same set. See
+[Install skills in your agent](/user-guide/agent-skills/) for every path, the
+global vs project scope rules, and how to verify the install.
+
 ### How it works
 
 1. At run start, the executor retrieves the skills available to the agent (global + project-scoped, with project skills winning on name collision).

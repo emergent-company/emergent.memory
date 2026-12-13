@@ -1671,6 +1671,10 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 	if relationshipWarning != "" {
 		runWarnings = append(runWarnings, relationshipWarning)
 	}
+	// A relationship the merge dropped to keep one type directional is reported
+	// too: the reviewer is looking at a pack that does not carry every edge the
+	// model proposed (#1797).
+	runWarnings = append(runWarnings, reconciled.Warnings...)
 	if len(runWarnings) > 0 {
 		s.recordJobWarning(ctx, jobID, strings.Join(runWarnings, "; "))
 	}
@@ -3278,6 +3282,11 @@ type reconciledDiscoveredSchema struct {
 	// registered type. They are reported, never written into the pack (spec
 	// "A redefinition is reported, not written").
 	Extensions []TypeExtension
+	// Warnings name relationship proposals this run dropped or refused while
+	// keeping a relationship type directional (#1797). The caller records them
+	// on the job, the way a failed relationship group is recorded, because a
+	// log line is not visible to the person reviewing the pack.
+	Warnings []string
 }
 
 // projectSchemaState reads what discovery must converge onto: the project's
@@ -3427,7 +3436,12 @@ func (s *Service) reconcileDiscoveredSchema(
 		rel.TargetType = resolver.ResolveOrAdd(rel.TargetType)
 		canonicalRelationships = append(canonicalRelationships, rel)
 	}
-	canonicalRelationships = dedupeDiscoveredRelationships(canonicalRelationships)
+	// One relationship name may carry only one direction. Two groups (or two
+	// batches) proposing (A part_of B) and (B part_of A) are distinct triples but
+	// one pack entry, so the inverse is dropped here and reported below.
+	canonicalRelationships, inverseWarnings := dedupeDiscoveredRelationships(canonicalRelationships)
+	var warnings []string
+	warnings = append(warnings, inverseWarnings...)
 
 	registeredDefs := registeredDefinitions(registered)
 	objectSchemas := rekeyObjectSchemas(currentObjects, resolver)
@@ -3478,7 +3492,14 @@ func (s *Service) reconcileDiscoveredSchema(
 		uiConfigs[name] = config
 	}
 	relationshipSchemas := rekeyRelationshipSchemas(currentRelationships, resolver)
-	for name, schema := range s.relationshipsToSchemas(canonicalRelationships) {
+	// The stored pack may already say which way this edge runs. Merging the
+	// reverse would union the endpoints into one symmetric type, so the stored
+	// orientation wins and the opposite proposal is dropped and reported.
+	canonicalRelationships, opposedWarnings := dropOpposedRelationshipOrientations(canonicalRelationships, relationshipSchemas)
+	warnings = append(warnings, opposedWarnings...)
+	freshRelationshipSchemas, schemaWarnings := s.relationshipsToSchemas(canonicalRelationships)
+	warnings = append(warnings, schemaWarnings...)
+	for name, schema := range freshRelationshipSchemas {
 		if prior, ok := relationshipSchemas[name]; ok {
 			// The pack is keyed by name: never let this run's narrower pair set
 			// drop an endpoint an earlier run already contributed.
@@ -3501,6 +3522,7 @@ func (s *Service) reconcileDiscoveredSchema(
 		RelationshipTypeSchemas: relationshipSchemas,
 		UIConfigs:               uiConfigs,
 		Extensions:              extensions,
+		Warnings:                warnings,
 	}
 }
 
@@ -3892,29 +3914,116 @@ func filterRelationshipsByConfidence(relationships []DiscoveredRelationship, min
 }
 
 // dedupeDiscoveredRelationships keeps one relationship per source/relation/
-// target, preferring the highest confidence, and sorts the result for stable
-// pack output.
-func dedupeDiscoveredRelationships(relationships []DiscoveredRelationship) []DiscoveredRelationship {
-	byKey := make(map[string]DiscoveredRelationship, len(relationships))
-	keys := make([]string, 0, len(relationships))
+// target triple, preferring the more confident proposal, and collapses the two
+// orientations of one relationship name — (A part_of B) and (B part_of A) — into
+// a single directional edge. The pack is keyed by relationship name, so keeping
+// both would union their endpoints into a type whose source and target sets
+// overlap: a symmetric declaration that installs the inverted edge, which
+// extraction then follows (#1797).
+//
+// Within one run the higher-confidence orientation wins; a confidence tie falls
+// back to the lexicographically smaller triple so the same proposals always
+// produce the same pack. Each dropped inverse is returned as a warning, reported
+// the way a failed relationship group is.
+func dedupeDiscoveredRelationships(relationships []DiscoveredRelationship) ([]DiscoveredRelationship, []string) {
+	byPair := make(map[string]DiscoveredRelationship, len(relationships))
+	pairKeys := make([]string, 0, len(relationships))
+	var warnings []string
 	for _, rel := range relationships {
-		key := strings.ToLower(rel.SourceType) + "\x00" + strings.ToLower(rel.RelationType) + "\x00" + strings.ToLower(rel.TargetType)
-		existing, ok := byKey[key]
+		pairKey := relationshipPairKey(rel)
+		existing, ok := byPair[pairKey]
 		if !ok {
-			keys = append(keys, key)
-			byKey[key] = rel
+			pairKeys = append(pairKeys, pairKey)
+			byPair[pairKey] = rel
 			continue
 		}
-		if rel.Confidence > existing.Confidence {
-			byKey[key] = rel
+		if relationshipTripleKey(rel) == relationshipTripleKey(existing) {
+			// The same orientation again: keep the more confident copy.
+			if rel.Confidence > existing.Confidence {
+				byPair[pairKey] = rel
+			}
+			continue
 		}
+		if preferRelationshipOrientation(rel, existing) {
+			byPair[pairKey] = rel
+			warnings = append(warnings, inverseRelationshipWarning(existing, rel))
+			continue
+		}
+		warnings = append(warnings, inverseRelationshipWarning(rel, existing))
 	}
-	sort.Strings(keys)
-	out := make([]DiscoveredRelationship, 0, len(keys))
-	for _, key := range keys {
-		out = append(out, byKey[key])
+	sort.Strings(pairKeys)
+	out := make([]DiscoveredRelationship, 0, len(pairKeys))
+	for _, key := range pairKeys {
+		out = append(out, byPair[key])
 	}
-	return out
+	return out, warnings
+}
+
+// relationshipTripleKey identifies one directed edge: source, name, target.
+func relationshipTripleKey(rel DiscoveredRelationship) string {
+	return strings.ToLower(strings.TrimSpace(rel.SourceType)) + "\x00" +
+		strings.ToLower(strings.TrimSpace(rel.RelationType)) + "\x00" +
+		strings.ToLower(strings.TrimSpace(rel.TargetType))
+}
+
+// relationshipPairKey identifies an edge without its direction, so the two
+// orientations of one name share a key.
+func relationshipPairKey(rel DiscoveredRelationship) string {
+	source := strings.ToLower(strings.TrimSpace(rel.SourceType))
+	target := strings.ToLower(strings.TrimSpace(rel.TargetType))
+	if target < source {
+		source, target = target, source
+	}
+	return strings.ToLower(strings.TrimSpace(rel.RelationType)) + "\x00" + source + "\x00" + target
+}
+
+// preferRelationshipOrientation reports whether candidate should replace
+// existing for the same name and pair. The more confident direction wins; a tie
+// keeps the lexicographically smaller triple, so the choice does not depend on
+// the order the groups answered in.
+func preferRelationshipOrientation(candidate, existing DiscoveredRelationship) bool {
+	if candidate.Confidence != existing.Confidence {
+		return candidate.Confidence > existing.Confidence
+	}
+	return relationshipTripleKey(candidate) < relationshipTripleKey(existing)
+}
+
+// inverseRelationshipWarning names the orientation dedupe dropped, so the
+// reviewer can see the model proposed the edge both ways.
+func inverseRelationshipWarning(dropped, kept DiscoveredRelationship) string {
+	return fmt.Sprintf("relationship %q proposed in both directions (%s/%s); kept %s -> %s (confidence %.2f), dropped %s -> %s (confidence %.2f)",
+		kept.RelationType, kept.SourceType, kept.TargetType,
+		kept.SourceType, kept.TargetType, kept.Confidence,
+		dropped.SourceType, dropped.TargetType, dropped.Confidence)
+}
+
+// dropOpposedRelationshipOrientations removes an edge whose direction is the
+// exact reverse of the orientation the project's stored pack already declares
+// for that relationship name. The pack is keyed by name, so merging the two
+// would union their endpoints into one symmetric declaration (#1797). The stored
+// orientation wins because the pack carries no confidence to compare, and the
+// dropped edge is reported so the reviewer sees the disagreement.
+func dropOpposedRelationshipOrientations(relationships []DiscoveredRelationship, prior JSONMap) ([]DiscoveredRelationship, []string) {
+	if len(relationships) == 0 || len(prior) == 0 {
+		return relationships, nil
+	}
+	kept := make([]DiscoveredRelationship, 0, len(relationships))
+	var warnings []string
+	for _, rel := range relationships {
+		priorMap, isMap := prior[rel.RelationType].(map[string]any)
+		if isMap {
+			incoming := map[string]any{
+				"sourceTypes": []string{rel.SourceType},
+				"targetTypes": []string{rel.TargetType},
+			}
+			if relationshipDefinitionOpposes(priorMap, incoming) {
+				warnings = append(warnings, invertedRelationshipWarning(rel.RelationType, incoming, priorMap))
+				continue
+			}
+		}
+		kept = append(kept, rel)
+	}
+	return kept, warnings
 }
 
 // rekeyObjectSchemas normalizes existing pack keys onto canonical names. Two
@@ -4168,8 +4277,9 @@ func (s *Service) typesToObjectSchemas(types []DiscoveredType) JSONMap {
 	return schemas
 }
 
-func (s *Service) relationshipsToSchemas(relationships []DiscoveredRelationship) JSONMap {
+func (s *Service) relationshipsToSchemas(relationships []DiscoveredRelationship) (JSONMap, []string) {
 	schemas := make(JSONMap)
+	var warnings []string
 	for _, r := range relationships {
 		incoming := map[string]any{
 			"sourceTypes": []string{r.SourceType},
@@ -4182,6 +4292,13 @@ func (s *Service) relationshipsToSchemas(relationships []DiscoveredRelationship)
 			schemas[r.RelationType] = incoming
 			continue
 		}
+		if existingMap, isMap := existing.(map[string]any); isMap && relationshipDefinitionOpposes(existingMap, incoming) {
+			// Two names can normalise onto one catalog name with opposite
+			// directions. Unioning them would make the type symmetric, so the
+			// first orientation stays and the other is reported (#1797).
+			warnings = append(warnings, invertedRelationshipWarning(r.RelationType, incoming, existingMap))
+			continue
+		}
 		// The pack keys relationships by name, so two discovered pairs that
 		// normalise onto one catalog name (an invented episode→person edge and a
 		// movie→person one both becoming featured_actor) must union their
@@ -4189,7 +4306,7 @@ func (s *Service) relationshipsToSchemas(relationships []DiscoveredRelationship)
 		// edge from the installed pack.
 		schemas[r.RelationType] = mergeRelationshipEndpoints(existing, incoming)
 	}
-	return schemas
+	return schemas, warnings
 }
 
 // mergeRelationshipEndpoints unions the endpoint lists of two relationship
@@ -4220,6 +4337,11 @@ func mergeRelationshipEndpoints(existing, incoming any) any {
 // name, so a run that rediscovers only one of a name's pairs must not drop the
 // pairs an earlier run contributed), while the description and cardinality stay
 // the fresh run's.
+//
+// A prior definition whose source and target sets overlap cannot say which way
+// the edge runs: it is the product of an earlier union of both orientations
+// (#1797). This run's directional definition replaces it instead of inheriting
+// the overlap, so a stored symmetric entry heals on the next run.
 func mergeRelationshipSchemas(prior, current any) any {
 	priorMap, ok := prior.(map[string]any)
 	if !ok {
@@ -4228,6 +4350,9 @@ func mergeRelationshipSchemas(prior, current any) any {
 	currentMap, ok := current.(map[string]any)
 	if !ok {
 		return prior
+	}
+	if relationshipEndpointsOverlap(priorMap) {
+		return current
 	}
 	out := make(map[string]any, len(currentMap))
 	for key, value := range currentMap {
@@ -4256,6 +4381,88 @@ func unionEndpoints(existing, incoming any) []string {
 		}
 	}
 	return out
+}
+
+// endpointSet folds an endpoint list into a lowercase set.
+func endpointSet(value any) map[string]bool {
+	names := endpointNames(value)
+	set := make(map[string]bool, len(names))
+	for _, name := range names {
+		trimmed := strings.ToLower(strings.TrimSpace(name))
+		if trimmed != "" {
+			set[trimmed] = true
+		}
+	}
+	return set
+}
+
+// definitionCovers reports whether a relationship definition declares the
+// source -> target pair, case-insensitively.
+func definitionCovers(def map[string]any, source, target string) bool {
+	sources := endpointSet(def["sourceTypes"])
+	targets := endpointSet(def["targetTypes"])
+	return sources[strings.ToLower(strings.TrimSpace(source))] &&
+		targets[strings.ToLower(strings.TrimSpace(target))]
+}
+
+// relationshipDefinitionOpposes reports whether incoming declares the reverse of
+// a pair existing already declares. Only a single-pair incoming definition is
+// judged: relationshipsToSchemas builds every incoming entry from one
+// discovered edge. A pair existing already covers in the same direction is not
+// opposing — that is a duplicate, and a symmetric stored entry covers both.
+func relationshipDefinitionOpposes(existing, incoming map[string]any) bool {
+	sources := endpointNames(incoming["sourceTypes"])
+	targets := endpointNames(incoming["targetTypes"])
+	if len(sources) != 1 || len(targets) != 1 {
+		return false
+	}
+	source, target := strings.TrimSpace(sources[0]), strings.TrimSpace(targets[0])
+	if source == "" || target == "" || strings.EqualFold(source, target) {
+		return false
+	}
+	return !definitionCovers(existing, source, target) && definitionCovers(existing, target, source)
+}
+
+// relationshipEndpointsOverlap reports whether a relationship definition's
+// source and target sets share a name. A directional definition's sets are
+// disjoint (several sources may share one target — featured_actor's
+// Movie/TVSeries -> Person — but no target is also a source). A single
+// self-loop pair (A -> A) has identical singleton sets and is still directional.
+func relationshipEndpointsOverlap(def map[string]any) bool {
+	sources := endpointSet(def["sourceTypes"])
+	targets := endpointSet(def["targetTypes"])
+	if len(sources) == 0 || len(targets) == 0 || (len(sources) == 1 && len(targets) == 1) {
+		return false
+	}
+	for name := range sources {
+		if targets[name] {
+			return true
+		}
+	}
+	return false
+}
+
+// endpointPair reads the first source and target name of a definition, for a
+// warning that names what was dropped.
+func endpointPair(def map[string]any) (source, target string) {
+	sources := endpointNames(def["sourceTypes"])
+	targets := endpointNames(def["targetTypes"])
+	if len(sources) > 0 {
+		source = sources[0]
+	}
+	if len(targets) > 0 {
+		target = targets[0]
+	}
+	return source, target
+}
+
+// invertedRelationshipWarning names an orientation dropped to keep one
+// relationship name directional.
+func invertedRelationshipWarning(name string, dropped, kept map[string]any) string {
+	droppedSource, droppedTarget := endpointPair(dropped)
+	keptSource, keptTarget := endpointPair(kept)
+	return fmt.Sprintf("relationship %q proposed in the opposite direction (%s -> %s); kept the stored orientation %s -> %s",
+		name, droppedSource, droppedTarget, keptSource, keptTarget)
 }
 
 // endpointNames reads an endpoint value in any of the shapes a relationship
