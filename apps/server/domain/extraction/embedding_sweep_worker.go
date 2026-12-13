@@ -3,7 +3,9 @@ package extraction
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 	"sync"
@@ -12,6 +14,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/emergent-company/emergent.memory/pkg/auth"
+	"github.com/emergent-company/emergent.memory/pkg/embeddings"
 	"github.com/emergent-company/emergent.memory/pkg/embeddings/vertex"
 	"github.com/emergent-company/emergent.memory/pkg/embeddingtext"
 	"github.com/emergent-company/emergent.memory/pkg/governor"
@@ -36,11 +39,22 @@ type EmbeddingSweepConfig struct {
 	// defaultEmbeddingRequestBatchSize; a negative value forces the serial
 	// fallback (one request per relationship).
 	RelationshipRequestBatchSize int
+	// ImageBatchSize is the maximum number of distinct stored images embedded per
+	// sweep (default 20). It is deliberately smaller than BatchSize: an image is
+	// one HTTP request (there is no image batch endpoint), so this bounds how
+	// long a sweep holds the loop that object and relationship embedding share.
+	ImageBatchSize int
 }
 
 // defaultSweepObjectQueueTargetDepth is the fallback for
 // EmbeddingSweepConfig.ObjectQueueTargetDepth when it is <= 0.
 const defaultSweepObjectQueueTargetDepth = 2000
+
+// defaultImageSweepBatchSize is the fallback for
+// EmbeddingSweepConfig.ImageBatchSize when it is <= 0. At the default 30s sweep
+// interval it backfills ~2.4k images/hour while keeping one sweep to a few
+// seconds of provider latency.
+const defaultImageSweepBatchSize = 20
 
 // DefaultEmbeddingSweepConfig returns the default sweep configuration.
 func DefaultEmbeddingSweepConfig() *EmbeddingSweepConfig {
@@ -49,6 +63,7 @@ func DefaultEmbeddingSweepConfig() *EmbeddingSweepConfig {
 		BatchSize:                    200,
 		ObjectQueueTargetDepth:       defaultSweepObjectQueueTargetDepth,
 		RelationshipRequestBatchSize: 0,
+		ImageBatchSize:               defaultImageSweepBatchSize,
 	}
 }
 
@@ -65,12 +80,18 @@ func (c *EmbeddingSweepConfig) SweepInterval() time.Duration {
 //
 // Objects: enqueued into the existing GraphEmbeddingJobsService queue.
 // Relationships: embeddings generated and stored directly (no job queue).
+// Images: embeddings generated and stored directly for stored document images
+// whose project model accepts image input (see sweepImages).
 type EmbeddingSweepWorker struct {
 	jobs   *GraphEmbeddingJobsService
 	embeds EmbeddingService
 	db     bun.IDB
 	cfg    *EmbeddingSweepConfig
 	log    *slog.Logger
+
+	// images is the object store the image sweep reads bytes from. Nil when the
+	// sweep was built without storage, in which case the image leg is inert.
+	images imageSource
 
 	// Usage tracking & budget enforcement
 	usage                    EmbeddingUsageRecorder
@@ -124,6 +145,14 @@ func NewEmbeddingSweepWorker(
 // system is throttled or shedding. Returns the worker for chaining.
 func (w *EmbeddingSweepWorker) WithGovernor(gov *governor.Governor) *EmbeddingSweepWorker {
 	w.gov = gov
+	return w
+}
+
+// WithImageSource attaches the object store the image sweep reads stored image
+// bytes from. Without it the image leg is inert, which keeps callers that do not
+// wire storage (tests, tools) working unchanged.
+func (w *EmbeddingSweepWorker) WithImageSource(src imageSource) *EmbeddingSweepWorker {
+	w.images = src
 	return w
 }
 
@@ -256,12 +285,15 @@ func (w *EmbeddingSweepWorker) sweep(ctx context.Context) {
 
 	objectsEnqueued := w.sweepObjects(ctx)
 	relsEmbedded, relsErrors := w.sweepRelationships(ctx)
+	imagesEmbedded, imageErrors := w.sweepImages(ctx)
 
-	if objectsEnqueued > 0 || relsEmbedded > 0 || relsErrors > 0 {
+	if objectsEnqueued > 0 || relsEmbedded > 0 || relsErrors > 0 || imagesEmbedded > 0 || imageErrors > 0 {
 		w.log.Info("sweep completed",
 			slog.Int("objects_enqueued", objectsEnqueued),
 			slog.Int("relationships_embedded", relsEmbedded),
-			slog.Int("relationship_errors", relsErrors))
+			slog.Int("relationship_errors", relsErrors),
+			slog.Int("images_embedded", imagesEmbedded),
+			slog.Int("image_errors", imageErrors))
 	}
 }
 
@@ -486,14 +518,22 @@ func (w *EmbeddingSweepWorker) sweepRelationships(ctx context.Context) (embedded
 // groupRelationshipsByProject groups rows by their ProjectID, preserving the
 // first-seen order of the groups.
 func (w *EmbeddingSweepWorker) groupRelationshipsByProject(rows []relationshipSweepRow) [][]relationshipSweepRow {
-	var groups [][]relationshipSweepRow
-	index := make(map[string]int)
+	return groupByProject(rows, func(r relationshipSweepRow) string { return r.ProjectID })
+}
+
+// groupByProject groups rows by project id, preserving the first-seen order of
+// the groups. Embedding credentials and budgets are project-scoped, so both
+// sweeps process one project's work with one credential resolution and one
+// budget pre-flight.
+func groupByProject[T any](rows []T, projectID func(T) string) [][]T {
+	var groups [][]T
+	index := make(map[string]int, len(rows))
 	for _, row := range rows {
-		i, ok := index[row.ProjectID]
+		id := projectID(row)
+		i, ok := index[id]
 		if !ok {
-			i = len(groups)
-			index[row.ProjectID] = i
-			groups = append(groups, []relationshipSweepRow{row})
+			index[id] = len(groups)
+			groups = append(groups, []T{row})
 			continue
 		}
 		groups[i] = append(groups[i], row)
@@ -658,8 +698,244 @@ func (w *EmbeddingSweepWorker) embedRelationshipGroupSerial(
 	return embedded, errors
 }
 
-// --- helpers (duplicated from backfill CLI to avoid import cycles) ---
+// imageSource is the object-store subset the image sweep needs: the bytes of a
+// stored image, by key. *storage.Service implements it.
+type imageSource interface {
+	Download(ctx context.Context, key string) (io.ReadCloser, error)
+}
 
+// imageEmbeddingService is implemented by the embedding service when it can send
+// image content. *embeddings.Service satisfies it; a worker wired with a
+// text-only or stub service simply leaves the image leg inert.
+type imageEmbeddingService interface {
+	EmbedImageWithUsage(ctx context.Context, data []byte, mimeType string) (*vertex.EmbedResult, error)
+}
+
+// imageSweepRow is one distinct stored image that still needs a vector, distinct
+// by (project, sha256) — see sweepImages.
+type imageSweepRow struct {
+	ProjectID  string
+	SHA256     string
+	MIMEType   string
+	StorageKey string
+}
+
+// imageSweepQuery selects the images still missing a vector whose project's
+// embedding model accepts image input.
+//
+// Precedence mirrors modelconfig.EmbeddingResolverAdapter: a non-empty
+// kb.project_model_config.embedding_model wins, and only when it is empty does
+// the provider credential's embedding_model apply. Without that precedence a
+// project that set a text-only model on top of a multimodal provider credential
+// would be selected and then rejected on every sweep.
+//
+// 'LIKE %gemini-embedding-2%' matches both the bare id and the routed
+// "slug/model" form the config stores. It is a coarse filter only: the service
+// re-checks the resolved model (embeddings.SupportsImageEmbeddings) and returns
+// a typed unsupported error, so a false positive costs one skipped row, while a
+// false negative would leave an image unindexed forever.
+//
+// Dedupe: DISTINCT ON (project_id, sha256) keeps the oldest row per identical
+// image, because identical bytes produce an identical vector.
+const imageSweepQuery = `
+SELECT x.project_id::text AS project_id, x.sha256, x.mime_type, x.storage_key
+FROM (
+    SELECT di.project_id, di.sha256, di.mime_type, di.storage_key, di.created_at,
+           row_number() OVER (
+               PARTITION BY di.project_id, di.sha256
+               ORDER BY di.created_at, di.id
+           ) AS rn
+    FROM kb.document_images di
+    WHERE di.embedding IS NULL
+      AND (
+        (SELECT NULLIF(pmc.embedding_model, '')
+           FROM kb.project_model_config pmc
+          WHERE pmc.project_id = di.project_id) LIKE '%gemini-embedding-2%'
+        OR (
+          NOT EXISTS (
+            SELECT 1 FROM kb.project_model_config pmc
+             WHERE pmc.project_id = di.project_id
+               AND pmc.embedding_model <> ''
+          )
+          AND EXISTS (
+            SELECT 1 FROM kb.project_provider_configs ppc
+             WHERE ppc.project_id = di.project_id
+               AND ppc.embedding_model LIKE '%gemini-embedding-2%'
+          )
+        )
+      )
+) x
+WHERE x.rn = 1
+ORDER BY x.created_at ASC
+LIMIT ?`
+
+// sweepImages embeds stored document images that have no vector yet, for
+// projects whose embedding model accepts image input. It is both the ingest path
+// — the parser stores the bytes and this fills the vector within a sweep
+// interval — and the backfill for images stored before the column existed, so
+// there is no separate job queue, admin endpoint or CLI for either.
+//
+// Work is deduplicated by (project, sha256): identical bytes cost one embedding
+// no matter how many documents carry them, and the update fills every row that
+// shares the hash. That substitution is sound only because the vector is built
+// from the pixels alone, never from a caption — so two rows with the same bytes
+// really must have the same vector.
+//
+// Failures are isolated per image: one unreadable object or provider rejection
+// leaves that row NULL for a later sweep and never stops the batch.
+func (w *EmbeddingSweepWorker) sweepImages(ctx context.Context) (embedded, failures int) {
+	if w.images == nil {
+		return 0, 0
+	}
+	embedder, ok := w.embeds.(imageEmbeddingService)
+	if !ok {
+		return 0, 0
+	}
+
+	batch := w.cfg.ImageBatchSize
+	if batch <= 0 {
+		batch = defaultImageSweepBatchSize
+	}
+
+	var rows []imageSweepRow
+	if err := w.db.NewRaw(imageSweepQuery, batch).Scan(ctx, &rows); err != nil {
+		w.log.Warn("sweep: failed to query images with missing embeddings",
+			slog.String("error", err.Error()))
+		return 0, 0
+	}
+	if len(rows) == 0 {
+		return 0, 0
+	}
+	w.log.Info("sweep: found images with missing embeddings", slog.Int("count", len(rows)))
+
+	for _, group := range groupByProject(rows, func(r imageSweepRow) string { return r.ProjectID }) {
+		projectID := group[0].ProjectID
+		groupCtx := ctx
+		if projectID != "" {
+			groupCtx = auth.ContextWithProjectID(ctx, projectID)
+		}
+
+		// One budget pre-flight per project, as for relationships. Fail open: the
+		// authoritative check follows and a broken budget service must not stop
+		// indexing.
+		if w.budget != nil && projectID != "" {
+			exceeded, err := w.budget.CheckBudgetExceeded(groupCtx, projectID)
+			if err != nil {
+				w.log.Warn("sweep: budget check failed, proceeding (fail-open)",
+					slog.String("project_id", projectID),
+					slog.String("error", err.Error()))
+			} else if exceeded && w.budgetEnforcementEnabled {
+				w.log.Info("sweep: skipping image embeddings, project budget exceeded",
+					slog.String("project_id", projectID),
+					slog.Int("count", len(group)))
+				continue
+			}
+		}
+
+		for _, row := range group {
+			select {
+			case <-w.stopCh:
+				return embedded, failures
+			case <-ctx.Done():
+				return embedded, failures
+			default:
+			}
+
+			done, failed := w.embedImage(groupCtx, projectID, row, embedder)
+			if done {
+				embedded++
+			}
+			if failed {
+				failures++
+			}
+		}
+	}
+	return embedded, failures
+}
+
+// embedImage reads one stored image, embeds it, and stores the vector on every
+// row of the project that shares its hash. done reports that a vector was
+// stored; failed reports an error worth counting (an unsupported model is not).
+func (w *EmbeddingSweepWorker) embedImage(ctx context.Context, projectID string, row imageSweepRow, embedder imageEmbeddingService) (done, failed bool) {
+	data, err := w.readImage(ctx, row.StorageKey)
+	if err != nil {
+		w.log.Warn("sweep: failed to read stored image for embedding",
+			slog.String("project_id", projectID),
+			slog.String("sha256", row.SHA256),
+			slog.String("error", err.Error()))
+		return false, true
+	}
+
+	result, err := embedder.EmbedImageWithUsage(ctx, data, row.MIMEType)
+	if err != nil {
+		if errors.Is(err, embeddings.ErrImageEmbeddingsUnsupported) {
+			// A text-only model is a valid configuration, not a failure: the row
+			// simply has no vector, and re-reading it every sweep costs nothing
+			// beyond this skip. The SQL filter already limits selection to
+			// multimodal projects, so this is a configuration race (e.g. the model
+			// changing between the query and the call), not the normal path.
+			w.log.Debug("sweep: project embedding model cannot embed images",
+				slog.String("project_id", projectID),
+				slog.String("error", err.Error()))
+			return false, false
+		}
+		w.log.Warn("sweep: failed to embed image",
+			slog.String("project_id", projectID),
+			slog.String("sha256", row.SHA256),
+			slog.String("error", err.Error()))
+		return false, true
+	}
+	if result == nil || len(result.Embedding) == 0 {
+		w.log.Warn("sweep: image embedding returned no vector",
+			slog.String("project_id", projectID),
+			slog.String("sha256", row.SHA256))
+		return false, true
+	}
+
+	// Fill every row of this project holding the same bytes; embedding IS NULL
+	// keeps a concurrent replica's work rather than overwriting it with a second
+	// vector for identical pixels.
+	if _, err := w.db.NewRaw(`UPDATE kb.document_images
+		SET embedding = ?::vector, embedding_model = ?, embedded_at = ?
+		WHERE project_id = ? AND sha256 = ? AND embedding IS NULL`,
+		vectorToString(result.Embedding), result.Model, time.Now(), projectID, row.SHA256).Exec(ctx); err != nil {
+		w.log.Warn("sweep: failed to store image embedding",
+			slog.String("project_id", projectID),
+			slog.String("sha256", row.SHA256),
+			slog.String("error", err.Error()))
+		return false, true
+	}
+
+	// Images report no token counts, so recordEmbeddingUsage records nothing for
+	// them; calling it keeps the accounting in one place if a provider starts
+	// reporting usage.
+	if w.usage != nil && projectID != "" {
+		orgID := w.orgCache.resolve(ctx, projectID)
+		recordEmbeddingUsage(w.usage, projectID, orgID, result)
+	}
+	return true, false
+}
+
+// readImage reads a stored image's bytes. The persist path caps an image at
+// 10 MB, so reading the whole object is bounded by what the table can hold.
+func (w *EmbeddingSweepWorker) readImage(ctx context.Context, key string) ([]byte, error) {
+	rc, err := w.images.Download(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("stored image %s is empty", key)
+	}
+	return data, nil
+}
+
+// --- helpers (duplicated from backfill CLI to avoid import cycles) ---
 // displayNameFromRow picks the display name for triplet text: the object's
 // first-class name, else its key, else its type. properties.name is an ordinary
 // property and is never a title (#824).

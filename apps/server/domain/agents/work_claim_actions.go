@@ -153,7 +153,9 @@ func (r *Repository) TakeWorkObjectClaim(ctx context.Context, projectID, canonic
 // say that a long-running run keeps the object instead of leaving it to lapse.
 // Another holder is returned as (nil, false, nil), exactly like take.
 func (r *Repository) HoldWorkObjectClaim(ctx context.Context, projectID, canonicalID, runID string) (*WorkObjectClaim, bool, error) {
-	claim, taken, err := r.TakeWorkObjectClaim(ctx, projectID, canonicalID, runID)
+	// Take first, discarding the projection: the expiry refresh below changes
+	// it, so the claim is re-read from the database before it is returned.
+	_, taken, err := r.TakeWorkObjectClaim(ctx, projectID, canonicalID, runID)
 	if err != nil || !taken {
 		return nil, taken, err
 	}
@@ -168,7 +170,7 @@ func (r *Repository) HoldWorkObjectClaim(ctx context.Context, projectID, canonic
 		expiresAt, projectID, WorkLeaseScopeWorkObject, canonicalID, runID).Exec(ctx); err != nil {
 		return nil, false, fmt.Errorf("hold work object claim: %w", err)
 	}
-	claim, err = r.GetWorkObjectClaim(ctx, projectID, canonicalID)
+	claim, err := r.GetWorkObjectClaim(ctx, projectID, canonicalID)
 	if err != nil {
 		return nil, false, err
 	}

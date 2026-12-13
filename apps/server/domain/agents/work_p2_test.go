@@ -36,6 +36,14 @@ func TestClassifyRunFailure(t *testing.T) {
 		{"provider budget code", errString("provider refused: budget_exceeded"), nil, FailureClassBudget},
 		{"timeout", nil, &ExecuteResult{Status: RunStatusError, Summary: map[string]any{"reason": "timeout"}}, FailureClassTimeout},
 		{"error deterministic", nil, &ExecuteResult{Status: RunStatusError, Summary: map[string]any{"error": "boom"}}, FailureClassDeterministic},
+		// A no-progress watchdog stop carries its cancel reason as the error and
+		// a generic `cancelled` reason; classifying it as deterministic blocked
+		// the item as poison on every watchdog stop (#2013).
+		{"step watchdog result", nil, &ExecuteResult{Status: RunStatusError, Summary: map[string]any{
+			"reason": "cancelled",
+			"error":  "agent stopped: step watchdog timeout — no progress within 10m0s",
+		}}, FailureClassStepWatchdog},
+		{"step watchdog error", errString("agent stopped: step watchdog timeout — no progress within 10m0s"), nil, FailureClassStepWatchdog},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -243,6 +251,53 @@ func TestFinishWorkRun_Poison(t *testing.T) {
 	require.Equal(t, 1, taskCount)
 }
 
+// TestFinishWorkRun_StepWatchdogRetriesInsteadOfBlocking is the issue #2013
+// regression: a run stopped by the no-progress watchdog used to classify as
+// deterministic, so the item got a poison block and stayed blocked until an
+// operator cleared it. The watchdog stop must be retried on the item budget
+// (like a timeout) and must not write a block before that budget is spent.
+func TestFinishWorkRun_StepWatchdogRetriesInsteadOfBlocking(t *testing.T) {
+	ctx, repo, pool, projectID, canonicalID, job, run := setupFinishWork(t)
+
+	agent, err := repo.FindByID(ctx, run.AgentID, nil)
+	require.NoError(t, err)
+	def, err := repo.ResolveDefinitionForAgent(ctx, agent)
+	require.NoError(t, err)
+
+	pool.finishWorkRun(ctx, testAgentLogger(), job, run, agent, def, &ExecuteResult{
+		Status: RunStatusError,
+		Summary: map[string]any{
+			"reason": "cancelled",
+			"error":  "agent stopped: step watchdog timeout — no progress within 10m0s",
+		},
+	}, nil)
+
+	st := mustState(t, ctx, repo, projectID, canonicalID)
+	require.NotNil(t, st)
+	require.Equal(t, 1, st.FailureCount, "the watchdog stop spends one item retry")
+	require.Equal(t, string(FailureClassStepWatchdog), st.LastFailureClass,
+		"the item ledger must name the watchdog stop, not deterministic poison")
+
+	block, err := repo.GetWorkBlock(ctx, canonicalID)
+	require.NoError(t, err)
+	require.Nil(t, block, "a retryable watchdog stop must not write a durable block")
+
+	var taskCount int
+	require.NoError(t, repo.db.NewRaw(
+		`SELECT COUNT(*) FROM kb.tasks WHERE source_id = ? AND type = 'work-escalation'`,
+		canonicalID,
+	).Scan(ctx, &taskCount))
+	require.Zero(t, taskCount, "no human escalation before the retry budget is spent")
+
+	var requeued int
+	require.NoError(t, repo.db.NewRaw(
+		`SELECT COUNT(*) FROM kb.agent_runs WHERE agent_id = ? AND subject_object_id = ?::uuid AND status = ?`,
+		run.AgentID, canonicalID, string(RunStatusQueued),
+	).Scan(ctx, &requeued))
+	require.Equal(t, 1, requeued,
+		"the item is re-dispatched after backoff instead of parked for a manual clear")
+}
+
 func TestFinishWorkRun_QuotaDoesNotConsumeBudget(t *testing.T) {
 	ctx, repo, pool, projectID, canonicalID, job, run := setupFinishWork(t)
 
@@ -388,6 +443,40 @@ func TestWorkReconciler_EnqueuesReadyObject(t *testing.T) {
 	rc.reconcile(ctx)
 
 	require.Equal(t, 1, countQueuedRuns(t, db, ctx, agentID, canonicalID))
+}
+
+// TestWorkReconciler_SkipsObjectThatFailsRuleConditions pins the reconciler
+// side of the rule's general conditions: an item in a pickup status whose
+// properties fail the rule is not enqueued, and one that satisfies them is.
+// Without the filter the "low" item would start a run, so this test fails when
+// the reconciler stops applying the condition.
+func TestWorkReconciler_SkipsObjectThatFailsRuleConditions(t *testing.T) {
+	ctx, db, repo, projectID := setupWorkObjectDispatch(t)
+	defID := insertWorkDefinition(t, db, ctx, projectID, "triager",
+		`{"objectRules":[{"objectType":"ResearchRequest","triggers":[{"status":"ready"}],"match":[{"path":"severity","operator":"equals","value":"high"}]}]}`)
+	agentID := insertWorkAgent(t, db, ctx, projectID, "triager", defID)
+	_, err := db.ExecContext(ctx,
+		`UPDATE kb.agents SET trigger_type = 'reaction', reaction_config = '{"objectTypes":["ResearchRequest"],"events":["created"]}'::jsonb WHERE id = ?`,
+		agentID)
+	require.NoError(t, err)
+
+	matchingID := uuid.NewString()
+	rejectedID := uuid.NewString()
+	store := &fakeListStore{heads: []*graph.WorkObjectHead{
+		{ProjectID: projectID, CanonicalID: matchingID, Status: "ready", Type: "ResearchRequest",
+			Properties: map[string]any{"severity": "high"}},
+		{ProjectID: projectID, CanonicalID: rejectedID, Status: "ready", Type: "ResearchRequest",
+			Properties: map[string]any{"severity": "low"}},
+	}}
+	rc := NewWorkReconciler(repo, testAgentLogger(), time.Minute)
+	rc.SetWorkObjectStore(store)
+
+	rc.reconcile(ctx)
+
+	require.Equal(t, 1, countQueuedRuns(t, db, ctx, agentID, matchingID),
+		"an item that satisfies the rule conditions must be dispatched")
+	require.Equal(t, 0, countQueuedRuns(t, db, ctx, agentID, rejectedID),
+		"an item that fails the rule conditions must not be dispatched")
 }
 
 // TestWorkReconciler_IgnoresJobOfTerminalRun pins prod #1208 and the class it

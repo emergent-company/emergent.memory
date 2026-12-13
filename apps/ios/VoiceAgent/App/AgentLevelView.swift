@@ -85,7 +85,7 @@ struct AgentLevelView: View {
     /// onto the outer navigation stack (the one owned by `AppShellView`); no
     /// nested stack, which would corrupt the outer navigation state.
     private var chatsTab: some View {
-        ChatsView(agentName: agentName, agentID: agent?.id ?? "", path: $path)
+        ChatsView(agentName: agentName, agent: agent, agentID: agent?.id ?? "", path: $path)
             .onAppear { Log.nav.info("chats tab appear") }
             .tabItem { Label("chats.title", systemImage: "bubble.left.and.bubble.right") }
     }

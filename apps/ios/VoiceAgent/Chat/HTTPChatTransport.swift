@@ -157,16 +157,6 @@ final class HTTPChatTransport {
         return task
     }
 
-    /// Answers a pending approval or question. The gateway resumes the paused
-    /// run; the caller reloads the transcript to see the continuation.
-    func respond(questionID: String, response: String, message: String) async throws {
-        try await SessionLogClient(config: config, session: urlSession).respondQuestion(
-            questionID: questionID,
-            response: response,
-            message: message
-        )
-    }
-
     /// Drops the live transcript for a new session.
     func reset() {
         turnTask?.cancel()
@@ -225,6 +215,12 @@ final class HTTPChatTransport {
         // releases the queue parked behind it.
         var ended = false
         defer { settleTurn(ended: ended) }
+        // Hoisted out of the message: an OSLog interpolation is a closure, where
+        // a bare `self` property is an error rather than a style nit.
+        let conversation = conversationID ?? "-"
+        Log.chat.info(
+            "turn start chars=\(plan.message.count, privacy: .public) conversation=\(conversation, privacy: .public)"
+        )
 
         do {
             let agentID = await resolveAgentDefinitionID(name: plan.agentName)
@@ -257,7 +253,16 @@ final class HTTPChatTransport {
         } catch {
             guard !Task.isCancelled else { return }
             failure = error
-            recordStreamFailure(ChatTurnFailure.message(for: error), state: state)
+            Log.chat.error(
+                "turn stream error sawFrame=\(state.sawFrame, privacy: .public) error=\(String(describing: error), privacy: .public)"
+            )
+            // A turn the gateway accepted before the socket died is still being
+            // worked on: no failure card (that restores the draft and invites a
+            // resend, which would run the turn twice). `finishTurn` parks it for
+            // the recorded reply instead.
+            if !ChatTurnFailure.mayHaveBeenAccepted(error) {
+                recordStreamFailure(ChatTurnFailure.message(for: error), state: state)
+            }
         }
         guard !Task.isCancelled else { return }
         finishTurn(state: state, failure: failure, activity: activity)
@@ -290,6 +295,11 @@ final class HTTPChatTransport {
         failure: Error?,
         activity: ChatActivityStore
     ) {
+        // The single line that answers "why did the chat say Run failed?":
+        // whether a frame ever arrived, and what the app decided to do about it.
+        Log.chat.info(
+            "turn settle started=\(state.started, privacy: .public) completed=\(state.completed, privacy: .public) sawFrame=\(state.sawFrame, privacy: .public) sawActivity=\(state.sawActivity, privacy: .public) serverFailed=\(state.serverFailed, privacy: .public) worthWaiting=\(ChatTurnFailure.isWorthWaiting(for: failure, sawFrame: state.sawFrame), privacy: .public)"
+        )
         guard !state.started else {
             if !state.completed, interruptedTurn == nil {
                 errorMessage = ChatTurnFailure.cutShort
@@ -373,15 +383,7 @@ final class HTTPChatTransport {
         }
     }
 
-    /// A turn's citations (sent once, after the answer) join its reply's Sources footer.
-    private func attach(_ citations: [ChatCitation], state: inout TurnState, transcript: ChatSessionTranscriptStore) {
-        state.citations = citations
-        if state.started {
-            upsertAssistant(state, transcript: transcript)
-        }
-    }
-
-    private func upsertAssistant(_ state: TurnState, transcript: ChatSessionTranscriptStore) {
+    func upsertAssistant(_ state: TurnState, transcript: ChatSessionTranscriptStore) {
         let message = LiveTranscriptMessage(id: state.assistantMessageID, role: .assistant, text: state.text, citations: state.citations)
         if let index = liveMessages.firstIndex(where: { $0.id == message.id }) {
             liveMessages[index] = message

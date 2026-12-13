@@ -46,12 +46,19 @@ type workData struct {
 	// ?type=, or the first board type when it is absent or unknown. The tab strip
 	// switches between types, so the page never stacks several matrices.
 	SelectedType string
-	// TypeCounts is the per-type count over the whole fetch — the tab counts. The
-	// tab strip answers "which type has work?", so it deliberately ignores the
-	// execution filter: a filter that draws none of a type's items must not make
-	// the type look empty. The filtered set is what the matrix, its column headers
-	// and the item readout draw. The cap notice reads this same unfiltered count.
+	// TypeCounts is the per-type count over the whole fetch. The load-more
+	// predicate reads it against ItemLimit: a type that filled the fetch window may
+	// have older items beyond it (#2004). It deliberately ignores the execution
+	// filter — the window is about which rows the fetch returned, not about how
+	// many of them the filter then draws. The tab strip no longer prints it
+	// (#2000): the fetch window caps it, so it could not name the workload.
 	TypeCounts map[string]int
+	// ItemLimit is the per-type fetch window this frame was loaded with. The
+	// board starts at boardItemLimit and grows it by boardPageSize as the reader
+	// scrolls a lane to its end; the live stream and every action response carry
+	// it in Query so they re-render the same window instead of dropping the
+	// older cards that were loaded on demand.
+	ItemLimit int
 	// Matrix is the selected type's status columns. Execution is a filter here,
 	// not a second dimension: each card appears once in its status column.
 	Matrix workMatrix
@@ -81,9 +88,10 @@ type workData struct {
 	// handler reads the allowed moves from — without it a custom-mapped project
 	// falls back to the built-in statuses.
 	StatusMap boardStatusMap
-	// Unhealthy is the agent circuit-breaker readout: reaction agents that are
-	// disabled or repeatedly failing. Empty means all healthy.
-	Unhealthy []ScheduledAgent
+	// Health is the agent circuit-breaker readout: agents that are disabled or
+	// carrying consecutive failures, resolved with the run that explains the
+	// count and the work item it was bound to. Empty means all healthy.
+	Health []boardAgentHealth
 	// Queues is the dispatch-queue depth readout. Nil when the read failed, so
 	// the board renders the health it does know instead of asserting an empty
 	// queue (the same "unknown is not healthy" rule the banner already follows
@@ -219,17 +227,25 @@ func (s *Server) loadWorkSettings(ctx context.Context, c echo.Context, data *wor
 	return nil
 }
 
-// loadWorkBoard loads the board: the schema-derived frame inputs, the health
-// readout and the work items themselves.
+// loadWorkBoard loads the board: the schema-derived frame inputs, the work items
+// and the health readout. Items are read before health because the readout joins
+// each failing agent's bound run to the item projection for its title, status and
+// action. A failed item read returns before the health reads: the board's body
+// cannot render, so resolving the banner would only spend backend calls on a page
+// that shows the error state.
 func (s *Server) loadWorkBoard(ctx context.Context, c echo.Context, data *workData) error {
 	s.loadWorkSchema(ctx, c, data)
-	s.loadWorkHealth(ctx, data)
-	items, err := s.memory.ListWorkItems(ctx, "", "", boardItemLimit, true)
+	// The view state is resolved before the read: it carries the fetch window a
+	// load-more request asked for, and the frame has to publish the same window
+	// it drew so the stream and the action URLs keep it.
+	view := boardViewQuery(c.Request().URL.Query(), data.BoardTypes)
+	data.Query = view
+	data.ItemLimit = workBoardLimit(view.Get("limit"))
+	items, err := s.memory.ListWorkItems(ctx, "", "", data.ItemLimit, true)
 	if err != nil {
 		return err
 	}
-	view := boardViewQuery(c.Request().URL.Query(), data.BoardTypes)
-	data.Query = view
+	s.loadWorkHealth(ctx, data, items)
 	applyWorkBoardItems(data, items, view)
 	return nil
 }
@@ -262,11 +278,16 @@ func (s *Server) loadWorkSchema(ctx context.Context, c echo.Context, data *workD
 // the error captured, exactly as the live stream treats it (see
 // workStreamState.pushHealth). The two reads are independent — a queue readout
 // that fails must not hide an unhealthy agent.
-func (s *Server) loadWorkHealth(ctx context.Context, data *workData) {
+//
+// Each unhealthy agent's run history is read to resolve *why* it is unhealthy;
+// items is the board projection the newest failed run's subject is joined
+// against for its title, status and action.
+func (s *Server) loadWorkHealth(ctx context.Context, data *workData, items []WorkItem) {
 	if agents, err := s.memory.ListScheduledAgents(ctx); err != nil {
 		captureError(err)
 	} else {
-		data.Unhealthy = boardUnhealthyAgents(agents)
+		unhealthy := boardUnhealthyAgents(agents)
+		data.Health = boardAgentHealthRows(unhealthy, s.loadAgentHealthRuns(ctx, unhealthy), workItemsByID(items))
 	}
 	if queues, err := s.memory.QueueStats(ctx); err != nil {
 		captureError(err)
@@ -284,12 +305,13 @@ func (s *Server) loadWorkHealth(ctx context.Context, data *workData) {
 // The execution filter is applied to the matrix, so its column header counts and
 // the cards on screen describe the filtered set. TypeCounts is taken from the
 // unfiltered slice, because the tab strip is a "which type has work?" signal and
-// must not go empty when the filter hides a type's items. The cap notice reads
-// the same unfiltered count: it is about what the per-type fetch window held, not
-// about what the filter shows.
+// must not go empty when the filter hides a type's items. The load-more predicate
+// reads the same unfiltered count against the fetch window: it is about what the
+// per-type fetch returned, not about what the filter shows.
 func applyWorkBoardItems(data *workData, items []WorkItem, q url.Values) {
 	compiled := &CompiledSchemaTypes{ObjectTypes: data.ObjectTypes}
 	data.Items = items
+	data.ItemLimit = workBoardLimit(q.Get("limit"))
 	data.SelectedType = resolveBoardType(data.BoardTypes, q.Get("type"))
 	data.ExecFilterExplicit = q.Get("execFilter") == "1"
 	data.ExecFilters = resolveWorkExecFilter(q["exec"], data.ExecFilterExplicit)
@@ -587,12 +609,14 @@ func workExecChecked(data workData, key string) bool {
 }
 
 // boardViewQuery reduces a request's query to the board's own view state: the
-// selected type and the execution checklist. That state has to survive the three
-// surfaces that re-render the board without the user's filter form: the live
-// stream (which renders from the query it connected with), the deferred partial
-// refresh, and a drawer action's response. Each carries this query forward, so a
-// filtered board cannot silently reset to the defaults while the controls still
-// show the selected subset. Everything else in the request's query is dropped.
+// selected type, the execution checklist and the fetch window. That state has to
+// survive the surfaces that re-render the board without the user's filter form:
+// the live stream (which renders from the query it connected with), the deferred
+// partial refresh, a drawer action's response and a load-more request. Each
+// carries this query forward, so a filtered board cannot silently reset to the
+// defaults while the controls still show the selected subset, and a board that
+// loaded older cards on scroll does not lose them on the next live frame.
+// Everything else in the request's query is dropped.
 //
 // The type is resolved through the same validation the board renders with, and
 // the execution keys through the same bucket set the checklist draws. A stale
@@ -620,6 +644,12 @@ func boardViewQuery(q url.Values, boardTypes []CompiledType) url.Values {
 		for _, key := range resolveWorkExecFilter(q["exec"], true) {
 			out.Add("exec", key)
 		}
+	}
+	// Only a window beyond the default is published: the initial board's URLs stay
+	// free of a limit param, and an invalid one cannot ride into the stream and
+	// every action URL. workBoardLimit normalizes and clamps it.
+	if limit := workBoardLimit(q.Get("limit")); limit > boardItemLimit {
+		out.Set("limit", strconv.Itoa(limit))
 	}
 	return out
 }
@@ -684,31 +714,6 @@ func bucketFor(it WorkItem) string {
 }
 
 // --- actions ---
-
-// reviewToggleData seeds the Alpine state that reveals the review fields only
-// while the rule is marked as a reviewer registration.
-func reviewToggleData(r AgentObjectRule) string {
-	if r.Review != nil {
-		return "{ review: true }"
-	}
-	return "{ review: false }"
-}
-
-// reviewSubjectTypeOptions lists the compiled types a review rule may point at,
-// keeping a stored type that is no longer compiled so editing a rule cannot
-// silently retarget it.
-func reviewSubjectTypeOptions(types []CompiledType, r AgentObjectRule) []string {
-	out := make([]string, 0, len(types))
-	for _, t := range types {
-		if t.Name != "" {
-			out = append(out, t.Name)
-		}
-	}
-	if r.Review != nil && r.Review.SubjectType != "" && !slices.Contains(out, r.Review.SubjectType) {
-		out = append(out, r.Review.SubjectType)
-	}
-	return out
-}
 
 // workRuleFormData is the payload for the New/Edit rule pages.
 type workRuleFormData struct {
@@ -1010,6 +1015,17 @@ func workBoardReturnPath(types []string) string {
 	return "/work/" + workBoardSection
 }
 
+// workBoardSelfPath is the board's own URL with the current view state. Health
+// rows post it as return_to so an action's PRG lands on the same board view
+// instead of widening a filtered board to the defaults.
+func workBoardSelfPath(q url.Values) string {
+	path := "/work/" + workBoardSection
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	return path
+}
+
 // parseRuleRow reads one rule's fields from the form.
 func parseRuleRow(c echo.Context, objectType string) (AgentObjectRule, error) {
 	create := lastFormBool(c, "ruleCreate")
@@ -1023,6 +1039,7 @@ func parseRuleRow(c echo.Context, objectType string) (AgentObjectRule, error) {
 		Fields:                  splitCSV(c.FormValue("ruleFields")),
 		ClaimActions:            splitCSV(c.FormValue("ruleClaimActions")),
 		Triggers:                parseRuleTriggers(c.FormValue("ruleTriggers")),
+		Match:                   parseMatchLines(c.FormValue("ruleMatch")),
 		Transitions:             parseRuleTransitions(c.FormValue("ruleTransitions")),
 		ClearAssigneeOnComplete: lastFormBool(c, "ruleClearAssignee"),
 	}
@@ -1037,12 +1054,6 @@ func parseRuleRow(c echo.Context, objectType string) (AgentObjectRule, error) {
 	if invocation != nil {
 		for i := range rule.Triggers {
 			rule.Triggers[i].Invocation = invocation
-		}
-	}
-	if lastFormBool(c, "ruleReview") {
-		rule.Review = &AgentObjectRuleReview{
-			SubjectType: strings.TrimSpace(c.FormValue("ruleReviewSubjectType")),
-			Match:       parseReviewMatchLines(c.FormValue("ruleReviewMatch")),
 		}
 	}
 	return rule, nil

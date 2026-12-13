@@ -1,0 +1,883 @@
+name: schemaorg
+objectTypeSchemas:
+- name: AutomotiveBusiness
+  label: Automotive Business
+  description: A local business that sells, rents, repairs or services motor vehicles.
+  category: commerce
+  parent: LocalBusiness
+  labels:
+  - car business
+  - vehicle service
+  - automotive service
+  ui:
+    icon: tabler--car
+    color: '#475569'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+  required:
+  - name
+- name: AutoBodyShop
+  label: Auto Body Shop
+  description: A business that repairs and repaints the body and frame of motor vehicles.
+  category: commerce
+  parent: AutomotiveBusiness
+  labels:
+  - body shop
+  - auto body shop
+  - collision repair
+  ui:
+    icon: tabler--tools
+    color: '#C2410C'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+  required:
+  - name
+- name: AutoDealer
+  label: Auto Dealer
+  description: A business that sells new or used motor vehicles.
+  category: commerce
+  parent: AutomotiveBusiness
+  labels:
+  - car dealer
+  - auto dealer
+  - dealership
+  - vehicle dealer
+  ui:
+    icon: tabler--car
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+  required:
+  - name
+- name: AutoRental
+  label: Auto Rental
+  description: A business that rents motor vehicles to customers.
+  category: commerce
+  parent: AutomotiveBusiness
+  labels:
+  - car rental
+  - auto rental
+  - rental car
+  ui:
+    icon: tabler--car
+    color: '#0284C7'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+  required:
+  - name
+- name: AutoRepair
+  label: Auto Repair
+  description: A business that repairs and maintains motor vehicles.
+  category: commerce
+  parent: AutomotiveBusiness
+  labels:
+  - auto repair
+  - car repair
+  - mechanic
+  - repair shop
+  ui:
+    icon: tabler--tools
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+  required:
+  - name
+- name: AutoWash
+  label: Auto Wash
+  description: A business that washes and cleans motor vehicles.
+  category: commerce
+  parent: AutomotiveBusiness
+  labels:
+  - car wash
+  - auto wash
+  ui:
+    icon: tabler--car
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+  required:
+  - name
+- name: GasStation
+  label: Gas Station
+  description: A business that sells fuel and other supplies for motor vehicles.
+  category: commerce
+  parent: AutomotiveBusiness
+  labels:
+  - gas station
+  - petrol station
+  - fuel station
+  - filling station
+  ui:
+    icon: tabler--car
+    color: '#CA8A04'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+  required:
+  - name
+- name: MotorcycleDealer
+  label: Motorcycle Dealer
+  description: A business that sells new or used motorcycles.
+  category: commerce
+  parent: AutomotiveBusiness
+  labels:
+  - motorcycle dealer
+  - motorbike dealer
+  ui:
+    icon: tabler--car
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+  required:
+  - name
+- name: MotorcycleRepair
+  label: Motorcycle Repair
+  description: A business that repairs and maintains motorcycles.
+  category: commerce
+  parent: AutomotiveBusiness
+  labels:
+  - motorcycle repair
+  - motorbike repair
+  - motorcycle mechanic
+  ui:
+    icon: tabler--tools
+    color: '#9A3412'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+  required:
+  - name
+- name: HomeAndConstructionBusiness
+  label: Home and Construction Business
+  description: A local business that builds, repairs, installs or maintains homes and buildings.
+  category: organization
+  parent: LocalBusiness
+  labels:
+  - home services
+  - construction business
+  - trades business
+  ui:
+    icon: tabler--tools
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+  required:
+  - name
+- name: Electrician
+  label: Electrician
+  description: A business that installs and repairs electrical wiring and equipment.
+  category: organization
+  parent: HomeAndConstructionBusiness
+  labels:
+  - electrical contractor
+  - electrician services
+  ui:
+    icon: tabler--tools
+    color: '#EAB308'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+    service_area:
+      type: string
+      title: Service area
+      description: Areas the business serves.
+  required:
+  - name
+- name: GeneralContractor
+  label: General Contractor
+  description: A business that manages building and renovation projects.
+  category: organization
+  parent: HomeAndConstructionBusiness
+  labels:
+  - general contractor
+  - building contractor
+  - builder
+  ui:
+    icon: tabler--tools
+    color: '#57534E'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+    service_area:
+      type: string
+      title: Service area
+      description: Areas the business serves.
+  required:
+  - name
+- name: HVACBusiness
+  label: HVAC Business
+  description: A business that installs and repairs heating, ventilation and air-conditioning systems.
+  category: organization
+  parent: HomeAndConstructionBusiness
+  labels:
+  - hvac
+  - heating and cooling
+  - air conditioning service
+  ui:
+    icon: tabler--tools
+    color: '#0369A1'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+    service_area:
+      type: string
+      title: Service area
+      description: Areas the business serves.
+  required:
+  - name
+- name: HousePainter
+  label: House Painter
+  description: A business that paints and decorates the interior and exterior of buildings.
+  category: organization
+  parent: HomeAndConstructionBusiness
+  labels:
+  - house painting
+  - painting contractor
+  ui:
+    icon: tabler--tools
+    color: '#C2410C'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+    service_area:
+      type: string
+      title: Service area
+      description: Areas the business serves.
+  required:
+  - name
+- name: Locksmith
+  label: Locksmith
+  description: A business that makes, fits and opens locks.
+  category: organization
+  parent: HomeAndConstructionBusiness
+  labels:
+  - locksmith services
+  - lock service
+  ui:
+    icon: lucide--key
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+    service_area:
+      type: string
+      title: Service area
+      description: Areas the business serves.
+  required:
+  - name
+- name: MovingCompany
+  label: Moving Company
+  description: A business that moves household or commercial goods between locations.
+  category: organization
+  parent: HomeAndConstructionBusiness
+  labels:
+  - mover
+  - moving company
+  - removals
+  ui:
+    icon: tabler--package
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+    service_area:
+      type: string
+      title: Service area
+      description: Areas the business serves.
+  required:
+  - name
+- name: Plumber
+  label: Plumber
+  description: A business that installs and repairs water, drainage and heating pipes.
+  category: organization
+  parent: HomeAndConstructionBusiness
+  labels:
+  - plumbing service
+  - plumbing contractor
+  ui:
+    icon: tabler--tools
+    color: '#2563EB'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+    service_area:
+      type: string
+      title: Service area
+      description: Areas the business serves.
+  required:
+  - name
+- name: RoofingContractor
+  label: Roofing Contractor
+  description: A business that installs and repairs roofs.
+  category: organization
+  parent: HomeAndConstructionBusiness
+  labels:
+  - roofer
+  - roofing contractor
+  - roofing
+  ui:
+    icon: tabler--tools
+    color: '#9A3412'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+    service_area:
+      type: string
+      title: Service area
+      description: Areas the business serves.
+  required:
+  - name
+- name: HealthAndBeautyBusiness
+  label: Health and Beauty Business
+  description: A local business that provides personal care, grooming or fitness services.
+  category: health
+  parent: LocalBusiness
+  labels:
+  - beauty business
+  - personal care business
+  - wellness business
+  ui:
+    icon: tabler--user-heart
+    color: '#BE185D'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+  required:
+  - name
+- name: BeautySalon
+  label: Beauty Salon
+  description: A business that provides cosmetic treatments and personal grooming.
+  category: health
+  parent: HealthAndBeautyBusiness
+  labels:
+  - beauty salon
+  - beauty parlour
+  - makeup salon
+  ui:
+    icon: tabler--user-heart
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+  required:
+  - name
+- name: DaySpa
+  label: Day Spa
+  description: A business that provides short-term relaxation and wellness treatments.
+  category: health
+  parent: HealthAndBeautyBusiness
+  labels:
+  - day spa
+  - spa
+  - wellness spa
+  ui:
+    icon: tabler--user-heart
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+  required:
+  - name
+- name: HairSalon
+  label: Hair Salon
+  description: A business that cuts, colours and styles hair.
+  category: health
+  parent: HealthAndBeautyBusiness
+  labels:
+  - hair salon
+  - hairdresser
+  - barber
+  - hair studio
+  ui:
+    icon: tabler--user-heart
+    color: '#E11D48'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+  required:
+  - name
+- name: HealthClub
+  label: Health Club
+  description: A business that provides fitness facilities and exercise classes.
+  category: health
+  parent: HealthAndBeautyBusiness
+  labels:
+  - gym
+  - fitness center
+  - fitness club
+  - health spa
+  ui:
+    icon: tabler--first-aid-kit
+    color: '#10B981'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+  required:
+  - name
+- name: NailSalon
+  label: Nail Salon
+  description: A business that provides manicures, pedicures and nail treatments.
+  category: health
+  parent: HealthAndBeautyBusiness
+  labels:
+  - nail salon
+  - nail bar
+  - manicure
+  ui:
+    icon: tabler--user-heart
+    color: '#EC4899'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+  required:
+  - name
+- name: TattooParlor
+  label: Tattoo Parlor
+  description: A business that applies tattoos and body piercings.
+  category: health
+  parent: HealthAndBeautyBusiness
+  labels:
+  - tattoo studio
+  - tattoo shop
+  - tattoo parlor
+  ui:
+    icon: tabler--palette
+    color: '#8B5CF6'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services:
+      type: string
+      description: Services offered.
+  required:
+  - name

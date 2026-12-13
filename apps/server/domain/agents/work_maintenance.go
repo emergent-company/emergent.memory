@@ -685,6 +685,13 @@ func (rc *WorkReconciler) enqueue(ctx context.Context, h *graph.WorkObjectHead, 
 			if !def.TriggerAllowsStatus(h.Type, h.Status) {
 				continue
 			}
+			// The rule's conditions narrow which objects it picks up, not only
+			// which statuses: "this object, with these properties". An item that
+			// fails them is skipped for the same reason a status mismatch is —
+			// the rule does not select it.
+			if !def.RuleMatchesObject(h.Type, reactionProperties(h)) {
+				continue
+			}
 		}
 		canonicalID := h.CanonicalID
 		objectType := h.Type

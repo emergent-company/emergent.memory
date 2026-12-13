@@ -4,6 +4,7 @@ package vertex
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -117,6 +118,10 @@ type Client struct {
 	// request body can be asserted without calling Google.
 	send func(ctx context.Context, url string, body []byte) (*predictResponse, error)
 
+	// sendEmbedContent issues one :embedContent call (the multimodal endpoint).
+	// Wired and substituted exactly like send.
+	sendEmbedContent func(ctx context.Context, url string, body []byte) (*embedContentResponse, error)
+
 	// Retry configuration
 	maxRetries int
 	baseDelay  time.Duration
@@ -191,6 +196,7 @@ func NewClient(ctx context.Context, cfg Config, opts ...ClientOption) (*Client, 
 		maxDelay:   DefaultMaxDelay,
 	}
 	c.send = c.doRequest
+	c.sendEmbedContent = c.doEmbedContent
 
 	// Apply options first so WithCredentialsJSON takes effect before ADC fallback
 	for _, opt := range opts {
@@ -231,6 +237,35 @@ type instance struct {
 	// TaskType is omitted for gemini-embedding-2, which rejects the field: the
 	// task travels as a text prefix instead (see UsesTaskPrefix).
 	TaskType string `json:"task_type,omitempty"`
+}
+
+// embedContentRequest is the request body for :embedContent. Multimodal input
+// is only accepted here: a :predict instance carries text content, while an
+// image travels as an inlineData part inside content.parts (#2002).
+type embedContentRequest struct {
+	Content              embedContentContent `json:"content"`
+	OutputDimensionality int                 `json:"outputDimensionality"`
+}
+
+type embedContentContent struct {
+	Parts []embedContentPart `json:"parts"`
+}
+
+type embedContentPart struct {
+	InlineData *embedInlineData `json:"inlineData,omitempty"`
+}
+
+type embedInlineData struct {
+	MIMEType string `json:"mimeType"`
+	Data     string `json:"data"`
+}
+
+// embedContentResponse is the :embedContent response. It carries one embedding
+// and, for image input, no token counts.
+type embedContentResponse struct {
+	Embedding struct {
+		Values []float32 `json:"values"`
+	} `json:"embedding"`
 }
 
 // predictResponse is the response from the predict API
@@ -393,6 +428,86 @@ func (c *Client) EmbedDocumentsWithUsage(ctx context.Context, documents []string
 	}, nil
 }
 
+// EmbedImageWithUsage embeds one image through :embedContent and returns the
+// vector plus usage.
+//
+// The image is sent as an inlineData part with no task prefix and no task_type:
+// the documented gemini-embedding-2 task instruction addresses the text part,
+// and a prefix in front of pixels would move the stored vector out of the space
+// image queries compare against (#2002).
+//
+// The response carries no token counts for image input, so Usage is nil and no
+// spend is recorded — an absent count is not a zero count to invent.
+func (c *Client) EmbedImageWithUsage(ctx context.Context, data []byte, mimeType string) (*EmbedResult, error) {
+	if len(data) == 0 {
+		return nil, fmt.Errorf("embed image: empty image data")
+	}
+	if strings.TrimSpace(mimeType) == "" {
+		return nil, fmt.Errorf("embed image: missing MIME type")
+	}
+
+	url := fmt.Sprintf(
+		"https://%s-aiplatform.googleapis.com/v1/projects/%s/locations/%s/publishers/google/models/%s:embedContent",
+		c.location, c.projectID, c.location, c.model,
+	)
+	reqBody := embedContentRequest{
+		Content: embedContentContent{
+			Parts: []embedContentPart{{
+				InlineData: &embedInlineData{
+					MIMEType: mimeType,
+					Data:     base64.StdEncoding.EncodeToString(data),
+				},
+			}},
+		},
+		OutputDimensionality: DefaultDimension,
+	}
+	reqBytes, err := json.Marshal(reqBody)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal image request: %w", err)
+	}
+
+	var resp *embedContentResponse
+	var lastErr error
+	for attempt := 0; attempt <= c.maxRetries; attempt++ {
+		if attempt > 0 {
+			delay := c.calculateBackoff(attempt)
+			c.log.Debug("retrying image embedding request",
+				slog.Int("attempt", attempt),
+				slog.Duration("delay", delay),
+			)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+
+		resp, lastErr = c.sendEmbedContent(ctx, url, reqBytes)
+		if lastErr == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		c.log.Warn("image embedding request failed",
+			slog.Int("attempt", attempt),
+			slog.String("error", lastErr.Error()),
+		)
+	}
+	if lastErr != nil {
+		return nil, fmt.Errorf("all retries exhausted: %w", lastErr)
+	}
+	if resp == nil || len(resp.Embedding.Values) == 0 {
+		return nil, fmt.Errorf("no embedding returned for image")
+	}
+
+	return &EmbedResult{
+		Embedding: resp.Embedding.Values,
+		Model:     c.model,
+		Provider:  "vertex",
+	}, nil
+}
+
 // embedBatch embeds a single batch of texts for the given task type.
 func (c *Client) embedBatch(ctx context.Context, documents []string, taskType string) ([][]float32, int, error) {
 	url := fmt.Sprintf(
@@ -456,8 +571,29 @@ func (c *Client) embedBatch(ctx context.Context, documents []string, taskType st
 	return embeddings, totalTokens, nil
 }
 
-// doRequest executes a single HTTP request
+// doRequest executes a single HTTP request against the predict endpoint.
 func (c *Client) doRequest(ctx context.Context, url string, body []byte) (*predictResponse, error) {
+	var result predictResponse
+	if err := c.postJSON(ctx, url, body, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// doEmbedContent executes a single HTTP request against the embedContent
+// endpoint. It exists beside doRequest because multimodal input is only
+// accepted there: the predict API's instances carry text content, while an
+// image travels as an inlineData part in a Content (#2002).
+func (c *Client) doEmbedContent(ctx context.Context, url string, body []byte) (*embedContentResponse, error) {
+	var result embedContentResponse
+	if err := c.postJSON(ctx, url, body, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// postJSON sends one authenticated POST and decodes the response into out.
+func (c *Client) postJSON(ctx context.Context, url string, body []byte, out any) error {
 	// Get access token with a deadline so a hung oauth2 endpoint doesn't
 	// block the job worker indefinitely. We use a separate child context with
 	// a generous-but-finite timeout rather than the job context directly, so
@@ -466,12 +602,12 @@ func (c *Client) doRequest(ctx context.Context, url string, body []byte) (*predi
 	defer tokenCancel()
 	token, err := fetchTokenWithContext(tokenCtx, c.tokenSrc.TokenSource)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get access token: %w", err)
+		return fmt.Errorf("failed to get access token: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return fmt.Errorf("failed to create request: %w", err)
 	}
 
 	req.Header.Set("Authorization", "Bearer "+token.AccessToken)
@@ -479,13 +615,13 @@ func (c *Client) doRequest(ctx context.Context, url string, body []byte) (*predi
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("request failed: %w", err)
+		return fmt.Errorf("request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return fmt.Errorf("failed to read response: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -493,20 +629,19 @@ func (c *Client) doRequest(ctx context.Context, url string, body []byte) (*predi
 		if resp.StatusCode == http.StatusTooManyRequests ||
 			resp.StatusCode == http.StatusServiceUnavailable ||
 			resp.StatusCode >= 500 {
-			return nil, &retryableError{
+			return &retryableError{
 				statusCode: resp.StatusCode,
 				body:       string(respBody),
 			}
 		}
-		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, string(respBody))
+		return fmt.Errorf("API error %d: %s", resp.StatusCode, string(respBody))
 	}
 
-	var result predictResponse
-	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
+	if err := json.Unmarshal(respBody, out); err != nil {
+		return fmt.Errorf("failed to unmarshal response: %w", err)
 	}
 
-	return &result, nil
+	return nil
 }
 
 // calculateBackoff calculates the backoff delay for a given attempt

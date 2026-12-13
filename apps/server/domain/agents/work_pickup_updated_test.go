@@ -11,8 +11,7 @@ func TestMatchWorkPickupUpdatedIsReviewOnly(t *testing.T) {
 	def := &AgentDefinition{WorkConfig: AgentWorkConfig{
 		ObjectRules: []AgentObjectRule{
 			{ObjectType: "GitHubIssue", Triggers: []AgentWorkTrigger{{Status: "ready"}}},
-			{ObjectType: ReviewLaneObjectType, Triggers: []AgentWorkTrigger{{Status: "ready", Prompt: "review it"}},
-				Review: &AgentObjectRuleReview{SubjectType: "GitHubPullRequest"}},
+			{ObjectType: ReviewLaneObjectType, Triggers: []AgentWorkTrigger{{Status: "ready", Prompt: "review it"}}},
 		},
 	}}
 
@@ -75,7 +74,6 @@ func TestMatchWorkPickupUpdatedIsReviewOnly(t *testing.T) {
 			ObjectRules: []AgentObjectRule{{
 				ObjectType: ReviewLaneObjectType,
 				Triggers:   []AgentWorkTrigger{{Status: "ready", Prompt: "review"}, {Status: "revision", Prompt: "re-review"}},
-				Review:     &AgentObjectRuleReview{SubjectType: "GitHubPullRequest"},
 			}},
 		}}
 		if rc := DeriveReactionConfig(multi); len(rc.Match) != 0 {

@@ -548,9 +548,12 @@ func TestAuthLogoutWithoutIDTokenSendsClientIDOnly(t *testing.T) {
 	}
 }
 
-// TestAuthLogoutFallsBackHomeWithoutEndSession asserts logout redirects to "/"
-// when discovery has no end_session_endpoint or is unreachable.
-func TestAuthLogoutFallsBackHomeWithoutEndSession(t *testing.T) {
+// TestAuthLogoutFallsBackToManualCardWithoutEndSession asserts logout redirects
+// to the manual sign-in card (not "/") when discovery has no
+// end_session_endpoint or is unreachable: "/" would resolve a session and send
+// the just-signed-out visitor back through /auth/login into the IdP, silently
+// re-signing them in whenever the IdP session is still live (#2107).
+func TestAuthLogoutFallsBackToManualCardWithoutEndSession(t *testing.T) {
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -566,11 +569,27 @@ func TestAuthLogoutFallsBackHomeWithoutEndSession(t *testing.T) {
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/" {
-		t.Fatalf("logout = %d (Location %q), want 302 /", rec.Code, rec.Header().Get("Location"))
+	if got, want := rec.Header().Get("Location"), "/auth/login?manual=1"; rec.Code != http.StatusFound || got != want {
+		t.Fatalf("logout = %d (Location %q), want 302 %s", rec.Code, got, want)
 	}
 	if ck := findCookie(rec, sessionCookieName); ck == nil || ck.MaxAge >= 0 {
 		t.Errorf("session cookie should still be cleared on fallback, got %+v", ck)
+	}
+}
+
+// TestAuthLogoutDevModeFallsBackHome asserts the fallback stays "/" outside
+// session mode: there is no session to resolve and no IdP to re-enter, so the
+// manual card hop would be pointless.
+func TestAuthLogoutDevModeFallsBackHome(t *testing.T) {
+	s := &Server{cfg: Config{AuthMode: "dev"}, memory: &fakeMemory{}}
+	e := sessionServer(s)
+
+	req := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/" {
+		t.Fatalf("logout = %d (Location %q), want 302 /", rec.Code, rec.Header().Get("Location"))
 	}
 }
 

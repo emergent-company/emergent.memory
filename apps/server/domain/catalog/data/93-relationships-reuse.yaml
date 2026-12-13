@@ -1,0 +1,39 @@
+name: schemaorg
+# The relationship gaps discovery kept inventing around (#1798). Each edge is
+# declared on the most general endpoint so ancestry expansion carries it to the
+# subtypes a run actually proposes: Product covers Vehicle, Component and
+# EnergyCarrier; Organization covers every business subtype; Project covers
+# ResearchProject; System covers the engineering plant types.
+relationshipTypeSchemas:
+- name: produces
+  label: Produces
+  description: The organization or system produces this product, fuel or energy carrier.
+  sourceTypes:
+  - Organization
+  - System
+  targetType: Product
+- name: variant_of
+  label: Variant of
+  description: The product model or variant is a version of this base product.
+  sourceType: Product
+  targetType: Product
+- name: uses_technology
+  label: Uses technology
+  description: The project, organization or system relies on this technology.
+  sourceTypes:
+  - Project
+  - Organization
+  - System
+  targetType: Technology
+- name: has_project
+  label: Has project
+  description: The organization owns or runs this project.
+  sourceType: Organization
+  targetType: Project
+- name: funded_by
+  label: Funded by
+  description: The project or programme is funded by this grant or funding round.
+  sourceType: Project
+  targetTypes:
+  - Grant
+  - FundingRound

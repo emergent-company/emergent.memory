@@ -145,11 +145,25 @@ func classifyRunFailure(execErr error, result *ExecuteResult) FailureClass {
 		if isRetryableErr(execErr) {
 			return FailureClassRetryable
 		}
+		// A detector stop that surfaced as an error carries its own message
+		// rather than a reason the policy knows (#2013).
+		if isStepWatchdogMessage(execErr.Error()) {
+			return FailureClassStepWatchdog
+		}
 		return FailureClassDeterministic
 	}
 	if result != nil && result.Status == RunStatusError {
 		if r, ok := result.Summary["reason"].(string); ok && r == "timeout" {
 			return FailureClassTimeout
+		}
+		// The no-progress watchdog records its cancel reason as the error and
+		// a generic `cancelled` reason, so it used to fall through to
+		// deterministic and block the item as poison (#2013). A watchdog stop
+		// means the run made no progress, not that the input is unrecoverable:
+		// it is the same class as a timeout, and finishWorkRun retries it on
+		// the item budget instead of parking the item for a manual clear.
+		if msg, ok := result.Summary["error"].(string); ok && isStepWatchdogMessage(msg) {
+			return FailureClassStepWatchdog
 		}
 		return FailureClassDeterministic
 	}
@@ -297,6 +311,20 @@ func (p *WorkerPool) finishWorkRun(ctx context.Context, log *slog.Logger, job *A
 	}
 
 	// failure — classify and route.
+	//
+	// A cancellation that surfaced as an error is not a work failure. The
+	// executor records cancellations as a result status, but a run unwinding
+	// through an error can still arrive here with the context's error; routing
+	// that through classifyRunFailure would block the item as poison and count
+	// it against the agent (issue #2010).
+	if execErr != nil && errors.Is(execErr, context.Canceled) && !errors.Is(execErr, context.DeadlineExceeded) {
+		if err := p.repo.PauseJob(ctx, job.ID); err != nil {
+			log.Warn("failed to retire cancelled work job", slog.String("error", err.Error()))
+		}
+		p.transitionToReady(ctx, log, canonicalID, projectID, subjectType, agentDef)
+		return
+	}
+
 	cls := classifyRunFailure(execErr, result)
 	errMsg := failureMessage(execErr, result)
 
@@ -327,6 +355,8 @@ func (p *WorkerPool) finishWorkRun(ctx context.Context, log *slog.Logger, job *A
 		p.capabilityUnassign(ctx, log, agent, agentDef, canonicalID, projectID, subjectType, errMsg)
 	case FailureClassTimeout:
 		p.timeoutFailure(ctx, log, agent, agentDef, canonicalID, projectID, subjectType, errMsg)
+	case FailureClassStepWatchdog:
+		p.stepWatchdogFailure(ctx, log, agent, agentDef, canonicalID, projectID, subjectType, errMsg)
 	case FailureClassRetryable:
 		p.retryableFailure(ctx, log, agent, agentDef, canonicalID, projectID, subjectType, errMsg)
 	default: // deterministic / poison
@@ -410,6 +440,17 @@ func (p *WorkerPool) retryableFailure(ctx context.Context, log *slog.Logger, age
 func (p *WorkerPool) timeoutFailure(ctx context.Context, log *slog.Logger, agent *Agent, agentDef *AgentDefinition, canonicalID, projectID, subjectType, errMsg string) {
 	p.handleFailure(ctx, log, agent)
 	p.retryOrBlock(ctx, log, agent, agentDef, canonicalID, projectID, subjectType, errMsg, FailureClassTimeout)
+}
+
+// stepWatchdogFailure handles a run stopped by the no-progress watchdog
+// (#2013). The run needs to continue, not a dead input: it is retried on the
+// item budget with backoff, exactly like a timeout, instead of blocking the
+// item as poison and making an operator clear the block before anything can
+// pick the item up again. A repeated watchdog stop still exhausts the budget
+// and blocks, but with its own class so the board says why.
+func (p *WorkerPool) stepWatchdogFailure(ctx context.Context, log *slog.Logger, agent *Agent, agentDef *AgentDefinition, canonicalID, projectID, subjectType, errMsg string) {
+	p.handleFailure(ctx, log, agent)
+	p.retryOrBlock(ctx, log, agent, agentDef, canonicalID, projectID, subjectType, errMsg, FailureClassStepWatchdog)
 }
 
 // poisonFailure: deterministic failure → block (no retry); budget +1. It does

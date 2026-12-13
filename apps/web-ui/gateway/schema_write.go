@@ -240,6 +240,14 @@ func (m *MemoryClient) AssignSchemaPack(ctx context.Context, schemaID string) er
 	return m.do(ctx, http.MethodPost, "/api/schemas/projects/"+m.projectIDFor(ctx)+"/assign", body, nil)
 }
 
+// DeleteSchemaPack discards a project-owned pack (DELETE /api/schemas/:id). It is
+// the review page's reject action: the pack row and its proposed definitions are
+// removed, so a discarded discovery result cannot steer a later run. The server
+// refuses a pack that is still assigned to a project.
+func (m *MemoryClient) DeleteSchemaPack(ctx context.Context, packID string) error {
+	return m.do(ctx, http.MethodDelete, "/api/schemas/"+url.PathEscape(packID), nil, nil)
+}
+
 // --- copy-on-write override pack (design D1) ---
 
 const (

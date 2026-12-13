@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -70,6 +71,25 @@ type RecreateChunksSummary struct {
 	DiscardedEdited int            `json:"discardedEdited,omitempty"`
 	Force           bool           `json:"force,omitempty"`
 	Config          map[string]any `json:"config,omitempty"`
+}
+
+// DeleteForDocument removes every chunk of a document in a project. A re-parse
+// that leaves the document with no text (an image-only document) must not keep
+// the previous version's chunks: they describe text the document no longer has
+// and would still surface in search.
+func (s *Service) DeleteForDocument(ctx context.Context, projectID, documentID string) (int, error) {
+	res, err := s.db.NewDelete().
+		TableExpr("kb.chunks").
+		Where("document_id = ?", documentID).
+		// kb.chunks has no project_id column; scope through the document so a
+		// caller passing another project's document id deletes nothing.
+		Where("document_id IN (SELECT id FROM kb.documents WHERE project_id = ?)", projectID).
+		Exec(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("delete document chunks: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }
 
 // RecreateChunks regenerates a document's chunks using the project's chunking

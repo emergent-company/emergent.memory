@@ -684,13 +684,13 @@
 
   /* ---------- fold/unfold the empty property rows ---------- */
   /* [data-empties-toggle="<id>"] unfolds every [data-empty] row inside #<id>
-     (the Key facts table, the rail's property list). The server ships those
-     rows folded with an inline display:none, so the default state needs no
-     script and cannot flash, and the inline style out-specifies any daisy table
-     rule; the control only ever adds rows. The label, the glyph and
-     aria-pressed all come from the button's data-* attributes, so the markup
-     stays the single source of the copy. Delegated on document so it survives
-     HTMX swaps. */
+     (the Key facts table, the rail's property list, the object preview's
+     property panels). The server ships those rows folded — with the `hidden`
+     utility class where a class can carry it, or an inline display:none in the
+     shared table row — so the default state needs no script and cannot flash;
+     the control only ever adds rows. The label, the glyph and aria-pressed all
+     come from the button's data-* attributes, so the markup stays the single
+     source of the copy. Delegated on document so it survives HTMX swaps. */
   document.addEventListener("click", function (ev) {
     var btn = ev.target && ev.target.closest ? ev.target.closest("[data-empties-toggle]") : null;
     if (!btn) return;
@@ -711,6 +711,7 @@
     var text = btn.querySelector("[data-empties-label]");
     if (text && label) text.textContent = label;
     scope.querySelectorAll("[data-empty]").forEach(function (row) {
+      row.classList.toggle("hidden", !show);
       row.style.display = show ? "" : "none";
     });
   });
@@ -1045,6 +1046,31 @@
     });
   }
 
+  /* Infinite scroll for the board's lanes (#2004). Each lane is its own vertical
+     scroll region; when the reader reaches the end of one and the frame published
+     a data-board-more-url, ask for the next fetch window. The response morphs
+     #work-board in place, and refreshBoardPreferences re-applies the lane offsets,
+     so the older cards land below the reader instead of jumping the column to the
+     top. The URL is empty once the selected type's window is not full, which is
+     how "all loaded" is expressed — there is no cap notice to dismiss.
+
+     One request at a time: scroll events fire in bursts, and a second request
+     while the first is in flight would fetch the same window again. */
+  var boardMoreLoading = false;
+
+  document.addEventListener("scroll", function (ev) {
+    var lane = ev.target && ev.target.closest ? ev.target.closest("[data-board-scroll-key]") : null;
+    if (!lane) return;
+    var board = workBoardRoot(lane);
+    if (!board || boardMoreLoading || !window.htmx) return;
+    var moreURL = board.getAttribute("data-board-more-url");
+    if (!moreURL) return;
+    if (lane.scrollHeight - lane.scrollTop - lane.clientHeight > 200) return;
+    boardMoreLoading = true;
+    htmx.ajax("GET", MemoryScope.path(moreURL), { target: "#work-board", swap: "outerMorph" })
+      .finally(function () { boardMoreLoading = false; });
+  }, true);
+
   /* submitWorkMove performs a drop. action is the move decision boardMoveAction
      returned: a canonical pair posts its own endpoint, so approve/retry/cancel
      keep their semantics (review intent and run dispatch) instead of degenerating
@@ -1092,10 +1118,11 @@
   /* A move swaps its response into #work-board, so anything that is not the
      board frame deletes the board. The status alone cannot tell "not a frame"
      apart — two ordinary failures answer 200:
-       - a session that expired under an open tab: requireSession 302s to
-         /auth/login, fetch follows the redirect, and htmx receives the sign-in
-         page at 200 with no sign that a redirect happened;
-       - the same shape from a proxy that substitutes its own page.
+       - a proxy that substitutes its own HTML page for the request (the
+         gateway itself no longer lands here: an htmx request whose session
+         expired gets 200 + HX-Redirect from /auth/login, so htmx navigates
+         instead of swapping — see authLogin);
+       - any other 200 body that is not the board.
      A 4xx/5xx body has the same problem ("502 Bad Gateway" contains no board),
      and htmx swaps error responses like any other.
 
@@ -1125,10 +1152,11 @@
       window.location.reload();
       return;
     }
-    // A whole document came back where a frame belongs — the sign-in page behind
-    // a followed redirect is the usual one. There is no board to keep and no
-    // frame to ask for, so load the page: the browser then applies the redirect
-    // the way it would have without htmx. Reaching the login page is the point.
+    // A whole document came back where a frame belongs — a proxy's substituted
+    // page is the usual one. There is no board to keep and no frame to ask for,
+    // so load the page and let the browser land wherever it lands. (An expired
+    // session no longer reaches this branch: /auth/login answers an htmx request
+    // with HX-Redirect, so htmx navigates before a swap.)
     if (/^\s*<(!doctype|html)/i.test(text)) {
       window.location.reload();
       return;

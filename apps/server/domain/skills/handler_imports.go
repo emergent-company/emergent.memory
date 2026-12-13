@@ -29,6 +29,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -101,16 +102,41 @@ func (s *ImportSupport) ImportBudget() time.Duration {
 func NewImportSupport(cfg *config.Config) *ImportSupport {
 	policy := outbound.Policy{}
 	apiBaseURL := ""
+	codeloadBaseURL := ""
 	if cfg != nil {
 		policy = cfg.Skills.ImportPolicy()
 		apiBaseURL = cfg.GitHubSource.APIBaseURL
+		codeloadBaseURL = cfg.GitHubSource.CodeloadBaseURL
 	}
 	return &ImportSupport{
 		Resolver: NewSourceResolver(SourceResolverConfig{APIBaseURL: apiBaseURL, Policy: policy}),
-		GitHub:   githubfetch.New(),
+		GitHub:   githubRepoFetcher(codeloadBaseURL),
 		Archive:  githubfetch.NewArchiveFetcher(githubfetch.ArchiveConfig{Policy: policy}),
 		Policy:   policy,
 	}
+}
+
+// githubRepoFetcher binds the tarball hop to the deployment's codeload origin
+// (GITHUB_CODELOAD_BASE_URL). An empty setting is the production fetcher, so
+// nothing changes for a deployment that does not set it.
+//
+// A set origin also supplies the redirect allowlist: AllowedHost is the base
+// URL's own host, derived here from the same string, so one setting cannot move
+// the download to a new host while the redirect rule still names
+// codeload.github.com (which would refuse the fetch) or name a different host
+// than the download (which would widen the rule). A base URL without a parsable
+// host leaves AllowedHost empty, which githubfetch reads as codeload.github.com:
+// the fetch then fails closed rather than dialling the malformed origin.
+func githubRepoFetcher(codeloadBaseURL string) *githubfetch.Fetcher {
+	base := strings.TrimRight(strings.TrimSpace(codeloadBaseURL), "/")
+	if base == "" {
+		return githubfetch.New()
+	}
+	allowedHost := ""
+	if u, err := url.Parse(base); err == nil {
+		allowedHost = u.Host
+	}
+	return githubfetch.NewWith(githubfetch.Config{BaseURL: base, AllowedHost: allowedHost})
 }
 
 // configureImports wires the import endpoint's outbound dependencies. It is a

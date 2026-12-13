@@ -106,6 +106,37 @@ func (s *Service) RequiresProjectSwitch() bool {
 	return s != nil && s.requireProjectSwitch
 }
 
+// projectAllowlistSet turns the configured project UUIDs into a lookup set.
+// Empty input yields nil, which projectAllowed reads as "no restriction".
+func projectAllowlistSet(ids []string) map[string]struct{} {
+	if len(ids) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		set[id] = struct{}{}
+	}
+	return set
+}
+
+// projectAllowed reports whether projectID is addressable under the deployment's
+// optional MCP project allowlist (issue #2035): empty means unrestricted, a
+// configured list is fail closed. It is enforced by authorizeProjectClaim, so a
+// switch, an initialize claim and every later re-check share one gate.
+func (s *Service) projectAllowed(projectID string) bool {
+	if s == nil || len(s.allowedProjects) == 0 {
+		return true
+	}
+	_, ok := s.allowedProjects[projectID]
+	return ok
+}
+
+// MCPProjectAllowlistActive reports whether the deployment restricts MCP
+// sessions to a configured set of projects.
+func (s *Service) MCPProjectAllowlistActive() bool {
+	return s != nil && len(s.allowedProjects) > 0
+}
+
 // isWriteScope reports whether an MCP RequiredScope authorizes a mutation. The
 // scope naming convention is "resource:write" for mutations; schema:migrate
 // applies migrations and the admin scopes are write-capable. Read scopes
@@ -237,6 +268,19 @@ func (s *Service) ListMemberProjects(ctx context.Context, user *auth.AuthUser, a
 			}
 			if summary != nil {
 				filtered = append(filtered, *summary)
+			}
+		}
+		projects = filtered
+	}
+
+	// The list must advertise exactly what `project` action=use will accept: a
+	// deployment allowlist (#2035) narrows the membership result the same way it
+	// narrows a switch, so an agent never sees a project it cannot select.
+	if s.MCPProjectAllowlistActive() {
+		filtered := make([]ProjectSummary, 0, len(projects))
+		for _, p := range projects {
+			if s.projectAllowed(p.ID) {
+				filtered = append(filtered, p)
 			}
 		}
 		projects = filtered

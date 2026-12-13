@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/domain/graph"
+	"github.com/emergent-company/emergent.memory/pkg/runstatus"
 )
 
 // TestListWorkItems_JoinsLatestRun verifies the board projection: board-enabled
@@ -48,9 +49,11 @@ func TestListWorkItems_JoinsLatestRun(t *testing.T) {
 	}, nil)
 	require.NoError(t, err)
 
-	// A runtime agent (kb.agents) plus two runs for objA: an older success run and
-	// a newer error run — the projection must pick the newest (error, with its
-	// failure class).
+	// A runtime agent (kb.agents) plus two runs for objA: an older completed run
+	// and a newer failed run — the projection must pick the newest (failed, with
+	// its failure class). 00113 renamed the retired success/error spellings, so
+	// seed the canonical values; a retired literal would model a row the
+	// projection can no longer produce.
 	agentID := uuid.NewString()
 	_, err = db.NewRaw(`INSERT INTO kb.agents (id, name, strategy_type, cron_schedule, project_id) VALUES (?,?,?,?,?)`,
 		agentID, "board-agent", "graph", "", projectID.String()).Exec(ctx)
@@ -67,8 +70,8 @@ func TestListWorkItems_JoinsLatestRun(t *testing.T) {
 			uuid.NewString(), agentID, status, subjectCanonical, fc, createdAt).Exec(ctx)
 		require.NoError(t, err)
 	}
-	insertRun(objA.CanonicalID.String(), "success", "", time.Now().Add(-time.Hour))
-	insertRun(objA.CanonicalID.String(), "error", "deterministic", time.Now())
+	insertRun(objA.CanonicalID.String(), string(runstatus.Success), "", time.Now().Add(-time.Hour))
+	insertRun(objA.CanonicalID.String(), string(runstatus.Error), "deterministic", time.Now())
 
 	// Filter by status and type.
 	items, err := svc.ListWorkItems(ctx, projectID.String(), "", "", 100)
@@ -85,7 +88,7 @@ func TestListWorkItems_JoinsLatestRun(t *testing.T) {
 	require.Equal(t, "ready", a.Status)
 	require.Equal(t, "BoardTask", a.Type)
 	require.Equal(t, "a-1", a.Key)
-	require.Equal(t, "error", a.LatestRunStatus)
+	require.Equal(t, string(runstatus.Error), a.LatestRunStatus)
 	require.False(t, a.IsWorking, "a terminal run is not working")
 	require.Equal(t, "deterministic", a.LatestRunFailureClass)
 	require.Equal(t, 2, a.RunCount)

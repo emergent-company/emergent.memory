@@ -270,28 +270,34 @@ struct AppShellView: View {
         }
     }
 
-    /// The fetched agent list as native rows, newest server order preserved.
+    /// The fetched agent list as avatar-led card rows, newest server order
+    /// preserved. Each row leads with the agent's identity tile and carries its
+    /// name (with the "default" badge on the project's default), a one-line
+    /// description, and a trailing chevron — the picker the mockup specifies.
     private func agentList() -> some View {
         List {
             ForEach(agentStore.agents) { agent in
-                Button {
-                    select(agent)
-                } label: {
-                    agentRow(agent)
-                }
+                agentRow(agent)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(
+                        top: 1 * .grid, leading: 3 * .grid,
+                        bottom: 1 * .grid, trailing: 3 * .grid
+                    ))
+                    .listRowSeparator(.hidden)
             }
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
     }
 
-    /// One native list row: agent name, using system semantic fonts and
-    /// default insets.
+    /// One agent row. The selected agent's row is raised so the current pick
+    /// reads at a glance.
     private func agentRow(_ agent: Agent) -> some View {
-        VStack(alignment: .leading, spacing: 0.5 * .grid) {
-            Text(agent.name)
-                .font(.headline)
-                .foregroundStyle(.fg0)
-                .lineLimit(1)
+        AgentRowView(
+            agent: agent,
+            isSelected: agentStore.selectedAgentName == agent.name
+        ) {
+            select(agent)
         }
     }
 

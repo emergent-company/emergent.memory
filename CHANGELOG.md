@@ -4,6 +4,28 @@
 
 ### Added
 
+- The `github-app-workflow` pack (now 1.10.0) declares `draft` on the review
+  subject (`GitHubPullRequest`) and `labels` and `draft` on `GitHubReviewLane`.
+  A review lane is an ordinary work item, so an agent's rule can now condition on
+  the pull request's labels or on whether its head is a draft, evaluated against
+  the lane the reviewer would take. `draft` is the pull request's draft flag and
+  the lane's own `status` stays `ready` or `draft` accordingly. The change is
+  data-only and the provider pack reconciles in place, so no migration or rule
+  edit is needed.
+
+- GitHub issues and review lanes now record who reported them. The
+  `github-app-workflow` pack (now 1.9.0) declares `reporter` and `reporter_type`
+  on `GitHubIssue` and `GitHubReviewLane`: `reporter` is the GitHub login of the
+  issue author (the delivery's `issue.user`) or, for a review lane, the pull
+  request's author (`pull_request.user`), and `reporter_type` is GitHub's
+  `User`/`Bot`. They are distinct from `assignee`, which is the agent the claim
+  or board move assigned. The change is data-only and the provider pack
+  reconciles in place, so no migration or rule edit is needed; an existing object
+  picks the values up on its next delivery, and re-running **Import open issues**
+  fills them for imported issues. Historical lanes and issues that receive no
+  further delivery keep no reporter — the login cannot be recovered without
+  reading GitHub.
+
 - `emergent-type-tree -project <uuid> -apply -cut <type>` cuts one object type's
   parent edge and reparents it to the reserved root `Thing`, reporting the edge it
   cut and any violation that remains. The startup reconciliation keeps refusing to
@@ -109,6 +131,15 @@
   default 40; any other stored value is a deliberate setting and is left alone.
 
 ### Fixed
+
+- A GitHub issue re-import no longer drops the reporter it already recorded. The
+  backfill rebuilt the property bag without falling back to the earlier value, so
+  a response GitHub returns without a `user` (a deleted or withheld account)
+  erased `reporter`/`reporter_type`; a login that arrived without an account type
+  also erased the recorded `reporter_type`. All four writers (issue ingest, the
+  open-issue import, and both reviewer-lane paths) now go through one
+  `withReporter` helper that reads the earlier bag and carries each value the
+  delivery cannot supply.
 
 - A run-scoped durable work block now actually records the head it was written
   against. `UpsertWorkBlockForHead` stamps `head_sha` for a

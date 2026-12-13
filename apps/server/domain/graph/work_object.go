@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -183,6 +185,16 @@ type WorkObjectTransition struct {
 	// dispatch can suppress the owning agent's re-dispatch (the request-changes
 	// action has already enqueued the feedback-carrying rework run directly).
 	ReworkAgentID *uuid.UUID
+	// SetProperties, when non-empty, merges these facts into the new version's
+	// properties in the same write that moves the status. It is how a fact an
+	// external event produced (for example a review verdict) becomes state on
+	// the object instead of only an event another component reacts to.
+	SetProperties map[string]any
+	// RequireProperties, when non-empty, refuses the transition unless every
+	// named property on the locked HEAD equals the given value. It binds a
+	// property-derived transition to the exact version it describes, so a
+	// stale event cannot stamp a fact onto a newer head.
+	RequireProperties map[string]any
 }
 
 // GetHeadObject returns the HEAD version of a work object identified by its
@@ -367,6 +379,71 @@ func (s *Service) UpdateWorkObjectStatus(ctx context.Context, projectID, canonic
 	})
 }
 
+// Review verdict statuses a pull request carries as a fact. They are the values
+// a work rule triggers on: an agent that owns repair declares a pickup rule for
+// GitHubPullRequest/changes_requested, exactly like an issue coding rule.
+const (
+	ReviewVerdictApproved         = "approved"
+	ReviewVerdictChangesRequested = "changes_requested"
+)
+
+// reviewVerdictStatus maps a reviewer verdict token to the status it stamps on
+// the subject object. A token outside the closed set carries no fact.
+func reviewVerdictStatus(verdict string) (string, bool) {
+	switch strings.ToUpper(strings.TrimSpace(verdict)) {
+	case "MERGE":
+		return ReviewVerdictApproved, true
+	case "CHANGES_REQUESTED":
+		return ReviewVerdictChangesRequested, true
+	default:
+		return "", false
+	}
+}
+
+// RecordReviewVerdictFact stores an aggregate review verdict as a fact on the
+// pull-request object, bound to the head that was reviewed. The status move is
+// the work-rule trigger (a repair agent declares a pickup for
+// changes_requested); reviewed_sha/review_verdict/review_summary are the stored
+// facts a person and the next run can read without replaying a webhook.
+//
+// It returns false, nil when the subject does not exist or its head has already
+// moved past headSHA: a verdict is about one head, and a late verdict for a
+// superseded head must never be stamped onto the current one.
+func (s *Service) RecordReviewVerdictFact(ctx context.Context, projectID uuid.UUID, objType string, ref ExternalRefIdentity, verdict, headSHA, summary string) (bool, error) {
+	if s == nil || s.repo == nil {
+		return false, nil
+	}
+	headSHA = strings.TrimSpace(headSHA)
+	status, ok := reviewVerdictStatus(verdict)
+	if !ok || headSHA == "" {
+		return false, nil
+	}
+	head, err := s.repo.FindHeadByExternalRef(ctx, s.repo.DB(), projectID, nil, objType, ref)
+	if err != nil {
+		return false, err
+	}
+	if head == nil {
+		return false, nil
+	}
+	storedHead, _ := head.Properties["head_sha"].(string)
+	if !strings.EqualFold(strings.TrimSpace(storedHead), headSHA) {
+		return false, nil
+	}
+	facts := map[string]any{
+		"review_verdict": status,
+		"reviewed_sha":   headSHA,
+		"reviewed_at":    time.Now().UTC().Format(time.RFC3339),
+	}
+	if summary = strings.TrimSpace(summary); summary != "" {
+		facts["review_summary"] = summary
+	}
+	return s.transitionWorkObject(ctx, projectID.String(), head.CanonicalID.String(), WorkObjectTransition{
+		ToStatus:          status,
+		SetProperties:     facts,
+		RequireProperties: map[string]any{"head_sha": headSHA},
+	})
+}
+
 // ReassignWorkObject sets or clears the assignee on a work object without a
 // status move (the HEAD's current status is preserved). assignee empty clears.
 func (s *Service) ReassignWorkObject(ctx context.Context, projectID, canonicalID string, assignee *string) (bool, error) {
@@ -385,6 +462,17 @@ func (s *Service) CancelWorkObject(ctx context.Context, projectID, canonicalID, 
 	return s.transitionWorkObject(ctx, projectID, canonicalID, WorkObjectTransition{
 		ToStatus: cancelledStatus,
 	})
+}
+
+// propertyValuesEqual compares a stored property value with an expected one.
+// JSONB decoding yields map/slice/float types that DeepEqual treats as
+// distinct from the Go literal a caller would pass, so the textual form is the
+// fallback — the same comparison reaction property matches use.
+func propertyValuesEqual(a, b any) bool {
+	if reflect.DeepEqual(a, b) {
+		return true
+	}
+	return fmt.Sprint(a) == fmt.Sprint(b)
 }
 
 // workObjectLockKey returns the advisory-lock identity a work-status write must
@@ -489,6 +577,14 @@ func (s *Service) transitionWorkObject(ctx context.Context, projectID, canonical
 			return false, nil // lost race: another writer already transitioned it
 		}
 	}
+	// A property-bound transition describes one exact HEAD state. If the
+	// properties it names no longer match, the fact belongs to an older version
+	// and must not be stamped onto the current one.
+	for key, want := range t.RequireProperties {
+		if !propertyValuesEqual(lockedHead.Properties[key], want) {
+			return false, nil
+		}
+	}
 
 	actorType := ActorSystem
 	assignee := lockedHead.Assignee
@@ -512,6 +608,9 @@ func (s *Service) transitionWorkObject(ctx context.Context, projectID, canonical
 		prevStatus = *lockedHead.Status
 	}
 	newProps := withStatusProperty(lockedHead.Properties, toStatus)
+	for key, value := range t.SetProperties {
+		newProps[key] = value
+	}
 	newVersion := &GraphObject{
 		Type:       lockedHead.Type,
 		Name:       lockedHead.Name,

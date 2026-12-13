@@ -688,6 +688,22 @@ func (ts *TriggerService) enqueueWorkRun(ctx context.Context, agent *Agent, agen
 			return // object gone
 		}
 	}
+	// The rule's conditions narrow which objects it picks up on this path too:
+	// the reconciler applies the same filter, so a condition cannot be enforced
+	// on one dispatch path and ignored on the other. An object whose properties
+	// fail the rule is skipped before the claim, so no run and no claim is
+	// written for it. `head == nil` here means no work-object store is wired
+	// (tests, the batch path), so there are no properties to evaluate and the
+	// caller's input already decided the status.
+	if head != nil && !agentDef.RuleMatchesObject(objectType, reactionProperties(head)) {
+		ts.log.Info("skipping object-driven run: rule conditions reject the object",
+			slog.String("object_type", objectType),
+			slog.String("agent", agent.Name),
+			slog.String("project_id", projectID),
+			slog.String("canonical_id", canonicalID),
+		)
+		return
+	}
 	if skipUnassignedIssue(ctx, ts.workInvocation, projectID, objectType, assignee, head) {
 		return
 	}
@@ -902,21 +918,19 @@ func matchWorkPickup(eventType ReactionEventType, agent *Agent, agentDef *AgentD
 		}
 		return nil, false
 	case EventTypeUpdated:
-		// `updated` exists for review lanes: a new head keeps the lane in its
-		// pickup status and changes only properties, so `created`/`status_changed`
-		// alone would never wake the reviewer for the new commit. It is not a
-		// general content-edit signal: another type a definition also works must
-		// not start a run because its title or body changed, and a lane parked
-		// out of the rule's pickup status (a draft head, #1822) must stay parked.
-		rule := agentDef.WorkConfig.RuleFor(objectType)
-		if rule == nil || rule.Review == nil {
+		// `updated` exists for the review lane a producer mints and updates in
+		// place: a new head keeps the lane in its pickup status and changes only
+		// properties, so `created`/`status_changed` alone would never wake the
+		// reviewer for the new commit. It is not a general content-edit signal:
+		// another type a definition also works must not start a run because its
+		// title or body changed, and a lane parked out of the rule's pickup
+		// status (a draft head, #1822) must stay parked.
+		if objectType != ReviewLaneObjectType {
 			return nil, false
 		}
 		status, _ := data["status"].(string)
-		for i := range rule.Triggers {
-			if tr := &rule.Triggers[i]; tr.Status == status {
-				return tr, true
-			}
+		if tr := agentDef.WorkConfig.MatchWorkTrigger(objectType, status); tr != nil {
+			return tr, true
 		}
 		return nil, false
 	case EventTypeAssigned:

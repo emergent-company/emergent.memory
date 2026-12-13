@@ -38,6 +38,10 @@ If classified_stage is "new_domain":
      FORBIDDEN: "new_domain", "unknown", "document", "schema", "domain", "other", "general", "misc", "miscellaneous".
 
   2. List 3–5 entity types for this document type as included_types.
+     For any type that models a decision, rule, policy, instruction, permission, or
+     prohibition, include properties for its qualifiers: scope (who/what it applies
+     to, and who/what it does not), decided_by, applies_from, reason, and exceptions.
+     A decision without those slots loses who/when/which case/why (#2030).
 
   3. Call finalize-discovery: mode="create", document_id, pack_name, included_types.
      Retry with a different pack_name on "forbidden" or "invalid" errors.
