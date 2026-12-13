@@ -13,14 +13,34 @@ import (
 	"github.com/pkg/browser"
 )
 
+// hostedOAuthClientID is the client ID of the memory-cli OAuth application on
+// the hosted Zitadel instance. Self-hosted servers publish their own ID from
+// /api/auth/issuer and the CLI prefers that (see ResolveOAuthClientID).
+const hostedOAuthClientID = "362800068257972227"
+
 // OAuthClientID returns the OAuth client ID used for the device flow,
 // overridable via MEMORY_OAUTH_CLIENT_ID (e.g. to point the CLI at a dev
 // Zitadel instance whose memory-cli app has a different client ID).
 func OAuthClientID() string {
-	if v := os.Getenv("MEMORY_OAUTH_CLIENT_ID"); v != "" {
+	return ResolveOAuthClientID("")
+}
+
+// ResolveOAuthClientID picks the client ID for a device flow against a server.
+//
+// Precedence:
+//  1. MEMORY_OAUTH_CLIENT_ID, an explicit user override.
+//  2. serverPublished, the client ID the server advertises at
+//     /api/auth/issuer (cli_client_id). A self-hosted server knows its own
+//     Zitadel's memory-cli application, so the CLI no longer has to be told.
+//  3. hostedOAuthClientID, the hosted Zitadel application.
+func ResolveOAuthClientID(serverPublished string) string {
+	if v := strings.TrimSpace(os.Getenv("MEMORY_OAUTH_CLIENT_ID")); v != "" {
 		return v
 	}
-	return "362800068257972227"
+	if v := strings.TrimSpace(serverPublished); v != "" {
+		return v
+	}
+	return hostedOAuthClientID
 }
 
 type DeviceCodeResponse struct {

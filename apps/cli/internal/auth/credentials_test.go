@@ -113,3 +113,23 @@ func TestCredentialsIsExpired_ZeroTime(t *testing.T) {
 
 	assert.True(t, creds.IsExpired(), "zero time should be considered expired")
 }
+
+func TestCredentialsOAuthClientID(t *testing.T) {
+	t.Run("stored client id is used", func(t *testing.T) {
+		t.Setenv("MEMORY_OAUTH_CLIENT_ID", "")
+		creds := &Credentials{ClientID: "self-hosted-cli-client"}
+		assert.Equal(t, "self-hosted-cli-client", creds.OAuthClientID())
+	})
+
+	t.Run("env override beats stored id", func(t *testing.T) {
+		t.Setenv("MEMORY_OAUTH_CLIENT_ID", "env-cli-client")
+		creds := &Credentials{ClientID: "self-hosted-cli-client"}
+		assert.Equal(t, "env-cli-client", creds.OAuthClientID())
+	})
+
+	t.Run("legacy credentials without client id fall back", func(t *testing.T) {
+		t.Setenv("MEMORY_OAUTH_CLIENT_ID", "")
+		creds := &Credentials{}
+		assert.Equal(t, hostedOAuthClientID, creds.OAuthClientID())
+	})
+}

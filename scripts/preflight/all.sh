@@ -316,6 +316,32 @@ case "$ios_release_xcode_path_status" in
     ;;
 esac
 
+# cli-release-windows.sh is #2033: the release matrix cross-compiled linux and
+# darwin only, while the build step already handled `.exe` and the README plus
+# both install scripts download memory-cli-windows-<arch>.zip. The workflow hunk
+# is .github/scripts/cli-release-windows.patch because this lane's token has no
+# `workflows` permission; exit 3 is PENDING, never a pass. Once applied, the
+# guard enforces the matrix and fails while the patch is left behind.
+cli_release_windows_pending=0
+echo "==> .github/scripts/cli-release-windows.sh"
+set +e
+bash "$root/.github/scripts/cli-release-windows.sh"
+cli_release_windows_status=$?
+set -e
+case "$cli_release_windows_status" in
+  0)
+    echo "==> .github/scripts/cli-release-windows.sh PASSED"
+    ;;
+  3)
+    echo "==> .github/scripts/cli-release-windows.sh PENDING -- NOT a pass: .github/workflows/cli-release.yml still has no Windows matrix; apply .github/scripts/cli-release-windows.patch from a lane with workflows: write (#2033)"
+    cli_release_windows_pending=1
+    ;;
+  *)
+    echo "==> .github/scripts/cli-release-windows.sh FAILED"
+    status=1
+    ;;
+esac
+
 for suite in reconcile-release-tag.test.sh dispatch-release-tag.test.sh review-gate.test.sh check-secret-environments.test.sh ensure-release.test.sh sandbox-runtime.test.sh promotion-gate.test.sh promotion-dev-suite.test.sh; do
   echo "==> .github/scripts/$suite"
   if bash "$root/.github/scripts/$suite"; then
@@ -377,4 +403,8 @@ fi
 
 if [ "$ios_release_xcode_path_pending" -eq 1 ]; then
   echo "preflight: WARN: ios-release-xcode-path.sh is PENDING, so this run did NOT fix the ios-release xcode_path example -- .github/workflows/ios-release.yml still names Xcode 27.1; apply .github/scripts/ios-release-xcode-path.patch from a lane with workflows: write (#2098)"
+fi
+
+if [ "$cli_release_windows_pending" -eq 1 ]; then
+  echo "preflight: WARN: cli-release-windows.sh is PENDING, so this run did NOT add the Windows CLI builds -- .github/workflows/cli-release.yml still has no windows/amd64 or windows/arm64 matrix; apply .github/scripts/cli-release-windows.patch from a lane with workflows: write (#2033)"
 fi
