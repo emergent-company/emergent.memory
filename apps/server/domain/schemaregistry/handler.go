@@ -430,6 +430,58 @@ func (h *Handler) RetireType(c *echo.Context) error {
 	return c.JSON(http.StatusOK, retired)
 }
 
+// MergeType handles POST /api/schema-registry/projects/:projectId/types/:typeName/merge
+// @Summary      Merge an object type into another
+// @Description  Folds the source type into a target type the project declares: every object of the source type is retyped and its properties are rewritten through the request's explicit mapping, then the source row is retired (archived spelling, superseded_by the target row) so it stops being offered while its definition history survives.
+// @Description  Every property the source type declares must be mapped to a target property or marked drop; an unmapped one is a 422 naming it unless force is set. A destination the target type does not declare is a 422 unless force is set. Properties an object carries that the source type never declared are left untouched.
+// @Description  A live object key held by both types is a 409 unless on_key_conflict=suffix, which renames the source object's key to <key>~<source type>. A destination property that already holds a different value is resolved by on_value_conflict (keep_target, overwrite, or fail); the object's type is part of its embedding text, so the retyped objects are re-queued for embedding. dry_run computes and reports the conversion, including unmapped properties and conflicts, without writing anything.
+// @Tags         schema-registry
+// @Accept       json
+// @Produce      json
+// @Param        projectId path string true "Project ID (UUID)"
+// @Param        typeName path string true "Source object type name"
+// @Param        request body MergeTypeRequest true "Merge request"
+// @Success      200 {object} MergeTypeResult "The conversion (applied, or planned when dry_run)"
+// @Failure      400 {object} apperror.Error "Bad request, or a mapping that is not a set of independent moves (a duplicate source, two sources onto one destination, to and drop together, or a destination that is itself a source)"
+// @Failure      401 {object} apperror.Error "Unauthorized"
+// @Failure      404 {object} apperror.Error "Source or target type not found"
+// @Failure      409 {object} apperror.Error "The source is already retired (or was retired by another request during the merge), still has live children, the target is a projected ancestor, object keys collide, or objects of the source type were created while the merge ran"
+// @Failure      422 {object} apperror.Error "Unmapped or undeclared properties, or an unresolved property-value conflict"
+// @Failure      500 {object} apperror.Error "Internal server error"
+// @Router       /api/schema-registry/projects/{projectId}/types/{typeName}/merge [post]
+// @Security     bearerAuth
+func (h *Handler) MergeType(c *echo.Context) error {
+	user := auth.MustGetUser(c)
+
+	projectID := c.Param("projectId")
+	typeName := c.Param("typeName")
+	if projectID == "" || typeName == "" {
+		return apperror.NewBadRequest("projectId and typeName are required")
+	}
+
+	var req MergeTypeRequest
+	if err := c.Bind(&req); err != nil {
+		return apperror.NewBadRequest("invalid request body")
+	}
+
+	result, err := h.repo.MergeType(c.Request().Context(), projectID, user.ID, typeName, &req)
+	if err != nil {
+		// Every refusal the merge makes is raised with apperror — 404 for an
+		// unknown type, 409 for a tree or key conflict, 422 for the mapping — so
+		// passing it through keeps the message naming the properties, keys or
+		// children that caused it.
+		if appErr, ok := errors.AsType[*apperror.Error](err); ok {
+			return appErr
+		}
+		if strings.Contains(err.Error(), "project not found") {
+			return apperror.NewBadRequest("Project not found")
+		}
+		return apperror.NewInternal("failed to merge type", err)
+	}
+
+	return c.JSON(http.StatusOK, result)
+}
+
 // ListRelationshipTypes handles GET /api/schema-registry/projects/:projectId/relationship-types
 func (h *Handler) ListRelationshipTypes(c *echo.Context) error {
 	projectID := c.Param("projectId")

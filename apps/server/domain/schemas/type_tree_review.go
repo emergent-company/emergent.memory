@@ -60,7 +60,9 @@ type PackTreeType struct {
 	Action string
 }
 
-// PackTreeBlockedType is one declaration the install gate refuses on its own.
+// PackTreeBlockedType is one declaration the install gate refuses on its own: a
+// parent that resolves nowhere, or a property it redeclares with a definition an
+// ancestor it inherits from contradicts (D9).
 type PackTreeBlockedType struct {
 	TypeName string
 	// Reason is the gate's own message, so the page shows what the install would
@@ -77,13 +79,16 @@ type PackTypeReview struct {
 	// Types is one entry per declaration the install would write, in
 	// declaration order.
 	Types []PackTreeType
-	// Blocked is one entry per declaration the gate refuses for its own parent,
-	// with the gate's message. Empty for a provable pack.
+	// Blocked is one entry per declaration the gate refuses on its own — a
+	// parent that resolves nowhere, or a property redeclared with a definition
+	// its ancestor contradicts — with the gate's message. Empty for a provable
+	// pack.
 	Blocked []PackTreeBlockedType
-	// Refusal is the whole-set refusal when the declarations individually
-	// resolve but the set does not (a cycle, an over-deep chain, an incompatible
-	// property redeclaration, a reserved-root declaration). Empty when the set is
-	// provable.
+	// Refusal is the whole-set refusal when no one declaration is at fault (a
+	// cycle, an over-deep chain, a reserved-root declaration). An incompatible
+	// property redeclaration is attributed to the type that declares it (Blocked)
+	// instead: the whole pack used to be refused without saying which type to fix.
+	// Empty when the set is provable.
 	Refusal string
 	// Retired lists declaration names the project has retired, which the install
 	// does not re-materialise (#1327). They are reported, not silently dropped.
@@ -165,10 +170,10 @@ func (r *Repository) ReviewPackTypes(ctx context.Context, projectID, packID stri
 	effective, preserved := effectiveInstallDefinitions(actions)
 	plan, err := planInstallTypeTree(ctx, r.db, projectID, declarations, effective, preserved, false)
 	if err != nil {
-		// The gate refused. Attribute the refusal to the declarations whose own
-		// parent does not resolve, and leave a refusal that is not one type's
-		// fault (a cycle, an over-deep chain, a property conflict, a reserved-root
-		// declaration) as the whole-set refusal.
+		// The gate refused. Attribute it to the declarations whose own parent
+		// does not resolve or whose own properties contradict an ancestor, and
+		// leave a refusal that is not one type's fault (a cycle, an over-deep
+		// chain, a reserved-root declaration) as the whole-set refusal.
 		state, readErr := LoadTypeTreeState(ctx, r.db, projectID)
 		if readErr != nil {
 			return nil, apperror.NewDatabase("read the project's object types", readErr)
@@ -177,7 +182,7 @@ func (r *Repository) ReviewPackTypes(ctx context.Context, projectID, packID stri
 		if viewErr != nil {
 			return nil, viewErr
 		}
-		review.Blocked = blockedDeclarations(declarations, state, view)
+		review.Blocked = blockedDeclarations(declarations, effective, preserved, state, view)
 		if len(review.Blocked) == 0 {
 			review.Refusal = refusalMessage(err)
 		}
@@ -261,11 +266,21 @@ func describePackTree(state TypeTreeState, view CatalogueView, plan *installTree
 	return out
 }
 
-// blockedDeclarations names the declarations the install gate refuses for their
-// own parent. It applies treeParentForWrite — the function the gate applies —
-// rather than parsing the gate's aggregate error, because the aggregate refuses
-// on the first bad parent and a page has to name every one.
-func blockedDeclarations(declarations map[string]json.RawMessage, state TypeTreeState, view CatalogueView) []PackTreeBlockedType {
+// blockedDeclarations names the declarations the install gate refuses on their
+// own: a parent that resolves nowhere, and a property redeclared with a
+// definition an ancestor it inherits from contradicts (D9). It applies
+// treeParentForWrite and writePropertyConflict — the functions the gate applies
+// — rather than parsing the gate's aggregate error, because the aggregate stops
+// at the first bad declaration and a page has to name every one.
+//
+// The property answer is what closes the whole-set refusal for a pack whose
+// ancestor is not in the pack. A discovery child inherits the catalogue chain
+// the install projection materialises, so the contradiction is reachable for a
+// parent the pack does not carry; before this, the page reported it as one
+// sentence about the pack and named no type to fix. The write set here is the
+// one planInstallTypeTree proves (packTypeWrites over the effective definitions
+// a merge/skip writes), so the type named is the type the gate refuses.
+func blockedDeclarations(declarations, effective map[string]json.RawMessage, preserved map[string]bool, state TypeTreeState, view CatalogueView) []PackTreeBlockedType {
 	live := indexTypes(state.Nodes)
 	lookup := spellings(state.Nodes)
 	names := sortedKeys(declarations)
@@ -289,6 +304,40 @@ func blockedDeclarations(declarations map[string]json.RawMessage, state TypeTree
 		}
 		if _, err := treeParentForWrite(node, live, lookup, view.Spelling); err != nil {
 			out = append(out, PackTreeBlockedType{TypeName: node.Name, Reason: refusalMessage(err)})
+		}
+	}
+
+	// The property check reads the same tree the gate reads: every declaration's
+	// edge normalised the gate's way, over the stored rows plus the catalogue
+	// closure. A declaration whose own parent is refused above is left out —
+	// there is nothing for it to inherit, and it already has its entry.
+	writes := packTypeWrites(state, declarations, effective, false)
+	normalised := make([]TypeNode, 0, len(writes))
+	for _, w := range writes {
+		parent, err := treeParentForWrite(w, live, lookup, view.Spelling)
+		if err != nil {
+			continue
+		}
+		w.Parent = parent
+		normalised = append(normalised, w)
+	}
+	if len(normalised) == 0 {
+		return out
+	}
+
+	cat := indexTypes(view.TypeNodes())
+	set := postWriteTree(live, normalised, lookup, view.Spelling, cat)
+	children := childIndex(set)
+	for _, w := range normalised {
+		resolver, err := NewTypeTreeResolver(treeNeighbourhood(set, children, w.Name))
+		if err != nil {
+			// A neighbourhood the gate refuses for its shape (a cycle, an
+			// over-deep chain) is the whole-set refusal, not this declaration's
+			// property.
+			continue
+		}
+		if err := writePropertyConflict(resolver, set, w, preserved); err != nil {
+			out = append(out, PackTreeBlockedType{TypeName: w.Name, Reason: refusalMessage(err)})
 		}
 	}
 	return out

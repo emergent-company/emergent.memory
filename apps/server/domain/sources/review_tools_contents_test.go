@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 
@@ -159,6 +160,46 @@ func TestContentRangeArgumentsAreValidated(t *testing.T) {
 		map[string]any{"repo": "owner/repo", "head_sha": head, "path": "catalog.json", "offset": float64(1)})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "pass the pull request number")
+}
+
+// TestContentsReadBacksOffToUTF8Boundary pins the #1891 display fix: a byte-range
+// read whose budget lands in the middle of a multibyte rune backs the emitted end
+// off to the rune start instead of stranding a continuation byte. Coverage stays
+// exact: the next offset continues from the backed-off byte and the two ranges
+// still cover the file.
+func TestContentsReadBacksOffToUTF8Boundary(t *testing.T) {
+	head := truncationHead
+	// The first read's chunk is the whole diff budget less the header reserve; the
+	// rune below straddles that boundary.
+	boundary := maxDiffBytes - contentReadHeaderReserve
+	body := strings.Repeat("a", boundary-1) + "\u00e9" + strings.Repeat("z", 1000)
+	api := newDiffReviewAPI(t, head, []map[string]any{
+		{"filename": "catalog.json", "status": "added", "additions": 1, "deletions": 0},
+	})
+	api.contents["catalog.json"] = body
+	client := api.client()
+	h := &ReviewToolHandler{}
+	ctx := mcp.ContextWithNewToolResultCache(context.Background())
+	key := diffFileEvidenceKey("owner/repo", 7, head, "catalog.json")
+
+	first, err := h.executePRDiff(ctx, client, "project-1", "owner/repo", nil, prDiffArgs(head, map[string]any{"path": "catalog.json"}))
+	require.NoError(t, err)
+	end, ok := first.StructuredContent["end"].(int)
+	require.True(t, ok)
+	require.Equal(t, boundary-1, end, "the emitted end must back off to the start of the multibyte rune")
+	require.True(t, utf8.ValidString(first.Content[0].Text), "a byte-range read must never emit a partial rune")
+	require.NotContains(t, first.Content[0].Text, "\u00e9", "the split rune belongs to the next range")
+	require.Contains(t, first.Content[0].Text, "offset="+strconv.Itoa(end))
+	require.Equal(t, false, first.StructuredContent["fileComplete"])
+	require.False(t, mcp.RunHasEvidence(ctx, key))
+
+	second, err := h.executePRDiff(ctx, client, "project-1", "owner/repo", nil,
+		prDiffArgs(head, map[string]any{"path": "catalog.json", "offset": float64(end)}))
+	require.NoError(t, err)
+	require.True(t, utf8.ValidString(second.Content[0].Text))
+	require.Contains(t, second.Content[0].Text, "\u00e9", "the continued read starts at the rune the first range backed off from")
+	require.Equal(t, true, second.StructuredContent["fileComplete"], "the backed-off range and its continuation must cover the file")
+	require.True(t, mcp.RunHasEvidence(ctx, key))
 }
 
 // TestMultiFileSelectionWithAWithheldFileMustReadItAlone pins that a contents

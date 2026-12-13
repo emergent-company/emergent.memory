@@ -83,9 +83,13 @@ func githubStubCall(t *testing.T, method, url string, payload any) string {
 	return string(body)
 }
 
+// githubSeedFile is one file in a stub seed. Mode is optional and defaults to
+// 0644; a mode with any executable bit becomes 0755. The GitHub data-source
+// tests leave it unset; the skill-import test seeds one executable file.
 type githubSeedFile struct {
 	Path    string `json:"path"`
 	Content string `json:"content"`
+	Mode    int64  `json:"mode,omitempty"`
 }
 
 // seedGitHubRepo replaces the stub's repository with the given files at ref.

@@ -735,6 +735,11 @@ type ExecuteRequest struct {
 	ProjectID       string
 	OrgID           string
 	UserMessage     string
+	// PersistedUserMessage is the user turn the run's transcript records, when
+	// it differs from the model input. The chat handler sets it to the typed
+	// turn because UserMessage also carries the prior-context continuity
+	// preamble; empty means persist UserMessage, as every other surface does.
+	PersistedUserMessage string
 	// RejectMessage carries an optional human-written reason attached to a
 	// tool-policy rejection, surfaced to the agent in the rejected result.
 	RejectMessage string
@@ -884,6 +889,12 @@ type ExecuteRequest struct {
 	// This allows callers to obtain the resume run ID synchronously before launching
 	// the background goroutine, so the ID can be returned in the HTTP response.
 	PreCreatedRun *AgentRun
+
+	// WorkLease, when set, makes this run's insert and a hard claim one
+	// transaction (CreateRunWithOptions). The scheduled dispatch path uses it so
+	// two replicas cannot both start the same agent; a losing claim returns a
+	// *WorkLeaseHeldError before any model work happens.
+	WorkLease *WorkLeaseRequest
 
 	// PreApprovedToolName is set by Resume when the user approved a tool-policy confirmation.
 	// beforeToolCb will skip the policy gate for the first call to this tool name.
@@ -1141,6 +1152,67 @@ func runInterruptedByTeardown(queued bool, ctxErr error, cancelReason, handleRea
 	}
 	// A person pressing cancel is a terminal decision, not an interruption.
 	return handleReason != userCancelReason
+}
+
+// bareCancellation reports whether ctxErr is a cancellation whose cause nobody
+// recorded: not a timeout, not a detector's own reason (step watchdog, doom
+// loop), not a person's cancel and not a queue teardown. The execution context
+// simply went away — an abandoned stream, a worker lost mid-run.
+//
+// Such a run is not the agent's fault and must not be counted as a failure
+// (issue #2010): it used to be finalized as RunStatusError with
+// "Run cancelled: context cancelled", which tripped the consecutive-failure
+// breaker and, on a work run, blocked the item as poison.
+func bareCancellation(ctxErr error, cancelReason, handleReason, teardownMsg string) bool {
+	if !errors.Is(ctxErr, context.Canceled) || errors.Is(ctxErr, context.DeadlineExceeded) {
+		return false
+	}
+	return cancelReason == "" && handleReason != userCancelReason && teardownMsg == ""
+}
+
+// cancelTerminalOutcome decides how a run whose context ended is finalized. It
+// is pure so the policy is unit-testable without a database.
+//
+// The returned recorded reason is the CancelReason* value written into
+// summary.reason (empty when the run is finalized as an error instead).
+func cancelTerminalOutcome(ctxErr error, cancelReason, handleReason, teardownMsg string) (status AgentRunStatus, reason, errMsg, recorded string) {
+	status = RunStatusError
+	reason = "unknown"
+	errMsg = "Run cancelled"
+
+	switch {
+	case errors.Is(ctxErr, context.DeadlineExceeded):
+		reason = "timeout"
+		errMsg = "Run cancelled: timeout exceeded"
+	case errors.Is(ctxErr, context.Canceled):
+		reason = "cancelled"
+		errMsg = "Run cancelled: context cancelled"
+	}
+
+	// A cancellation with an explicit reason (step watchdog timeout or doom
+	// loop) overrides the generic message so the failure is self-explanatory.
+	if cancelReason != "" {
+		errMsg = cancelReason
+	} else if teardownMsg != "" {
+		// A queue worker teardown records the real cause rather than the
+		// generic context-cancelled text that is indistinguishable from a user
+		// cancel, a restart and a queue disable (issue #1360).
+		errMsg = teardownMsg
+		reason = "queue_teardown"
+	}
+
+	// An explicit cancel request (POST …/runs/:runId/cancel) is not a server
+	// fault: record the run as cancelled, not errored.
+	if handleReason == userCancelReason {
+		return RunStatusCancelled, "user_cancelled", userCancelReason, CancelReasonOperator
+	}
+
+	// A bare cancellation is a lost worker, not a failure.
+	if bareCancellation(ctxErr, cancelReason, handleReason, teardownMsg) {
+		return RunStatusCancelled, "worker_lost", "Run cancelled: the run's worker went away", CancelReasonWorkerLost
+	}
+
+	return status, reason, errMsg, ""
 }
 
 // teardownCause names why a run's executor went away, for the record the board
@@ -1675,6 +1747,7 @@ func (ae *AgentExecutor) Execute(ctx context.Context, req ExecuteRequest) (*Exec
 		// work run (or another inline listener) on the same object. Only the
 		// source credential needs the trusted subject; reaction dedupe stays on
 		// TriggerMetadata.
+		WorkLease: req.WorkLease,
 	}
 	if req.AgentDefinition != nil {
 		createOpts.AgentDefinitionID = &req.AgentDefinition.ID
@@ -2506,6 +2579,29 @@ func (ae *AgentExecutor) Resume(ctx context.Context, priorRun *AgentRun, req Exe
 	}
 	if req.SourceSubject == nil {
 		req.SourceSubject = priorRun.SourceSubject
+	}
+
+	// The object claim moves with the execution: the prior holder is terminal
+	// by now, so the child is the run working the object. Take it before the
+	// caller is told the run exists. A failure retires the child before it is
+	// returned as an error: the caller cannot be relied on to do it (A2A,
+	// coordination and parent-wake resumes never pre-create the child), and a
+	// live run that holds no claim would pin the object through the live-run
+	// invariant while the board read it as free. FailRunWithSteps is a guarded
+	// terminal transition, so a caller that also fails the run is a no-op.
+	if newRun.SubjectObjectID != nil {
+		if claimErr := ae.repo.EnsureWorkObjectClaim(dbCtx, req.ProjectID, *newRun.SubjectObjectID, newRun.ID); claimErr != nil {
+			if failErr := ae.repo.FailRunWithSteps(dbCtx, newRun.ID,
+				fmt.Sprintf("could not claim work object %s: %v", *newRun.SubjectObjectID, claimErr),
+				newRun.StepCount); failErr != nil {
+				ae.log.Error("failed to retire resumed run after claim failure",
+					slog.String("run_id", newRun.ID),
+					slog.String("error", failErr.Error()),
+				)
+			}
+			return nil, fmt.Errorf("claim resumed work object %s for run %s: %w",
+				*newRun.SubjectObjectID, newRun.ID, claimErr)
+		}
 	}
 
 	// Notify the caller as soon as the resumed run row exists so a parent run
@@ -5132,8 +5228,9 @@ func (ae *AgentExecutor) runPipeline(
 		ae.persistMessage(dbCtx, run.ID, "system", instruction, initialSteps)
 	}
 
-	// Persist the user message
-	ae.persistMessage(dbCtx, run.ID, "user", req.UserMessage, initialSteps)
+	// Persist the user message. The transcript records the person's turn, not
+	// the model-input scaffolding a caller may have wrapped around it.
+	ae.persistMessage(dbCtx, run.ID, "user", transcriptUserText(req), initialSteps)
 
 	// Run the agent with MALFORMED_FUNCTION_CALL retry logic.
 	// When the LLM emits a malformed function call we inject a recovery turn
@@ -5596,45 +5693,15 @@ func (ae *AgentExecutor) runPipeline(
 		return ae.pausedRunOutcome(dbCtx, currentRun, steps, duration, askPauseState), nil
 	}
 
-	// Check if we exited due to context cancellation (timeout or manual cancellation)
+	// Check if we exited due to context cancellation (timeout or manual
+	// cancellation). The policy lives in cancelTerminalOutcome: a bare
+	// cancellation — nobody recorded a detector reason, no person asked, no
+	// queue teardown — is a lost worker, finalized as cancelled rather than
+	// failed so it cannot trip the agent's failure breaker or block its work
+	// item as poison (issue #2010).
 	if ctx.Err() != nil {
-		errMsg := "Run cancelled"
-		reason := "unknown"
-		status := RunStatusError
-
-		if ctx.Err() == context.DeadlineExceeded {
-			reason = "timeout"
-			errMsg = "Run cancelled: timeout exceeded"
-		} else if ctx.Err() == context.Canceled {
-			reason = "cancelled"
-			errMsg = "Run cancelled: context cancelled"
-		}
-
-		// A cancellation with an explicit reason (step watchdog timeout or doom
-		// loop) overrides the generic message so the failure is self-explanatory.
-		if cancelReason != "" {
-			errMsg = cancelReason
-		}
-
-		// A queue worker teardown records the real cause rather than the
-		// generic context-cancelled text that is indistinguishable from a user
-		// cancel, a restart and a queue disable (issue #1360).
-		if cancelReason == "" {
-			if teardownMsg, ok := queueTeardownCancel(ctx); ok {
-				errMsg = teardownMsg
-				reason = "queue_teardown"
-			}
-		}
-
-		// An explicit cancel request (POST …/runs/:runId/cancel) is not a server
-		// fault: record the run as cancelled, not errored, and use the recorded
-		// reason. This is the only path a detached run can be stopped by, so it
-		// must be honest about why it ended.
-		if cancelHandle.Reason() == userCancelReason {
-			status = RunStatusCancelled
-			errMsg = userCancelReason
-			reason = "user_cancelled"
-		}
+		teardownMsg, _ := queueTeardownCancel(ctx)
+		status, reason, errMsg, recorded := cancelTerminalOutcome(ctx.Err(), cancelReason, cancelHandle.Reason(), teardownMsg)
 
 		// A run whose executor is going away (server shutdown, deploy, queue
 		// disable) is interrupted, not failed. Leave it resumable: the reclaim
@@ -5651,7 +5718,7 @@ func (ae *AgentExecutor) runPipeline(
 		)
 
 		if status == RunStatusCancelled {
-			_, _ = ae.repo.CancelRunWithSteps(dbCtx, run.ID, errMsg, steps, CancelledBy(CancelReasonOperator, ""))
+			_, _ = ae.repo.CancelRunWithSteps(dbCtx, run.ID, errMsg, steps, CancelledBy(recorded, ""))
 		} else {
 			_ = ae.repo.FailRunWithSteps(dbCtx, run.ID, errMsg, steps)
 		}
@@ -6154,17 +6221,18 @@ func (ae *AgentExecutor) buildSkillTool(ctx context.Context, run *AgentRun, req 
 	}
 
 	deps := skills.SkillToolDeps{
-		Repo:             ae.skillRepo,
-		EmbeddingsSvc:    ae.embeddingsSvc,
-		Logger:           ae.log,
-		ProjectID:        req.ProjectID,
-		OrgID:            req.OrgID,
-		TriggerMessage:   triggerMsg,
-		AgentName:        agentName,
-		AgentDescription: agentDesc,
-		Skills:           skillNames,
-		AutoLoadSkills:   req.AgentDefinition.AutoLoadSkills,
-		Layout:           req.SkillLayout,
+		Repo:                 ae.skillRepo,
+		EmbeddingsSvc:        ae.embeddingsSvc,
+		Logger:               ae.log,
+		ProjectID:            req.ProjectID,
+		OrgID:                req.OrgID,
+		TriggerMessage:       triggerMsg,
+		AgentName:            agentName,
+		AgentDescription:     agentDesc,
+		Skills:               skillNames,
+		AutoLoadSkills:       req.AgentDefinition.AutoLoadSkills,
+		AutoLoadSkillsExcept: excludedLearnedSkills(req.AgentDefinition),
+		Layout:               req.SkillLayout,
 		// The run's one file-map read: nil for a run with a workspace, otherwise
 		// the skills whose scripts cannot run here (see runPipeline).
 		NeedsSandbox: req.SkillNeedsSandbox,
@@ -6840,6 +6908,7 @@ func (ae *AgentExecutor) buildSkillsSystemPrompt(req ExecuteRequest) string {
 		req.AgentDefinition.Skills,
 		req.AgentDefinition.AutoLoadSkills,
 		req.AgentDefinition.Name,
+		excludedLearnedSkills(req.AgentDefinition),
 		all,
 	)
 	if len(matched) == 0 {

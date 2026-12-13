@@ -684,13 +684,13 @@
 
   /* ---------- fold/unfold the empty property rows ---------- */
   /* [data-empties-toggle="<id>"] unfolds every [data-empty] row inside #<id>
-     (the Key facts table, the rail's property list). The server ships those
-     rows folded with an inline display:none, so the default state needs no
-     script and cannot flash, and the inline style out-specifies any daisy table
-     rule; the control only ever adds rows. The label, the glyph and
-     aria-pressed all come from the button's data-* attributes, so the markup
-     stays the single source of the copy. Delegated on document so it survives
-     HTMX swaps. */
+     (the Key facts table, the rail's property list, the object preview's
+     property panels). The server ships those rows folded — with the `hidden`
+     utility class where a class can carry it, or an inline display:none in the
+     shared table row — so the default state needs no script and cannot flash;
+     the control only ever adds rows. The label, the glyph and aria-pressed all
+     come from the button's data-* attributes, so the markup stays the single
+     source of the copy. Delegated on document so it survives HTMX swaps. */
   document.addEventListener("click", function (ev) {
     var btn = ev.target && ev.target.closest ? ev.target.closest("[data-empties-toggle]") : null;
     if (!btn) return;
@@ -711,6 +711,7 @@
     var text = btn.querySelector("[data-empties-label]");
     if (text && label) text.textContent = label;
     scope.querySelectorAll("[data-empty]").forEach(function (row) {
+      row.classList.toggle("hidden", !show);
       row.style.display = show ? "" : "none";
     });
   });
@@ -939,21 +940,19 @@
     return "status";
   }
 
-  /* The work board (global Work → Board) renders one status × execution matrix
-     per type, so the lanes on screen are each type's own statuses rather than one
-     union: a card is still draggable, and a drop performs the same move the
-     canonical action mapping decides (retry / approve / cancel / request changes)
-     and falls back to an exact-status move through the Work endpoint, then
-     reloads the matrix (keeping the type filter in the URL). */
+  /* The work board (global Work → Board) draws one type per page: a row of status
+     lanes for the selected type, with cards filtered by execution state. A card is
+     still draggable, and a drop performs the same move the canonical action
+     mapping decides (retry / approve / cancel / request changes) and falls back to
+     an exact-status move through the Work endpoint, then re-renders the matrix
+     (keeping the selected type and execution filter in the URL). */
   function workBoardRoot(el) {
     return el && el.closest ? el.closest("[data-work-board]") : null;
   }
 
-  /* workBoardMatrix is the card's own type matrix (work.templ renders one per
-     board-enabled type). Lanes are rendered from the compiled schema, so the
-     same status name can exist in another type's matrix; a drop must stay inside
-     the card's own matrix or it would write a status the matrix on screen never
-     showed. */
+  /* workBoardMatrix is the card's own type matrix (the page draws exactly one).
+     Lanes are rendered from the compiled schema; a drop must stay inside the
+     matrix or it would write a status the board on screen never showed. */
   function workBoardMatrix(el) {
     return el && el.closest ? el.closest("[data-work-matrix]") : null;
   }
@@ -1016,73 +1015,61 @@
     }
   }
 
-  /* Work matrix lane preferences (Active / Attention / Idle open-closed).
-     The server renders the initial open state from this cookie; a toggle
-     writes the new state back so it survives reloads and navigation. */
-  var WORK_LANES_COOKIE = "memory_work_lanes";
+  /* Each status lane is its own vertical scroll region in a full-height board.
+     A live morph replaces the lane markup, which drops scrollTop; the reader's
+     place in a long column must survive the refresh. Capture the visible lanes'
+     offsets before a board swap and re-apply them after it. Hidden lanes (the
+     narrow-screen fallback when the desktop matrix is showing) are skipped so
+     their zero offset cannot overwrite the visible lane's position. */
+  var boardScrollOffsets = {};
 
-  function workLanePrefs() {
-    try {
-      var parts = document.cookie ? document.cookie.split("; ") : [];
-      for (var i = 0; i < parts.length; i++) {
-        var eq = parts[i].indexOf("=");
-        if (eq === -1) continue;
-        if (parts[i].slice(0, eq) !== WORK_LANES_COOKIE) continue;
-        var raw = decodeURIComponent(parts[i].slice(eq + 1));
-        var parsed = JSON.parse(raw);
-        return parsed && typeof parsed === "object" ? parsed : {};
-      }
-    } catch (e) {
-      return {};
-    }
-    return {};
+  function boardScrollCells() {
+    return Array.prototype.filter.call(
+      document.querySelectorAll("[data-work-board] [data-board-scroll-key]"),
+      function (el) { return el.offsetParent !== null; },
+    );
   }
 
-  function saveWorkLanePref(key, open) {
-    if (!key) return;
-    var prefs = workLanePrefs();
-    prefs[key] = !!open;
-    try {
-      document.cookie =
-        WORK_LANES_COOKIE + "=" + encodeURIComponent(JSON.stringify(prefs)) +
-        "; path=/; max-age=31536000; SameSite=Lax";
-    } catch (e) {
-      /* preference is best-effort */
-    }
-  }
-
-  /* restoreWorkLaneState re-applies the user's open/closed choice after a live
-     frame. The stream renders every frame from the lane preferences it read when
-     the connection opened (work_stream.go loadWorkSchema), so a lane opened after
-     that comes back in the frame's own state and the morph collapses it — taking
-     a card that just moved into it out of sight until a manual reload. The cookie
-     the lane's click handler writes is the source of truth, so it wins over the
-     render. */
-  function restoreWorkLaneState(root) {
-    var prefs = workLanePrefs();
-    var scope = root && root.querySelectorAll ? root : document;
-    scope.querySelectorAll("[data-work-lane-key]").forEach(function (el) {
-      var key = el.getAttribute("data-work-lane-key");
-      if (!key || !Object.prototype.hasOwnProperty.call(prefs, key)) return;
-      var open = !!prefs[key];
-      if (el.open !== open) el.open = open;
+  function captureBoardScrollOffsets() {
+    boardScrollOffsets = {};
+    boardScrollCells().forEach(function (el) {
+      boardScrollOffsets[el.getAttribute("data-board-scroll-key")] = el.scrollTop;
     });
   }
 
-  // The preference is written from the click that opens or closes a lane, never
-  // from the `toggle` event. The browser toggles the <details> as the click's
-  // default action, so the state to persist is the inverse of what is open
-  // right now. A `toggle` listener looked simpler but also fired for a live
-  // frame that re-rendered the lane closed: the morph then recorded "closed" as
-  // the user's choice, permanently collapsing a lane the user had opened. A
-  // morph is not a click and cannot reach this handler.
-  document.addEventListener("click", function (ev) {
-    if (ev.defaultPrevented) return;
-    var summary = ev.target && ev.target.closest ? ev.target.closest("summary") : null;
-    var el = summary && summary.parentElement;
-    if (!el || !el.matches || !el.matches("[data-work-lane-key]")) return;
-    saveWorkLanePref(el.getAttribute("data-work-lane-key"), !el.open);
-  });
+  function restoreBoardScrollOffsets() {
+    boardScrollCells().forEach(function (el) {
+      var key = el.getAttribute("data-board-scroll-key");
+      if (!Object.prototype.hasOwnProperty.call(boardScrollOffsets, key)) return;
+      var top = boardScrollOffsets[key];
+      if (el.scrollTop !== top) el.scrollTop = top;
+    });
+  }
+
+  /* Infinite scroll for the board's lanes (#2004). Each lane is its own vertical
+     scroll region; when the reader reaches the end of one and the frame published
+     a data-board-more-url, ask for the next fetch window. The response morphs
+     #work-board in place, and refreshBoardPreferences re-applies the lane offsets,
+     so the older cards land below the reader instead of jumping the column to the
+     top. The URL is empty once the selected type's window is not full, which is
+     how "all loaded" is expressed — there is no cap notice to dismiss.
+
+     One request at a time: scroll events fire in bursts, and a second request
+     while the first is in flight would fetch the same window again. */
+  var boardMoreLoading = false;
+
+  document.addEventListener("scroll", function (ev) {
+    var lane = ev.target && ev.target.closest ? ev.target.closest("[data-board-scroll-key]") : null;
+    if (!lane) return;
+    var board = workBoardRoot(lane);
+    if (!board || boardMoreLoading || !window.htmx) return;
+    var moreURL = board.getAttribute("data-board-more-url");
+    if (!moreURL) return;
+    if (lane.scrollHeight - lane.scrollTop - lane.clientHeight > 200) return;
+    boardMoreLoading = true;
+    htmx.ajax("GET", MemoryScope.path(moreURL), { target: "#work-board", swap: "outerMorph" })
+      .finally(function () { boardMoreLoading = false; });
+  }, true);
 
   /* submitWorkMove performs a drop. action is the move decision boardMoveAction
      returned: a canonical pair posts its own endpoint, so approve/retry/cancel
@@ -1131,10 +1118,11 @@
   /* A move swaps its response into #work-board, so anything that is not the
      board frame deletes the board. The status alone cannot tell "not a frame"
      apart — two ordinary failures answer 200:
-       - a session that expired under an open tab: requireSession 302s to
-         /auth/login, fetch follows the redirect, and htmx receives the sign-in
-         page at 200 with no sign that a redirect happened;
-       - the same shape from a proxy that substitutes its own page.
+       - a proxy that substitutes its own HTML page for the request (the
+         gateway itself no longer lands here: an htmx request whose session
+         expired gets 200 + HX-Redirect from /auth/login, so htmx navigates
+         instead of swapping — see authLogin);
+       - any other 200 body that is not the board.
      A 4xx/5xx body has the same problem ("502 Bad Gateway" contains no board),
      and htmx swaps error responses like any other.
 
@@ -1150,7 +1138,10 @@
     var target = ctx && ctx.target;
     if (!target || target.nodeType !== 1 || target.id !== "work-board") return;
     var text = String(ctx.text || "");
-    if (text.indexOf("data-work-board") !== -1) return;
+    if (text.indexOf("data-work-board") !== -1) {
+      captureBoardScrollOffsets();
+      return;
+    }
     ev.preventDefault();
     var action = String(ctx.request && ctx.request.action || "");
     // The recovery request is a swap into the board too. If that one also fails,
@@ -1161,10 +1152,11 @@
       window.location.reload();
       return;
     }
-    // A whole document came back where a frame belongs — the sign-in page behind
-    // a followed redirect is the usual one. There is no board to keep and no
-    // frame to ask for, so load the page: the browser then applies the redirect
-    // the way it would have without htmx. Reaching the login page is the point.
+    // A whole document came back where a frame belongs — a proxy's substituted
+    // page is the usual one. There is no board to keep and no frame to ask for,
+    // so load the page and let the browser land wherever it lands. (An expired
+    // session no longer reaches this branch: /auth/login answers an htmx request
+    // with HX-Redirect, so htmx navigates before a swap.)
     if (/^\s*<(!doctype|html)/i.test(text)) {
       window.location.reload();
       return;
@@ -1250,9 +1242,10 @@
   // silently suppress every later update — the exact "board is not live"
   // failure this change removes.
   document.addEventListener("htmx:sse:before:message", function (ev) {
-    if (!boardDrag) return;
     var data = ev.detail && ev.detail.message ? ev.detail.message.data || "" : "";
     if (data.indexOf('hx-target="#work-board"') === -1) return;
+    captureBoardScrollOffsets();
+    if (!boardDrag) return;
     if (ev.detail) ev.detail.cancelled = true;
     boardRefreshPending = true;
   });
@@ -1441,16 +1434,17 @@
     return widths;
   }
 
-  // boardTemplate renders one grid-template-columns value: the same 12rem label
-  // column and `gap-px` layout work.templ emits, with a stored width in pixels
-  // and the responsive share for every column the user has not resized.
+  // boardTemplate renders one grid-template-columns value: the `gap-px` layout
+  // work.templ emits, with a stored width in pixels and the responsive share for
+  // every column the user has not resized. There is no label gutter any more —
+  // execution is a filter, not a matrix row.
   function boardTemplate(statuses, widths) {
     var parts = [];
     for (var i = 0; i < statuses.length; i++) {
       var w = widths[statuses[i]];
       parts.push(w ? w + "px" : BOARD_COL_FILL);
     }
-    return "12rem " + parts.join(" ");
+    return parts.join(" ");
   }
 
   function applyBoardMatrixWidths(matrix, widths) {
@@ -1570,11 +1564,6 @@
 
   function initBoardColumnResize() {
     applyBoardColumnWidths(document);
-    // hx-sse.js loads before app.js, so its catch-up frame can land before this
-    // listener exists. Re-applying once here closes that window: whatever the
-    // first frame rendered, the user's open/closed choice wins as soon as the
-    // script runs.
-    restoreWorkLaneState(document);
   }
   // app.js is loaded before the board exists in some shells (a deferred script
   // still runs after DOMContentLoaded); both paths are covered.
@@ -1584,7 +1573,7 @@
     initBoardColumnResize();
   }
   // The board is re-rendered two ways, and both must re-apply the persisted
-  // column widths and the lane open state once the new markup is in place:
+  // column widths and the per-lane scroll offsets once the new markup is in place:
   //   - the live stream, one <hx-partial> per message naming #work-board as its
   //     target (htmx:sse:after:message fires after that swap);
   //   - a drop's own POST, which swaps #work-board directly (htmx:after:swap).
@@ -1592,7 +1581,7 @@
   // relayouts a region it did not change.
   function refreshBoardPreferences() {
     applyBoardColumnWidths(document);
-    restoreWorkLaneState(document);
+    restoreBoardScrollOffsets();
     clearBoardBusy();
   }
 

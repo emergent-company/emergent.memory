@@ -73,14 +73,19 @@ struct ConversationEventsClient: ConversationEventStreaming {
         while !Task.isCancelled {
             do {
                 try await connect(request: request, continuation: continuation)
+                Log.chat.info("events stream closed by the server")
             } catch is CancellationError {
                 return
             } catch {
                 // Transient connection failure: retry after the backoff.
+                Log.chat.error(
+                    "events stream failed: \(String(describing: error), privacy: .public)"
+                )
                 if Task.isCancelled {
                     return
                 }
             }
+            Log.chat.info("events reconnect in \(backoff, privacy: .public)s")
             do {
                 try await Task.sleep(for: .seconds(backoff))
             } catch {
@@ -112,10 +117,11 @@ struct ConversationEventsClient: ConversationEventStreaming {
         }
 
         var parser = SSEFrameParser()
+        Log.chat.info("events stream connected status=\(http.statusCode, privacy: .public)")
         // Only used for `mcp_tool` frames that lack an id in a `live_replay`;
         // the counter is per connection so such pairs stay correlated.
         var toolSequence = 0
-        for try await line in bytes.lines {
+        for try await line in SSELineReader.lines(bytes) {
             if Task.isCancelled {
                 break
             }

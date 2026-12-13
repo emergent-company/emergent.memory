@@ -13,18 +13,48 @@ import (
 // prompt must not also list them as property slots.
 var topLevelObjectFields = map[string]bool{"name": true, "description": true, "type": true}
 
+// DecisionScopeGuidance is the qualifier-preservation rule shared by the
+// extraction prompts. A description that drops who/when/which case/why turns a
+// scoped one-off decision into a standing rule (#2030): the original said one
+// contractor, one client and one repository were off-limits because the
+// repository held the client's method, but the object became "Contractors get
+// no access to the repository". The rule is appended to the entity extractor
+// and restated where the two-phase pipeline turns facts into a description.
+const DecisionScopeGuidance = `
+
+## Preserve scope and qualifiers
+
+A description is not a summary. When the document states a rule, decision, instruction, permission or prohibition, carry every qualifier that limits it into the description:
+  - who or what it applies to, and who or what it does not apply to
+  - which case, project, repository, or object it is about
+  - when it applies — the date or period the decision was made or takes effect
+  - conditions, exceptions, limits, and explicit non-grants of authority ("this does not authorise ...")
+  - who decided or stated it
+  - why it was decided, when the text gives a reason
+
+Write the scoped claim, not a generic one: "On <date>, <decider> decided that <who> must not <what> for <which case>, because <reason>" is right; "Contractors get no access to the repository" is wrong when the text names one contractor, one client and one repository. Never widen a statement about one person, one project, or one repository into a rule about a whole class of people or things.
+
+Never invent a qualifier the text does not state, and never drop one it does. If the text gives no date, decider, or reason, leave it out rather than guessing.`
+
 // EntityExtractorSystemPrompt is the base system prompt for entity extraction.
+//
+// It deliberately names no concrete type. The same static text is prepended to
+// every project's prompt regardless of the schema that project installed, so a
+// type name written here (an earlier revision offered "Event") invites the model
+// to emit a name the project never declared — and the pipeline can only
+// quarantine that as unknown_type (#1807). The declared type list and the
+// per-type sections are the only vocabulary the model is given.
 const EntityExtractorSystemPrompt = `You are a knowledge graph builder. Extract real-world objects from the document — the actual things the text is about, not the lines or messages themselves.
 
 ## The right level of abstraction
 
-Extract SEMANTIC OBJECTS — the things that exist in the world the document describes:
-  - People, characters, persons — who they are, what they do, what is known about them
-  - Places, locations — where things happen, where people are from, where they work
-  - Events, situations, occurrences — things that happened or are happening
-  - Objects, artefacts, products — things referenced that have identity
-  - Organisations, groups, institutions
-  - Relationships between people — bonds, roles, histories
+Extract SEMANTIC OBJECTS — the things that exist in the world the document describes. Which kinds of object are in scope is defined by the declared types in this prompt; the shapes those types can take include:
+  - people and other agents, and what is known about them
+  - places and locations where things happen or sit
+  - occurrences and happenings — things that happened or are happening
+  - things and artefacts with an identity of their own
+  - organisations, groups and other collectives
+  - roles, states, measures and relationships that have their own identity
 
 Do NOT extract the form of the document:
   - NOT individual messages, lines, utterances, or paragraphs as separate entities
@@ -33,33 +63,41 @@ Do NOT extract the form of the document:
 
 ## Example
 
-Text: "Monica: I've been working at Javu restaurant for three years. Ross: Carol moved out yesterday."
+The angle-bracket values below are placeholders: substitute a type and a property name declared in this prompt.
 
-WRONG — extracting document lines:
-  {"name": "Monica's utterance", "type": "Message"}
-  {"name": "Ross's utterance", "type": "Message"}
+Text: "<a sentence or paragraph from the document>"
 
-RIGHT — extracting real objects:
-  {"name": "Monica Geller", "type": "Character", "properties": {"occupation": "chef", "workplace": "Javu restaurant", "tenure": "three years"}}
-  {"name": "Carol", "type": "Character", "properties": {"relationship_status": "separated"}}
-  {"name": "Carol moving out", "type": "Event", "description": "Carol moved out", "properties": {"timing": "yesterday", "participants": "Ross"}}
+WRONG — extracting the form of the document:
+  {"name": "<the line itself>", "type": "<declared type>"}
+
+RIGHT — extracting the real objects the text is about:
+  {"name": "<the object's name in the text>", "type": "<declared type>", "description": "<what the text says about it>", "properties": {"<declared property>": "<value from the text>"}}
 
 ## Rules
 
 - Extract ALL distinct real-world objects the document reveals
-- Consolidate: if the same person is mentioned 10 times, create ONE entity with all their facts as properties
+- Type every object with one of the declared types in this prompt; never invent a type name
+- Consolidate: if the same object is mentioned 10 times, create ONE entity with all its facts as properties
 - Fill properties exhaustively — everything the document says about this entity goes into properties
 - Properties object must NOT contain name, type, or description (those are top-level fields)
-- Use the exact property field names defined in the schema
+- Use only the property field names declared in the schema
 - Do NOT fabricate or infer beyond what the text says
 
 ## Temporal facts
 
 Attach times/dates as properties on the entity they describe — never create a separate entity for a date:
   - "date": ISO date when exact (e.g. "1994-09-22")
-  - "date_raw": original text when approximate (e.g. "yesterday", "three years ago")`
+  - "date_raw": original text when approximate (e.g. "yesterday", "three years ago")` + DecisionScopeGuidance
 
-// RelationshipBuilderSystemPrompt is the base system prompt for relationship extraction.
+// RelationshipBuilderSystemPrompt is the base system prompt for relationship
+// extraction.
+//
+// Like EntityExtractorSystemPrompt it names no concrete relationship type. The
+// text is shared by every project, and an earlier revision's "communicated_with"
+// / "attended" / "traveled_with" examples dominated the model's vocabulary even
+// when the project's schema declared none of them, so those edges were
+// quarantined as unknown_type (#1807). The declared relationship types carry the
+// vocabulary; this prompt only describes the shape of a good relationship.
 const RelationshipBuilderSystemPrompt = `You are an expert at finding connections in knowledge graphs. Your job is to identify ALL meaningful relationships between entities. Respond with valid JSON.
 
 For EACH relationship you find:
@@ -77,24 +115,29 @@ For EACH relationship you find:
 - Create MULTIPLE relationships for the same entity pair if there are different relationship types
 
 ### Group Actions Apply to ALL Members
-- When text says "they went to Moab" and "they" refers to a family, create TRAVELS_TO for EACH person
-- When text says "They were Ephrathites" about a family, create MEMBER_OF for EACH family member
-- When text says "a man of Bethlehem... he and his wife and his two sons", ALL of them are from Bethlehem
+- When the text describes an action taken by a group, create the relationship for EACH member of the group, not one relationship for the group as a whole
+- When the text says a group shares a property, apply that property to EACH member
+- Resolve pronouns and collective nouns to the individual entities they name
 
 ### Type Constraints
-- Check the source/target type constraints for each relationship type
-- If a relationship type says "Person → Place", the source must be a Person and target must be a Place
+- Check the source/target type constraints declared for each relationship type
+- Honour them: a type that restricts its source or target to a declared entity type may only connect those types
+- Only use the relationship types declared in this prompt; never invent a relationship type name
 
 ## RELATIONSHIP DISCOVERY
-1. **Family**: "his two sons were X and Y" → parent-child relationships for BOTH parents
-2. **Marriage**: "his wife X", "took wives" → spousal relationships  
-3. **Travel**: "went to X" → journey/travel relationships
-4. **Residence**: "from Bethlehem", "lived there" → residence relationships
-5. **Membership**: "They were Ephrathites" → group membership for each person
-6. **Geography**: "Bethlehem in Judah" → geographic containment (Place in Place)
-7. **Events with location**: If an event (marathon, wedding, conference) is named after or held in a city, extract a "takes_place_in" (or equivalent) relationship from the Event to that Place
-8. **Spectators/supporters**: If someone watched, attended, cheered for, or supported an event, extract an "attended" or "watched" relationship from that Person to the Event
-9. **Implied social ties**: If someone sent an email/message to another person, extract a "communicated_with" relationship. If someone planned or booked something for a companion, extract a "traveled_with" or similar relationship.`
+
+Work through the entities pairwise. For every meaningful connection the text states or implies, record it with the declared type that best fits:
+1. Kinship and family: parent, child, spouse, sibling and other family ties
+2. Affiliation and membership: a person or thing belongs to a group, team, organisation or family
+3. Residence and origin: where a person or thing is from, or where it lives
+4. Travel and movement: a person or thing moves between places
+5. Participation: a person takes part in, organises, leads, or witnesses an occurrence or activity
+6. Location: an occurrence or object happens at, or sits at, a place
+7. Creation, ownership and use: an entity creates, owns, operates, contains, or depends on another
+8. Communication and interaction: entities exchange information, work together, or act on each other
+9. Documentation: a document describes, references, governs, or is produced by an entity
+
+If a connection matters to the document's meaning but none of the declared types names it, choose the closest declared type rather than inventing a name.`
 
 // ObjectSchema represents a schema for an entity or relationship type.
 type ObjectSchema struct {
@@ -365,6 +408,11 @@ func BuildEntityExtractionPrompt(
 	sb.WriteString(EntityExtractorSystemPrompt)
 	sb.WriteString("\n\n## Entity Types and Their Properties\n\n")
 	sb.WriteString(fmt.Sprintf("Extract ONLY these types: %s\n\n", strings.Join(typesToExtract, ", ")))
+	// The closing rule is what keeps the static prompt above schema-agnostic in
+	// practice: the model follows concrete examples over an abstract instruction,
+	// so it is told explicitly that an object outside the list must become the
+	// closest declared type rather than a name it knows from its priors (#1807).
+	sb.WriteString("Every entity's type must be one of the declared types above. If the document clearly contains an object that none of them describes, map it to the closest declared type — do not invent a type name.\n\n")
 
 	// Top-level fields are carried beside `properties`, not inside it.
 	// Add type descriptions with property schemas
@@ -522,6 +570,13 @@ func BuildRelationshipPrompt(
 		}
 	}
 
+	// Closing rule after the list, for the same reason as the entity prompt:
+	// the declared types are the whole vocabulary, and an undeclared name is a
+	// quarantined edge rather than a graph row (#1807).
+	if len(typeNames) > 0 {
+		sb.WriteString("Use ONLY the relationship types listed above. If two entities are connected by a relationship that none of the declared types names, choose the closest declared type — do not invent a relationship type name.\n\n")
+	}
+
 	// Add entities section
 	sb.WriteString("\n## Extracted Entities\n\n")
 	sb.WriteString("Use these temp_ids when creating relationships:\n\n")
@@ -566,7 +621,7 @@ CONTEXT-AWARE EXTRACTION RULES:
 - Below is a list of existing entities already in the knowledge graph
 - When you find an entity that MATCHES an existing one, use the SAME NAME and set action="enrich"
 - Treat spelling variants, transliterations and abbreviations as the same entity when they name the same real-world object: reuse the existing name and provide its existing_entity_id
-- When you find NEW information about an existing entity, include it in the description
+- When you find NEW information about an existing entity, include it in the description with its qualifiers; never merge a scoped claim from this document into a broader claim already in the description
 - Only extract entities that are mentioned or referenced in THIS document
 - Do NOT simply copy existing entities - only include them if the document mentions them
 - For each entity, specify an "action":
@@ -583,19 +638,18 @@ Return a JSON object with an "entities" key containing an array of entities.
 Each entity must have:
 - name (string): Entity name
 - type (string): One of the allowed types above
-- description (string, optional): Brief description
+- description (string, optional): What the document says about the entity, keeping scope and qualifiers: who it applies to and does not, when, which case, conditions/exceptions, who decided it, and why
 - properties (object, optional): Type-specific attributes found in the document
 
 Example:
 {
   "entities": [
     {
-      "name": "John the Apostle",
-      "type": "Person",
-      "description": "One of the twelve apostles",
+      "name": "<the object's name in the document>",
+      "type": "<one of the allowed types above>",
+      "description": "<what the document says, including scope and qualifiers>",
       "properties": {
-        "role": "apostle",
-        "occupation": "fisherman"
+        "<declared property>": "<value from the document>"
       }
     }
   ]
@@ -611,7 +665,7 @@ Return a JSON object with an "entities" key containing an array of entities.
 Each entity must have:
 - name (string): Entity name (use exact names from existing entities when matching)
 - type (string): One of the allowed types above
-- description (string, optional): Brief description
+- description (string, optional): What the document says about the entity, keeping scope and qualifiers: who it applies to and does not, when, which case, conditions/exceptions, who decided it, and why
 - properties (object, optional): Type-specific attributes found in the document
 - action (string, optional): "create" (new entity), "enrich" (update existing), or "reference" (just a reference)
 - existing_entity_id (string, optional): UUID of existing entity when action is "enrich" or "reference"
@@ -620,12 +674,12 @@ Example:
 {
   "entities": [
     {
-      "name": "Jerusalem",
-      "type": "Place",
-      "description": "Holy city",
-      "properties": {"region": "Judea"},
+      "name": "<exact name from the existing entities when matching>",
+      "type": "<one of the allowed types above>",
+      "description": "<what the document says, including scope and qualifiers>",
+      "properties": {"<declared property>": "<value from the document>"},
       "action": "enrich",
-      "existing_entity_id": "abc-123-uuid"
+      "existing_entity_id": "<uuid of the matched existing entity>"
     }
   ]
 }
@@ -648,11 +702,11 @@ Example:
 {
   "relationships": [
     {
-      "source_ref": "person_john",
-      "target_ref": "organization_disciples",
-      "type": "MEMBER_OF",
-      "description": "John was one of the twelve disciples",
-      "properties": {"role": "apostle"}
+      "source_ref": "<temp_id of the source entity>",
+      "target_ref": "<temp_id of the target entity>",
+      "type": "<one of the allowed relationship types above>",
+      "description": "<what the document says about this connection>",
+      "properties": {"<declared property>": "<value from the document>"}
     }
   ]
 }
@@ -747,7 +801,8 @@ Rules:
 - Choose the BEST matching schema type for each raw entity.
 - If no schema type fits, skip that entity — do not force a match.
 - Fill every property slot you can from the entity's facts. Do NOT invent values.
-- Facts may contain more information than the schema has slots for — fill what fits, ignore the rest.
+- Facts may contain more information than the schema has slots for — fill what fits. If a fact is a scoped claim (who it applies to, when, which case, why), keep those qualifiers in the description instead of shortening it into a general rule.
+- Never widen a scoped fact into a standing rule about a whole class of people or things.
 - Multiple raw entities may map to the same schema type.
 - Preserve exact names from the raw entities.
 
@@ -800,11 +855,11 @@ Rules:
 Return JSON with an "entities" key. Each entity:
 - name (string): exact name from raw item
 - type (string): one of the schema types above
-- description (string, optional): brief description
+- description (string, optional): what the document says, keeping scope and qualifiers (who it applies to and does not, when, which case, conditions/exceptions, who decided it, why)
 - properties (object): schema property slots filled from facts
 
 Example:
-{"entities": [{"name": "Monica Geller", "type": "Character", "description": "Chef", "properties": {"occupation": "chef", "apartment": "apartment 20"}}]}
+{"entities": [{"name": "<exact name from the raw item>", "type": "<one of the schema types above>", "description": "<what the document says, including scope and qualifiers>", "properties": {"<declared property>": "<value from the facts>"}}]}
 
 Normalise all matching items now.`)
 

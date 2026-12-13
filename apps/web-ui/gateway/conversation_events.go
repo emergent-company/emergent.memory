@@ -661,9 +661,18 @@ func runStateFromTimeline(items []TimelineItem, approvals []ToolApprovalItem, qu
 		}
 	}
 	answered := make(map[string]bool, len(questions))
+	// A question that has left `pending` is settled: it can no longer be
+	// answered, so it must not keep the conversation in the input-required
+	// bucket. The status map is only populated for questions this project's
+	// ListAgentQuestions returned; an id it does not know keeps the old
+	// no-response-means-pending behaviour.
+	settled := make(map[string]bool, len(questions))
 	for _, q := range questions {
 		if q.Response != nil && *q.Response != "" {
 			answered[q.ID] = true
+		}
+		if q.Status != "" && q.Status != "pending" {
+			settled[q.ID] = true
 		}
 	}
 	for _, a := range approvals {
@@ -671,8 +680,9 @@ func runStateFromTimeline(items []TimelineItem, approvals []ToolApprovalItem, qu
 			st.pendingApprovals = append(st.pendingApprovals, a.QuestionID)
 		}
 	}
-	// Mirror injectQuestionAnswers' question_id correlation: an ask_user tool
-	// call whose question has no response yet is still pending.
+	// Mirror injectQuestionState's question_id correlation: an ask_user tool
+	// call whose question has no response yet and is still pending is what the
+	// conversation waits on.
 	for _, it := range items {
 		if it.Kind != "tool_call" || it.ToolName != "ask_user" {
 			continue
@@ -682,7 +692,7 @@ func runStateFromTimeline(items []TimelineItem, approvals []ToolApprovalItem, qu
 			continue
 		}
 		qid, _ := out["question_id"].(string)
-		if qid == "" || answered[qid] {
+		if qid == "" || answered[qid] || settled[qid] {
 			continue
 		}
 		st.pendingQuestions = append(st.pendingQuestions, qid)

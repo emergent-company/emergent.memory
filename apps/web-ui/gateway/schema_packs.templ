@@ -20,7 +20,7 @@ import (
 // types as links, and a "Details" link opens the read-only pack page. "Add
 // schema" is the list-page action (the existing /schema/add install flow). A
 // load error renders the whole-page error state inside the rail.
-templ SchemaPacksPage(sections []schemaPackSection, loadErr error) {
+templ SchemaPacksPage(sections []schemaPackSection, loadErr error, notice string) {
 	@layout.Container(layout.ContainerLG, nil) {
 		@detailHeader(crumbsActive(nav.Crumbs("Schema", "/schema", "Schema packs")), "", "Schema packs", "Active schema packs contributing object and relationship types to this project.") {
 			<div class="flex flex-wrap items-center gap-2">
@@ -36,6 +36,16 @@ templ SchemaPacksPage(sections []schemaPackSection, loadErr error) {
 			</div>
 		}
 		@layout.Rail(schemaSubNav("packs"), nil) {
+			if notice != "" {
+				<div class="mb-4" data-testid="schema-packs-notice">
+					@ui.Alert(ui.AlertProps{
+						Type:    ui.AlertSuccess,
+						Style:   ui.AlertStyleSoft,
+						Icon:    "lucide--check-circle",
+						Message: notice,
+					})
+				</div>
+			}
 			if loadErr != nil {
 				@pageErrorNotice("Failed to load schema packs", loadErr)
 			} else if len(sections) == 0 {
@@ -299,17 +309,30 @@ templ SchemaPackPendingPage(pack *pendingPack, flashErr error) {
 					}
 				</div>
 			}
-			<form method="post" action={ templ.URL("/schema/packs/" + url.PathEscape(pack.ID) + "/install") } class="mb-6">
-				@ui.Button(ui.ButtonProps{
-					Type:    ui.ButtonTypeSubmit,
-					Variant: ui.ButtonPrimary,
-					Size:    ui.ButtonSM,
-					Icon:    "lucide--check",
-					Attrs:   pack.installButtonAttrs(),
-				}) {
-					Install pack
-				}
-			</form>
+			<div class="mb-6 flex flex-wrap items-start gap-2" data-testid="schema-pack-actions">
+				<form method="post" action={ templ.URL("/schema/packs/" + url.PathEscape(pack.ID) + "/install") }>
+					@ui.Button(ui.ButtonProps{
+						Type:    ui.ButtonTypeSubmit,
+						Variant: ui.ButtonPrimary,
+						Size:    ui.ButtonSM,
+						Icon:    "lucide--check",
+						Attrs:   pack.installButtonAttrs(),
+					}) {
+						Install pack
+					}
+				</form>
+				<form method="post" action={ templ.URL("/schema/packs/" + url.PathEscape(pack.ID) + "/discard") }>
+					@ui.Button(ui.ButtonProps{
+						Type:    ui.ButtonTypeSubmit,
+						Variant: ui.ButtonError,
+						Size:    ui.ButtonSM,
+						Icon:    "lucide--trash-2",
+						Attrs:   templ.Attributes{"data-testid": "schema-pack-discard"},
+					}) {
+						Discard pack
+					}
+				</form>
+			</div>
 			if pack.Review == nil || len(pack.Review.Types) == 0 {
 				// Without per-type rows the pack's own names are all there is to
 				// show: an un-reviewed pack, one whose preview could not be read

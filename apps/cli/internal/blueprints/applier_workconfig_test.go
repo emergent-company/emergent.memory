@@ -258,9 +258,12 @@ func TestBlueprintAgent_SkipPathReconcilesRuntimeAgent(t *testing.T) {
 	}
 }
 
-// TestCLIReactionConfigToSDK_MapsReviewFields pins the lossless conversion of
-// the block: dropping reviewer/reviewSubjectType/reviewMatch/match here is what
-// cleared the derived reviewer registration on a runtime-agent update (#1905).
+// TestCLIReactionConfigToSDK_MapsLegacyReviewFields pins the lossless
+// conversion of the block: dropping reviewer/reviewSubjectType/reviewMatch/match
+// here is what cleared the legacy reviewer registration on a runtime-agent
+// update (#1905). Review is an ordinary rule now, so these fields are read-only
+// legacy data — the server's no-object-rules reviewer fallback still selects on
+// them.
 func TestCLIReactionConfigToSDK_MapsReviewFields(t *testing.T) {
 	ignore := true
 	rc := &ReactionConfig{
@@ -291,18 +294,19 @@ func TestCLIReactionConfigToSDK_MapsReviewFields(t *testing.T) {
 	}
 }
 
-// TestEnsureRuntimeAgent_UpdatePreservesDerivedReviewFields reproduces #1905: a
-// CLI-owned runtime row already carries the config the server derived from the
-// definition's review rule. A manifest that authors both the rule and a partial
-// reactionConfig must not clear the derived reviewer/subject/match fields.
+// TestEnsureRuntimeAgent_UpdatePreservesLegacyReviewFields reproduces #1905: a
+// CLI-owned runtime row written before review became an ordinary rule carries
+// the legacy reviewer registration. A manifest that authors both the rule and a
+// partial reactionConfig must not clear those legacy reviewer/subject/match
+// fields, because the server's no-object-rules fallback still selects on them.
 func TestEnsureRuntimeAgent_UpdatePreservesDerivedReviewFields(t *testing.T) {
 	var updateBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/projects/proj-1/agents":
-			// The definition save above this call re-derived the reviewer
-			// registration onto the CLI-owned row.
+			// The CLI-owned row was written before review became an ordinary
+			// rule, so it still carries the legacy reviewer registration.
 			_, _ = w.Write([]byte(`{"success":true,"data":[{"id":"ra-1","name":"reviewer","config":{"source":"blueprints-cli","reactionConfigDerived":true},"strategyType":"agent-def:def-9","reactionConfig":{"objectTypes":["GitHubReviewLane"],"events":["created","updated"],"match":[{"path":"/status","operator":"equals","value":"ready"}],"reviewer":true,"reviewSubjectType":"GitHubPullRequest","reviewMatch":[{"path":"/draft","operator":"equals","value":false}],"concurrencyStrategy":"skip","ignoreAgentTriggered":true}}]}`))
 		case r.Method == http.MethodPatch && r.URL.Path == "/api/projects/proj-1/agents/ra-1":
 			if err := json.NewDecoder(r.Body).Decode(&updateBody); err != nil {
@@ -322,7 +326,7 @@ func TestEnsureRuntimeAgent_UpdatePreservesDerivedReviewFields(t *testing.T) {
 			"objectRules": []map[string]any{{
 				"objectType": "GitHubReviewLane",
 				"triggers":   []map[string]any{{"status": "ready"}},
-				"review":     map[string]any{"subjectType": "GitHubPullRequest"},
+				"match":      []map[string]any{{"path": "/draft", "operator": "equals", "value": false}},
 			}},
 		},
 		// The manifest block is partial: it names the lane subscription but not
@@ -345,13 +349,13 @@ func TestEnsureRuntimeAgent_UpdatePreservesDerivedReviewFields(t *testing.T) {
 		t.Fatalf("expected reactionConfig object, got %v", updateBody["reactionConfig"])
 	}
 	if rc["reviewer"] != true {
-		t.Fatalf("derived reviewer cleared: %v", rc)
+		t.Fatalf("legacy reviewer cleared: %v", rc)
 	}
 	if rc["reviewSubjectType"] != "GitHubPullRequest" {
-		t.Fatalf("derived reviewSubjectType cleared: %v", rc)
+		t.Fatalf("legacy reviewSubjectType cleared: %v", rc)
 	}
 	if rm, ok := rc["reviewMatch"].([]any); !ok || len(rm) != 1 {
-		t.Fatalf("derived reviewMatch cleared: %v", rc["reviewMatch"])
+		t.Fatalf("legacy reviewMatch cleared: %v", rc["reviewMatch"])
 	}
 	if m, ok := rc["match"].([]any); !ok || len(m) != 1 {
 		t.Fatalf("derived match cleared: %v", rc["match"])
@@ -364,11 +368,12 @@ func TestEnsureRuntimeAgent_UpdatePreservesDerivedReviewFields(t *testing.T) {
 	}
 }
 
-// TestEnsureRuntimeAgent_ReviewRuleManifestDefaultsToReaction pins the trigger
+// TestEnsureRuntimeAgent_LaneRuleManifestDefaultsToReaction pins the trigger
 // default for a manifest that declares object rules but no explicit trigger
 // type or reactionConfig: the server derives a reaction subscription from the
-// rules, so the CLI must not overwrite the runtime trigger with a schedule.
-func TestEnsureRuntimeAgent_ReviewRuleManifestDefaultsToReaction(t *testing.T) {
+// rules, so the CLI must not overwrite the runtime trigger with a schedule. A
+// reviewer is such a rule — an ordinary rule over the review lane type.
+func TestEnsureRuntimeAgent_LaneRuleManifestDefaultsToReaction(t *testing.T) {
 	var updateBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -393,7 +398,7 @@ func TestEnsureRuntimeAgent_ReviewRuleManifestDefaultsToReaction(t *testing.T) {
 			"objectRules": []map[string]any{{
 				"objectType": "GitHubReviewLane",
 				"triggers":   []map[string]any{{"status": "ready"}},
-				"review":     map[string]any{"subjectType": "GitHubPullRequest"},
+				"match":      []map[string]any{{"path": "/draft", "operator": "equals", "value": false}},
 			}},
 		},
 		CronSchedule: "0 8 * * *",

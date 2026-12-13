@@ -214,6 +214,7 @@ var models = []any{
 
 	// domain/documents
 	(*documents.Document)(nil),
+	(*documents.DocumentImage)(nil),
 
 	// domain/sources
 	(*sources.Source)(nil),

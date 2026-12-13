@@ -170,3 +170,75 @@ func (s *SandboxImagesMembershipSuite) TestDeleteNonMemberForbidden() {
 	s.Require().Equal(http.StatusForbidden, resp.StatusCode,
 		"non-member delete must be 403, got %d: %s", resp.StatusCode, resp.String())
 }
+
+// --- Repin (PATCH /:id) ---
+
+// seedBuiltInImage inserts a built-in image owned by s.ProjectID.
+func (s *SandboxImagesMembershipSuite) seedBuiltInImage() string {
+	id := uuid.New().String()
+	_, err := s.DB().NewRaw(`
+		INSERT INTO kb.sandbox_images (id, name, type, provider, status, project_id, created_at, updated_at)
+		VALUES (?, 'base', 'built_in', 'firecracker', 'ready', ?, NOW(), NOW())
+	`, id, s.ProjectID).Exec(s.Ctx)
+	s.Require().NoError(err)
+	return id
+}
+
+func (s *SandboxImagesMembershipSuite) TestRepinOwnProjectAccepted() {
+	id := s.seedOwnImage()
+	ref := "registry.example.com/own-img:sha-new"
+	resp := s.Client.PATCH("/api/admin/sandbox-images/"+id,
+		testutil.WithAuth("e2e-test-user"), testutil.WithProjectID(s.ProjectID),
+		testutil.WithJSONBody(map[string]any{"docker_ref": ref}))
+	s.Require().Equal(http.StatusOK, resp.StatusCode,
+		"own-project repin must be 200, got %d: %s", resp.StatusCode, resp.String())
+	s.Require().Contains(resp.String(), `"status":"pulling"`)
+	s.Require().Contains(resp.String(), ref)
+}
+
+func (s *SandboxImagesMembershipSuite) TestRepinForeignImageNotFound() {
+	resp := s.Client.PATCH("/api/admin/sandbox-images/"+s.foreignImageID,
+		testutil.WithAuth("e2e-test-user"), testutil.WithProjectID(s.ProjectID),
+		testutil.WithJSONBody(map[string]any{"docker_ref": "registry.example.com/x:sha-new"}))
+	s.Require().Equal(http.StatusNotFound, resp.StatusCode,
+		"foreign-project repin must be 404, got %d: %s", resp.StatusCode, resp.String())
+}
+
+func (s *SandboxImagesMembershipSuite) TestRepinNonMemberForbidden() {
+	id := s.seedOwnImage()
+	resp := s.Client.PATCH("/api/admin/sandbox-images/"+id,
+		testutil.WithAuth("with-scope"), testutil.WithProjectID(s.ProjectID),
+		testutil.WithJSONBody(map[string]any{"docker_ref": "registry.example.com/x:sha-new"}))
+	s.Require().Equal(http.StatusForbidden, resp.StatusCode,
+		"non-member repin must be 403, got %d: %s", resp.StatusCode, resp.String())
+}
+
+func (s *SandboxImagesMembershipSuite) TestRepinBuiltInRejected() {
+	id := s.seedBuiltInImage()
+	resp := s.Client.PATCH("/api/admin/sandbox-images/"+id,
+		testutil.WithAuth("e2e-test-user"), testutil.WithProjectID(s.ProjectID),
+		testutil.WithJSONBody(map[string]any{"docker_ref": "registry.example.com/base:sha-new"}))
+	s.Require().Equal(http.StatusBadRequest, resp.StatusCode,
+		"built-in repin must be 400, got %d: %s", resp.StatusCode, resp.String())
+}
+
+func (s *SandboxImagesMembershipSuite) TestRepinImmutableFieldRejected() {
+	id := s.seedOwnImage()
+	resp := s.Client.PATCH("/api/admin/sandbox-images/"+id,
+		testutil.WithAuth("e2e-test-user"), testutil.WithProjectID(s.ProjectID),
+		testutil.WithJSONBody(map[string]any{
+			"docker_ref": "registry.example.com/own-img:sha-new",
+			"name":       "renamed",
+		}))
+	s.Require().Equal(http.StatusBadRequest, resp.StatusCode,
+		"rename via repin must be 400, got %d: %s", resp.StatusCode, resp.String())
+}
+
+func (s *SandboxImagesMembershipSuite) TestRepinMissingDockerRefRejected() {
+	id := s.seedOwnImage()
+	resp := s.Client.PATCH("/api/admin/sandbox-images/"+id,
+		testutil.WithAuth("e2e-test-user"), testutil.WithProjectID(s.ProjectID),
+		testutil.WithJSONBody(map[string]any{}))
+	s.Require().Equal(http.StatusBadRequest, resp.StatusCode,
+		"repin without docker_ref must be 400, got %d: %s", resp.StatusCode, resp.String())
+}

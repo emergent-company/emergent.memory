@@ -14,6 +14,10 @@
 //     method that is not classified, or uses a method that crosses a project
 //     boundary (FindByID / Update / Delete) without the shared
 //     AuthorizeSkillAccess / AuthorizeSkillWrite helper in the same function; or
+//     if the method mutates (Create, CreateWithFiles, Update, UpdateWithFiles,
+//     Delete, ReplaceFiles), when the authorizer does not precede it by source
+//     position — the #1916 shape, where CreateWithFiles ran before
+//     AuthorizeSkillWrite and the row survived a refusal (#1928); or
 //  2. a function issues raw s.db.* SQL (against tables no import rule can see)
 //     and is not declared in the checked-in census apps/server/mcp-authz.yaml.
 //
@@ -104,7 +108,7 @@ func run() int {
 		return 1
 	}
 
-	fmt.Printf("mcp-authz OK: %d skills.Repository call(s) classified and paired, %d raw-SQL function(s) declared\n", len(res.RepoCalls), len(res.RawSQLFuncs))
+	fmt.Printf("mcp-authz OK: %d skills.Repository call(s) classified and paired (writes authorized before the mutation), %d raw-SQL function(s) declared\n", len(res.RepoCalls), len(res.RawSQLFuncs))
 	return 0
 }
 

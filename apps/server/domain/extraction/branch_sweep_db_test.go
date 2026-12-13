@@ -1,11 +1,16 @@
 package extraction
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun"
+
+	"github.com/emergent-company/emergent.memory/domain/notifications"
 )
 
 // TestBranchSweepReapsStaleBranches pins that the retention sweep soft-deletes a
@@ -135,4 +140,79 @@ func TestBranchSweepSkipsMergedBranch(t *testing.T) {
 	var branchCount int
 	require.NoError(t, db.NewRaw(`SELECT count(*) FROM kb.branches WHERE id = ?`, merged).Scan(ctx, &branchCount))
 	require.Equal(t, 1, branchCount, "merged branch row must survive")
+}
+
+// TestBranchSweepResolvesReviewReadyRows pins the hole this sweep left: it
+// deletes a branch but never touched the review-ready rows naming it, so those
+// rows kept demanding action for a branch nobody could review again (405 of 757
+// unresolved review-ready rows in one deployment). The resolve now happens in
+// the same transaction as the removal.
+func TestBranchSweepResolvesReviewReadyRows(t *testing.T) {
+	ctx, db := openEmbeddingWorkerTestDB(t)
+	projectID := seedEmbeddingProject(t, ctx, db)
+
+	userID := uuid.NewString()
+	_, err := db.NewRaw(`INSERT INTO core.user_profiles (id, zitadel_user_id, display_name, created_at, updated_at)
+		VALUES (?, ?, 'Ada', now(), now())`, userID, "zitadel-"+userID).Exec(ctx)
+	require.NoError(t, err)
+
+	branchID := uuid.NewString()
+	_, err = db.NewRaw(`INSERT INTO kb.branches (id, project_id, name, origin, created_at)
+		VALUES (?, ?, ?, 'extraction', now() - interval '2 hours')`,
+		branchID, projectID, "stale-with-row").Exec(ctx)
+	require.NoError(t, err)
+
+	notificationID := uuid.NewString()
+	_, err = db.NewRaw(`INSERT INTO kb.notifications
+		(id, project_id, user_id, title, message, requires_action, related_resource_type, related_resource_id, event_key)
+		VALUES (?, ?, ?, 'Review extraction results', 'review', true, 'graph_branch', ?, 'extraction.review_ready')`,
+		notificationID, projectID, userID, branchID).Exec(ctx)
+	require.NoError(t, err)
+
+	log := quietLogger()
+	svc := notifications.NewService(notifications.NewRepository(db, log), nil, log)
+	worker := NewBranchSweepWorker(db, log, &BranchSweepConfig{Interval: time.Minute, Retention: time.Hour})
+	worker.notifications = svc
+
+	res, err := worker.Sweep(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, res.BranchesReaped)
+
+	var status *string
+	require.NoError(t, db.NewRaw(`SELECT action_status FROM kb.notifications WHERE id = ?`, notificationID).Scan(ctx, &status))
+	require.NotNil(t, status, "a reaped branch must not leave its review-ready row unresolved")
+	require.Equal(t, "resolved", *status)
+}
+
+// failingBranchResolver stands in for a notifications outage.
+type failingBranchResolver struct{}
+
+func (failingBranchResolver) ResolveByBranchTx(context.Context, bun.IDB, string, string) error {
+	return errors.New("notifications unavailable")
+}
+
+// TestBranchSweepKeepsBranchWhenResolveFails pins that the resolve is inside the
+// removal transaction: if notifications cannot be updated the branch survives and
+// the next pass retries, rather than the branch vanishing while its row still
+// demands action.
+func TestBranchSweepKeepsBranchWhenResolveFails(t *testing.T) {
+	ctx, db := openEmbeddingWorkerTestDB(t)
+	projectID := seedEmbeddingProject(t, ctx, db)
+
+	branchID := uuid.NewString()
+	_, err := db.NewRaw(`INSERT INTO kb.branches (id, project_id, name, origin, created_at)
+		VALUES (?, ?, ?, 'extraction', now() - interval '2 hours')`,
+		branchID, projectID, "stale-resolve-fails").Exec(ctx)
+	require.NoError(t, err)
+
+	worker := NewBranchSweepWorker(db, quietLogger(), &BranchSweepConfig{Interval: time.Minute, Retention: time.Hour})
+	worker.notifications = failingBranchResolver{}
+
+	res, err := worker.Sweep(ctx)
+	require.NoError(t, err, "a resolve failure is logged and the pass continues")
+	require.Zero(t, res.BranchesReaped)
+
+	var count int
+	require.NoError(t, db.NewRaw(`SELECT count(*) FROM kb.branches WHERE id = ?`, branchID).Scan(ctx, &count))
+	require.Equal(t, 1, count, "a failed resolve must roll the removal back for the next pass")
 }

@@ -4,6 +4,28 @@
 
 ### Added
 
+- The `github-app-workflow` pack (now 1.10.0) declares `draft` on the review
+  subject (`GitHubPullRequest`) and `labels` and `draft` on `GitHubReviewLane`.
+  A review lane is an ordinary work item, so an agent's rule can now condition on
+  the pull request's labels or on whether its head is a draft, evaluated against
+  the lane the reviewer would take. `draft` is the pull request's draft flag and
+  the lane's own `status` stays `ready` or `draft` accordingly. The change is
+  data-only and the provider pack reconciles in place, so no migration or rule
+  edit is needed.
+
+- GitHub issues and review lanes now record who reported them. The
+  `github-app-workflow` pack (now 1.9.0) declares `reporter` and `reporter_type`
+  on `GitHubIssue` and `GitHubReviewLane`: `reporter` is the GitHub login of the
+  issue author (the delivery's `issue.user`) or, for a review lane, the pull
+  request's author (`pull_request.user`), and `reporter_type` is GitHub's
+  `User`/`Bot`. They are distinct from `assignee`, which is the agent the claim
+  or board move assigned. The change is data-only and the provider pack
+  reconciles in place, so no migration or rule edit is needed; an existing object
+  picks the values up on its next delivery, and re-running **Import open issues**
+  fills them for imported issues. Historical lanes and issues that receive no
+  further delivery keep no reporter — the login cannot be recovered without
+  reading GitHub.
+
 - `emergent-type-tree -project <uuid> -apply -cut <type>` cuts one object type's
   parent edge and reparents it to the reserved root `Thing`, reporting the edge it
   cut and any violation that remains. The startup reconciliation keeps refusing to
@@ -109,6 +131,15 @@
   default 40; any other stored value is a deliberate setting and is left alone.
 
 ### Fixed
+
+- A GitHub issue re-import no longer drops the reporter it already recorded. The
+  backfill rebuilt the property bag without falling back to the earlier value, so
+  a response GitHub returns without a `user` (a deleted or withheld account)
+  erased `reporter`/`reporter_type`; a login that arrived without an account type
+  also erased the recorded `reporter_type`. All four writers (issue ingest, the
+  open-issue import, and both reviewer-lane paths) now go through one
+  `withReporter` helper that reads the earlier bag and carries each value the
+  delivery cannot supply.
 
 - A run-scoped durable work block now actually records the head it was written
   against. `UpsertWorkBlockForHead` stamps `head_sha` for a
@@ -238,6 +269,25 @@
   reported as a repair.
 
 ### Changed
+
+- The built-in catalogue now spells a free-text relationship one way: the
+  `_name` suffix. Fourteen properties that shipped as a bare noun —
+  `provider` on `BroadcastService`, `CableOrSatelliteService`, `MemberProgram`
+  and `EducationalOccupationalProgram`; `manufacturer` on `Equipment`, `Device`,
+  `Component` and `MedicalDevice`; `publisher` on `ComicSeries` and
+  `DataCatalog`; `composer` on `SheetMusic`; `funder` on `ResearchProject`;
+  `technology` on `StorageSystem`; and `performer` on `PerformanceRole` — are
+  now `provider_name`, `manufacturer_name`, `publisher_name`, `composer_name`,
+  `funder_name`, `technology_name` and `performer_name`, joining the types that
+  already used the suffix. The
+  rename is data-only: an installed project schema pack keeps the property
+  definitions it was installed with, and object properties already written under
+  a bare key are not rewritten. A project that stored values there must migrate
+  them (for example `UPDATE kb.graph_objects SET properties = properties -
+  'manufacturer' || jsonb_build_object('manufacturer_name',
+  properties->'manufacturer') WHERE type = 'Equipment' AND properties ?
+  'manufacturer'`) or keep treating the old key as legacy. A catalogue test now
+  fails when one concept is answered by both property shapes.
 
 - The shipped catalogue's ancestry-expansion budget is sized from a measurement
   rather than picked as a wall: `maxAncestryPairs` moved from 50,000 to 150,000

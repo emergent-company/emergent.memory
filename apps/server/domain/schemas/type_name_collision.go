@@ -12,8 +12,8 @@ import (
 
 // Case-variant type declarations inside one pack.
 //
-// kb.project_object_schema_registry is unique per project on lower(type_name)
-// (uq_object_schema_registry_project_type_lower), so a pack that declares both
+// kb.project_object_schema_registry is unique per project among live rows on
+// lower(type_name) (uq_object_schema_registry_project_type_lower), so a pack that declares both
 // "Person" and "person" has two declarations resolving to one registry row.
 // ObjectTypeSchemasToMap folds them into one map entry and the install loop then
 // ranges that map: whichever declaration the range reaches last wins, and Go's

@@ -241,14 +241,24 @@ type fakeMemory struct {
 	lastLookupType    string              // last typeFilter passed to LookupGraphObjectByKey
 	lastLookupKey     string              // last key passed to LookupGraphObjectByKey
 	relns             []GraphRelationship // returned by ListRelationships
-	edgesErr          error               // GetObjectEdges failure, with the object still readable
-	branches          []Branch            // returned by ListBranches
-	extractionJobs    []ExtractionJob     // returned by ListExtractionJobs
-	extractionJobsErr error               // ListProjectExtractionJobs failure
-	extractionJob     *ExtractionJob      // returned by GetExtractionJob (rich DTO with spans/cost/error details)
-	downloadDocBody   []byte              // raw bytes returned by DownloadDocument
-	downloadDocCT     string              // Content-Type returned by DownloadDocument
-	downloadDocErr    error               // DownloadDocument failure
+	// mergeRedirect maps a canonical id a merge absorbed to the canonical that
+	// survives, so ListGraphObjectsIncludingMerged can stand in for the server's
+	// include_merged=true ledger walk. ListGraphObjects ignores it, exactly like
+	// the real endpoint does without the flag.
+	mergeRedirect map[string]string
+	// unrenderable names endpoint ids that exist in the graph but have no live
+	// HEAD on the branch (a deleted object or an older version), so the page
+	// hides an edge naming one (#2050). A redirect in mergeRedirect wins: an
+	// absorbed id resolves to its survivor instead.
+	unrenderable      map[string]bool
+	edgesErr          error           // GetObjectEdges failure, with the object still readable
+	branches          []Branch        // returned by ListBranches
+	extractionJobs    []ExtractionJob // returned by ListExtractionJobs
+	extractionJobsErr error           // ListProjectExtractionJobs failure
+	extractionJob     *ExtractionJob  // returned by GetExtractionJob (rich DTO with spans/cost/error details)
+	downloadDocBody   []byte          // raw bytes returned by DownloadDocument
+	downloadDocCT     string          // Content-Type returned by DownloadDocument
+	downloadDocErr    error           // DownloadDocument failure
 	// Document version history (GET /api/documents/:id/versions).
 	documentVersions    []DocumentVersion
 	documentVersionsErr error
@@ -387,6 +397,7 @@ type fakeMemory struct {
 	// Work items (object-driven work / Kanban board).
 	workItems                 []WorkItem             // returned by ListWorkItems
 	workItemsErr              error                  // ListWorkItems failure
+	lastWorkItemsLimit        int                    // limit of the last ListWorkItems call
 	lastWorkItemsIncludeProps bool                   // includeProperties of the last ListWorkItems call
 	workingItems              []WorkItem             // returned by ListWorkItemsWorkingOn
 	workingItemsErr           error                  // ListWorkItemsWorkingOn failure
@@ -528,6 +539,7 @@ type fakeMemory struct {
 	updatedSchemaPackID   string                  // last pack id passed to UpdateSchemaPack
 	updatedSchemaPackEdit *ObjectTypeEdit         // last edit passed to UpdateSchemaPack
 	assignedSchemaPacks   []string                // ids passed to AssignSchemaPack
+	deletedSchemaPacks    []string                // ids passed to DeleteSchemaPack
 	schemaPackErr         error                   // failure for any pack mutation
 
 	// blueprint derivation.
@@ -554,12 +566,15 @@ type fakeMemory struct {
 	migrationJobID   string
 
 	skills          []Skill
-	skillErr        error   // failure for any skill method
-	createdSkills   []Skill // skills passed to CreateSkill
-	updatedSkillID  string  // last id passed to UpdateSkill
-	deletedSkillID  string  // last id passed to DeleteSkill
-	restoredSkillID string  // last id passed to RestoreSkill
-	restoredPinned  bool    // last pin flag passed to RestoreSkill
+	skillErr        error          // failure for any skill method
+	skillInsights   *SkillInsights // report GetSkillInsights answers with
+	insightsErr     error          // failure for GetSkillInsights
+	insightsCalls   []string       // the skillID each insights call carried ("" = project)
+	createdSkills   []Skill        // skills passed to CreateSkill
+	updatedSkillID  string         // last id passed to UpdateSkill
+	deletedSkillID  string         // last id passed to DeleteSkill
+	restoredSkillID string         // last id passed to RestoreSkill
+	restoredPinned  bool           // last pin flag passed to RestoreSkill
 
 	skillFiles             []SkillFileMeta   // returned by ListSkillFiles
 	skillFilesErr          error             // failure for ListSkillFiles only
@@ -1814,6 +1829,69 @@ func (f *fakeMemory) ListGraphObjects(ctx context.Context, branchID, typeFilter 
 	return out, nil
 }
 
+func (f *fakeMemory) ListGraphObjectsIncludingMerged(ctx context.Context, branchID string, ids []string) (*RelatedGraphObjects, error) {
+	all, err := f.ListGraphObjects(ctx, branchID, "", ids)
+	if err != nil {
+		return nil, err
+	}
+	// ListGraphObjects ignores ids (the fake has always returned its whole
+	// slice); this method is an ids lookup, so filter to the requested ones.
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	var objects []GraphObject
+	for _, o := range all {
+		if wanted[o.ID] || wanted[o.CanonicalID] {
+			objects = append(objects, o)
+		}
+	}
+	// The real endpoint also resolves an unmatched id through the merge ledger
+	// (include_merged=true) and reports merged_from[old]=survivor; the client then
+	// adds an alias entry keyed by the requested id. Stand in for that with the
+	// fixture's redirect map so a dangling endpoint resolves to its survivor.
+	for _, id := range ids {
+		if id == "" || graphObjectsContainID(objects, id) {
+			continue
+		}
+		target, ok := f.mergeRedirect[id]
+		if !ok {
+			continue
+		}
+		for _, o := range all {
+			if (o.ID == target || o.CanonicalID == target) && !graphObjectsContainID(objects, o.ID) {
+				alias := o
+				alias.ID = id
+				objects = append(objects, alias)
+			}
+		}
+	}
+	lookup := &RelatedGraphObjects{Objects: objects}
+	// The server's unrenderable_ids holds the requested ids it could not resolve
+	// to a live HEAD but knows exist; mirror it for the ids the fixture declares.
+	for _, id := range ids {
+		if id == "" || !f.unrenderable[id] || graphObjectsContainID(objects, id) {
+			continue
+		}
+		if lookup.Unrenderable == nil {
+			lookup.Unrenderable = make(map[string]bool, len(ids))
+		}
+		lookup.Unrenderable[id] = true
+	}
+	return lookup, nil
+}
+
+// graphObjectsContainID reports whether any object is identified by id, by its
+// physical id or its canonical id.
+func graphObjectsContainID(objects []GraphObject, id string) bool {
+	for _, o := range objects {
+		if o.ID == id || o.CanonicalID == id {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *fakeMemory) ListGraphRelationships(ctx context.Context, branchID string) ([]GraphRelationship, error) {
 	if f.docErr != nil {
 		return nil, f.docErr
@@ -1907,6 +1985,7 @@ func (f *fakeMemory) CreateRelationship(ctx context.Context, req *CreateRelation
 }
 
 func (f *fakeMemory) ListWorkItems(ctx context.Context, status, typeName string, limit int, includeProperties bool) ([]WorkItem, error) {
+	f.lastWorkItemsLimit = limit
 	f.lastWorkItemsIncludeProps = includeProperties
 	if f.workItemsErr != nil {
 		return nil, f.workItemsErr
@@ -2458,6 +2537,14 @@ func (f *fakeMemory) AssignSchemaPack(ctx context.Context, schemaID string) erro
 	return nil
 }
 
+func (f *fakeMemory) DeleteSchemaPack(ctx context.Context, packID string) error {
+	if f.schemaPackErr != nil {
+		return f.schemaPackErr
+	}
+	f.deletedSchemaPacks = append(f.deletedSchemaPacks, packID)
+	return nil
+}
+
 func (f *fakeMemory) CreateBlueprintVersion(ctx context.Context, id string, req *CreateBlueprintVersionRequest) (*BlueprintRecord, error) {
 	if f.blueprintErr != nil {
 		return nil, f.blueprintErr
@@ -2582,6 +2669,17 @@ func (f *fakeMemory) GetSkill(ctx context.Context, id string) (*Skill, error) {
 		}
 	}
 	return nil, fmt.Errorf("not found")
+}
+
+// GetSkillInsights records the skill scope it was asked for ("" is the whole
+// project) so a test can pin that the list page asks for the project and the
+// detail page asks for its own skill.
+func (f *fakeMemory) GetSkillInsights(ctx context.Context, skillID string, days int) (*SkillInsights, error) {
+	f.insightsCalls = append(f.insightsCalls, skillID)
+	if f.insightsErr != nil {
+		return nil, f.insightsErr
+	}
+	return f.skillInsights, nil
 }
 
 func (f *fakeMemory) CreateSkill(ctx context.Context, name, description, content string) (*Skill, error) {

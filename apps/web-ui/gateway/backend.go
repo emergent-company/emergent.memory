@@ -246,6 +246,14 @@ type MemoryBackend interface {
 	GetObjectHistory(ctx context.Context, objectID string) ([]GraphObject, error)
 	LookupGraphObjectByKey(ctx context.Context, typeFilter, key string) (*GraphObject, error)
 	ListGraphObjects(ctx context.Context, branchID, typeFilter string, ids []string) ([]GraphObject, error)
+	// ListGraphObjectsIncludingMerged lists the objects named by ids and also the
+	// canonical an id was absorbed into when the id itself has no object on the
+	// branch. A relationship clone written before merge-time endpoint resolution
+	// can still carry a branch-local endpoint; resolving it here renders the
+	// edge with the live entity's name and type instead of a bare "#id". The same
+	// lookup classifies the ids that exist but have no live HEAD, so their edges
+	// are hidden rather than rendered as a bare id (#2050).
+	ListGraphObjectsIncludingMerged(ctx context.Context, branchID string, ids []string) (*RelatedGraphObjects, error)
 	ListGraphRelationships(ctx context.Context, branchID string) ([]GraphRelationship, error)
 	GetObjectEdges(ctx context.Context, objectID string) ([]GraphRelationship, error)
 	GetSimilarObjects(ctx context.Context, objectID string, limit int) ([]SimilarObject, error)
@@ -310,6 +318,9 @@ type MemoryBackend interface {
 	CreateSchemaPack(ctx context.Context, req *SchemaPackWriteRequest) (*BlueprintSchema, error)
 	UpdateSchemaPack(ctx context.Context, packID string, edit ObjectTypeEdit) error
 	AssignSchemaPack(ctx context.Context, schemaID string) error
+	// DeleteSchemaPack discards a pack the project owns. It is the review page's
+	// reject action; the server refuses a pack that is still installed.
+	DeleteSchemaPack(ctx context.Context, packID string) error
 	ListBlueprintVersions(ctx context.Context, name string) ([]BlueprintRecord, error)
 	ListBlueprints(ctx context.Context) ([]BlueprintRecord, error)
 	CreateBlueprint(ctx context.Context, req *createBlueprintRequest) (*BlueprintRecord, error)
@@ -351,6 +362,9 @@ type MemoryBackend interface {
 	ListSkills(ctx context.Context) ([]Skill, error)
 	ListSkillsIncludingArchived(ctx context.Context) ([]Skill, error)
 	GetSkill(ctx context.Context, id string) (*Skill, error)
+	// GetSkillInsights reads the windowed load report; an empty skillID is the
+	// whole project, a non-empty one scopes every breakdown to that skill.
+	GetSkillInsights(ctx context.Context, skillID string, days int) (*SkillInsights, error)
 	CreateSkill(ctx context.Context, name, description, content string) (*Skill, error)
 	UpdateSkill(ctx context.Context, id, description, content string) (*Skill, error)
 	DeleteSkill(ctx context.Context, id string) error

@@ -662,33 +662,28 @@ type AgentTransition struct {
 }
 
 // ReactionPropertyMatch mirrors the server's value predicate over an object
-// property, used by a review rule's gate selection.
+// property, used by a rule's selection conditions.
 type ReactionPropertyMatch struct {
 	Path     string `json:"path"`
 	Operator string `json:"operator"`
 	Value    any    `json:"value,omitempty"`
 }
 
-// AgentObjectRuleReview marks a rule row as a reviewer registration: the gate
-// matches SubjectType, and each required reviewer becomes a lane of the rule's
-// object type. The server derives the runtime reaction config from it.
-type AgentObjectRuleReview struct {
-	SubjectType string                  `json:"subjectType"`
-	Match       []ReactionPropertyMatch `json:"match,omitempty"`
-}
-
 // AgentObjectRule is the per-object-type work rule.
 type AgentObjectRule struct {
-	ObjectType  string                 `json:"objectType"`
-	Status      *AgentWorkStatusConfig `json:"status,omitempty"`
-	CanCreate   *bool                  `json:"canCreate,omitempty"`
-	CanUpdate   *bool                  `json:"canUpdate,omitempty"`
-	CanDelete   *bool                  `json:"canDelete,omitempty"`
-	Fields      []string               `json:"fields,omitempty"`
-	Triggers    []AgentWorkTrigger     `json:"triggers,omitempty"`
-	Transitions []AgentTransition      `json:"transitions,omitempty"`
-	// Review marks this row as a reviewer registration for SubjectType.
-	Review *AgentObjectRuleReview `json:"review,omitempty"`
+	ObjectType string                 `json:"objectType"`
+	Status     *AgentWorkStatusConfig `json:"status,omitempty"`
+	CanCreate  *bool                  `json:"canCreate,omitempty"`
+	CanUpdate  *bool                  `json:"canUpdate,omitempty"`
+	CanDelete  *bool                  `json:"canDelete,omitempty"`
+	Fields     []string               `json:"fields,omitempty"`
+	Triggers   []AgentWorkTrigger     `json:"triggers,omitempty"`
+	// Match narrows which objects of this type the rule selects: every
+	// predicate must accept the object's current properties, and an empty list
+	// selects every object of the type. It is the rule's own condition on the
+	// item, independent of how the item came to exist.
+	Match       []ReactionPropertyMatch `json:"match,omitempty"`
+	Transitions []AgentTransition       `json:"transitions,omitempty"`
 	// ClearAssigneeOnComplete nulls the assignee when the item completes.
 	ClearAssigneeOnComplete bool `json:"clearAssigneeOnComplete,omitempty"`
 }
@@ -792,6 +787,12 @@ type ToolPolicy struct {
 type AgentSkillCapture struct {
 	Mode      *string `json:"mode,omitempty"`
 	AutoApply *bool   `json:"autoApply,omitempty"`
+	// ExcludedSkills names learned ("{agentSlug}."-prefixed) skills this agent
+	// must not load. It subtracts from the auto-loaded set only: an explicit
+	// declaration still wins, the skill stays in the project library, and no
+	// other agent is affected. Stored in memory's skill-capture jsonb blob, so
+	// it needs no migration and round-trips with the rest of the override.
+	ExcludedSkills []string `json:"excludedSkills,omitempty"`
 }
 
 // ToolGroup is the server-computed capability group on an agent definition

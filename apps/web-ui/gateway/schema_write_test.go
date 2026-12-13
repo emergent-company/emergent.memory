@@ -140,6 +140,26 @@ func TestMemoryClientAssignSchemaPack(t *testing.T) {
 	}
 }
 
+// TestMemoryClientDeleteSchemaPack pins the reject call: a 204 from
+// DELETE /api/schemas/:id is success, so the gateway treats the pack as gone
+// rather than as a failed write with an unreadable (empty) body.
+func TestMemoryClientDeleteSchemaPack(t *testing.T) {
+	var gotMethod, gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath = r.Method, r.URL.Path
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	m := NewMemoryClient(srv.URL, "proj")
+	if err := m.DeleteSchemaPack(context.Background(), "pack-override"); err != nil {
+		t.Fatalf("DeleteSchemaPack: %v", err)
+	}
+	if gotMethod != http.MethodDelete || gotPath != "/api/schemas/pack-override" {
+		t.Errorf("request = %s %s, want DELETE /api/schemas/pack-override", gotMethod, gotPath)
+	}
+}
+
 // --- blueprint derivation client methods (task 1.3) ---
 
 func TestMemoryClientUpdateBlueprint(t *testing.T) {

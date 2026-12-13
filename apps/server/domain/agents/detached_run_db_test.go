@@ -136,12 +136,17 @@ func TestDetachedRunSurvivesRequestContextCancellation(t *testing.T) {
 	require.Equal(t, string(RunStatusSuccess), runStatusOf(t, tdb, agentID))
 }
 
-// TestRequestBoundRunFailsOnRequestContextCancellation documents the pre-fix
+// TestRequestBoundRunIsCancelledWhenRequestContextDies documents the pre-fix
 // binding that issue #1149 is about: a run executed directly on the request
-// context is aborted with "context canceled" when that context is cancelled.
-// It is the RED counterpart to TestDetachedRunSurvivesRequestContextCancellation
-// and fails if a run is ever bound to the request context again.
-func TestRequestBoundRunFailsOnRequestContextCancellation(t *testing.T) {
+// context is stopped when that context is cancelled. The recorded status follows
+// the cancellation policy of issue #2010 — a bare cancellation (no detector
+// reason, no operator cancel, no queue teardown) is finalized as cancelled, not
+// failed, so it cannot trip the failure breaker or poison its work item.
+//
+// It is the RED counterpart to TestDetachedRunSurvivesRequestContextCancellation:
+// the detached run reaches success while this one is stopped, so a regression
+// that binds runs to the request context again still fails here.
+func TestRequestBoundRunIsCancelledWhenRequestContextDies(t *testing.T) {
 	if testing.Short() {
 		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
 	}
@@ -164,9 +169,12 @@ func TestRequestBoundRunFailsOnRequestContextCancellation(t *testing.T) {
 	o := waitOutcome(t, done)
 	require.NoError(t, o.err)
 	require.NotNil(t, o.res)
-	require.Equal(t, RunStatusError, o.res.Status,
-		"a request-bound run is expected to abort when its request context is cancelled")
-	require.Contains(t, o.res.Summary["error"], "context cancel")
+	require.Equal(t, RunStatusCancelled, o.res.Status,
+		"a request-bound run is stopped when its request context is cancelled")
+	require.Equal(t, "worker_lost", o.res.Summary["reason"],
+		"an unattributed cancellation is a lost worker, not a failure (issue #2010)")
+	require.Equal(t, "Run cancelled: the run's worker went away", o.res.Summary["error"])
+	require.Equal(t, string(RunStatusCancelled), runStatusOf(t, tdb, agentID))
 }
 
 // TestExplicitCancelStopsDetachedRun proves the other half of issue #1149: a run

@@ -12,9 +12,9 @@
 //     htmx settle (scope/tab switch), and on every received event;
 //   - the inbox list refreshes through the server-rendered
 //     /partial/inbox-list fragment (the list plus out-of-band refreshes of the
-//     tab strip and, on the Project scope, the scope switch), so notification
-//     text is never re-inserted via innerHTML and the page around the list —
-//     scroll, focus, open rows — survives the swap.
+//     tab strip and the filter chips), so notification text is never re-inserted
+//     via innerHTML and the page around the list — scroll, focus, open rows —
+//     survives the swap;
 //
 // Inline actions are delegated clicks that call the gateway JSON API and then
 // reconcile counts + refresh the list. Everything degrades to a no-op when its
@@ -30,6 +30,12 @@
   var projectStream = null;
   var activeProjectKey = "";
   var accountStreamOpen = false;
+
+  // expandedBundles records the bundle keys the user has expanded, so a list
+  // swap (which destroys the <details> nodes) can re-open them. Keys come from
+  // data-bundle-key on [data-inbox-bundle]; grouping "none" renders no bundles,
+  // so the set is simply not consulted then.
+  var expandedBundles = {};
 
   function qs(sel, root) {
     return (root || document).querySelector(sel);
@@ -123,27 +129,35 @@
   }
 
   // refreshList re-renders the inbox list fragment through htmx. The server
-  // returns #inbox-list plus out-of-band refreshes of #inbox-tabs and, on the
-  // Project scope, #inbox-scope-switch, so counts stay live while the page
-  // around the list keeps its scroll, focus and open rows. Swapping
-  // #main-content here (the pre-fragment behaviour) re-rendered the whole page
-  // on every event and every inline action.
+  // returns #inbox-list plus out-of-band refreshes of #inbox-tabs and
+  // #inbox-chips, so counts stay live while the page around the list keeps its
+  // scroll, focus and open rows. Swapping #main-content here (the pre-fragment
+  // behaviour) re-rendered the whole page on every event and every inline
+  // action.
   function refreshList() {
     var page = qs(PAGE_SEL);
     if (!page) return;
     var scope = page.getAttribute("data-scope") || "all";
     var tab = page.getAttribute("data-tab") || "all";
-    /* The project filter changes without a page load: its form swaps the list in
-       place and pushes the URL. Read it from the URL when it is there, so a live
-       refresh after a filter change keeps the filter instead of reverting to the
-       value the page was first rendered with. */
-    var project = new URLSearchParams(window.location.search).get("project");
+    /* The project filter and the filter chips change without a page load: the
+       filter form swaps the list in place and pushes the URL, and the chips and
+       grouping toggle are links that reload the body. Read them from the URL
+       when present, so a live refresh keeps the filter instead of reverting to
+       the value the page was first rendered with. scope/tab are read from the
+       page (they are resolved, not raw URL values). */
+    var search = new URLSearchParams(window.location.search);
+    var project = search.get("project");
     if (project === null) project = page.getAttribute("data-project-filter") || "";
     var base = "/partial/inbox-list";
     var path = window.MemoryScope ? MemoryScope.path(base) : base;
-    var url =
-      path + "?scope=" + encodeURIComponent(scope) + "&tab=" + encodeURIComponent(tab);
-    if (project) url += "&project=" + encodeURIComponent(project);
+    var params = new URLSearchParams();
+    params.set("scope", scope);
+    params.set("tab", tab);
+    if (project) params.set("project", project);
+    if (search.get("unread")) params.set("unread", "1");
+    if (search.get("action")) params.set("action", "1");
+    if (search.get("grouping")) params.set("grouping", search.get("grouping"));
+    var url = path + "?" + params.toString();
     if (window.htmx && window.htmx.ajax) {
       // outerHTML: the response's root IS #inbox-list, so innerHTML would nest a
       // second #inbox-list inside the target (duplicate id) on the first swap.
@@ -437,13 +451,39 @@
     }
   }
 
+  // recordBundleToggle notes a bundle's open/closed state as the user toggles
+  // it. The `toggle` event fires for any <details>; we only care about bundles.
+  function recordBundleToggle(ev) {
+    var bundle = ev.target && ev.target.closest
+      ? ev.target.closest("[data-inbox-bundle]")
+      : null;
+    if (!bundle) return;
+    var key = bundle.getAttribute("data-bundle-key");
+    if (!key) return;
+    if (bundle.open) expandedBundles[key] = true;
+    else delete expandedBundles[key];
+  }
+
+  // restoreExpandedBundles re-opens every bundle whose key was expanded before
+  // the last list swap. Runs after a swap settles (the new <details> nodes are
+  // in the DOM); a bundle whose subject changed (or which grouped into one row)
+  // is simply not found and stays collapsed.
+  function restoreExpandedBundles() {
+    qsa("[data-inbox-bundle]").forEach(function (bundle) {
+      var key = bundle.getAttribute("data-bundle-key");
+      if (key && expandedBundles[key]) bundle.open = true;
+    });
+  }
+
   function init() {
     if (document.body) {
       document.body.addEventListener("click", onClick);
     }
+    document.addEventListener("toggle", recordBundleToggle, true);
     document.addEventListener("htmx:afterSettle", function () {
       openStreams();
       reconcile();
+      restoreExpandedBundles();
     });
     openStreams();
     reconcile();

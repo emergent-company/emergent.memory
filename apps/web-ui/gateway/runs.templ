@@ -93,6 +93,19 @@ templ runMetaHeader(full *AgentRunFull, trace runTraceMeta) {
 		if run.TriggerSource != nil && *run.TriggerSource != "" {
 			@ui.Badge(ui.BadgeProps{Label: *run.TriggerSource, Variant: ui.BadgeGhost, Size: ui.BadgeSizeXS, Icon: "lucide--zap"})
 		}
+		if run.SubjectObjectID != nil && *run.SubjectObjectID != "" {
+			// The run's subject link: a board-dispatched run is only diagnosable
+			// next to the object it was working on, and the board's health row
+			// links the other way.
+			@ui.Badge(ui.BadgeProps{
+				Label:   "Work item",
+				Variant: ui.BadgeGhost,
+				Size:    ui.BadgeSizeXS,
+				Icon:    "lucide--kanban-square",
+				Href:    "/objects/" + url.PathEscape(*run.SubjectObjectID),
+				Attrs:   templ.Attributes{"data-testid": "run-subject-object"},
+			})
+		}
 		if full.ParentRun != nil {
 			<a class="badge badge-ghost badge-xs gap-1 hover:opacity-70" href={ templ.URL("/runs/" + url.PathEscape(full.ParentRun.ID)) }>
 				<span class="iconify lucide--corner-up-left size-3 shrink-0" aria-hidden="true"></span>

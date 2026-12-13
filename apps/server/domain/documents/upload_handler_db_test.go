@@ -197,7 +197,7 @@ func TestCreateHandlerRecordsUploader(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	// chunking and extraction are nil: a raw-content create returns before them
 	// once conversion is marked complete, which is the path under test.
-	handler := NewHandler(NewService(NewRepository(db, log), log), nil, nil, nil, nil, nil, log)
+	handler := NewHandler(NewService(NewRepository(db, log), log), nil, nil, nil, nil, nil, nil, log)
 
 	payload, err := json.Marshal(CreateDocumentRequest{Filename: "json-create.txt", Content: "created through the JSON endpoint"})
 	require.NoError(t, err)

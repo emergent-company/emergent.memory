@@ -99,6 +99,9 @@ struct AgentStoreTests {
         #expect(agent.toolCount == 20)
         #expect(agent.isDefault == false)
         #expect(agent.enabled == true)
+        #expect(agent.description == nil)
+        #expect(agent.icon == nil)
+        #expect(agent.color == nil)
 
         let sparse = #"{}"#
         let empty = try JSONDecoder().decode(Agent.self, from: Data(sparse.utf8))
@@ -107,6 +110,27 @@ struct AgentStoreTests {
         // Missing `enabled` defaults to true so an odd record never breaks the
         // list or hides an agent from the picker.
         #expect(empty.enabled == true)
+    }
+
+    @Test func decodeDescriptionAndAppearance() throws {
+        // Full summary shape with the description and appearance the web UI
+        // writes into `uiConfig`.
+        let summary = #"""
+        {"id":"1","name":"Memory","toolCount":20,"isDefault":true,"enabled":true,
+         "description":"Answers with this project's model and tools.",
+         "uiConfig":{"icon":"bot","color":"#2563EB"}}
+        """#
+        let agent = try JSONDecoder().decode(Agent.self, from: Data(summary.utf8))
+        #expect(agent.isDefault == true)
+        #expect(agent.description == "Answers with this project's model and tools.")
+        #expect(agent.icon == "bot")
+        #expect(agent.color == "#2563EB")
+
+        // An empty appearance object yields nil icon/colour without failing.
+        let bare = #"{"id":"2","name":"coder","uiConfig":{}}"#
+        let coder = try JSONDecoder().decode(Agent.self, from: Data(bare.utf8))
+        #expect(coder.icon == nil)
+        #expect(coder.color == nil)
     }
 
     @Test func loadPublishesAgents() async throws {

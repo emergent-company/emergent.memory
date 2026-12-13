@@ -2754,7 +2754,7 @@
   //                                          day (history); the live stream omits it
   //                                          and the bubble belongs to "now"
   //   toolChip(tool, status, detail, payload)
-  //   renderHistoryQuestion(input, questionId, answer)
+  //   renderHistoryQuestion(input, questionId, answer, status)
   //   renderThinkingBlock(text, html, kind)  optional — a host that omits it
   //                                          skips thinking items instead of
   //                                          failing
@@ -2979,16 +2979,17 @@
           break;
         case "tool_call":
           // ask_user never renders as a tool chip. A pending question renders
-          // as an interactive card; an answered one (the gateway annotates
-          // tool_output.response) renders as a static card with the chosen
-          // answer highlighted.
+          // as an interactive card; a settled one (answered / cancelled /
+          // expired — the gateway annotates tool_output.response and
+          // tool_output.question_status) renders as a static record.
           if (item.tool_name === "ask_user") {
             var qout = item.tool_output || {};
             if (qout.question_id) {
-              // Pending and answered questions both render inline in the
-              // transcript; renderHistoryQuestion renders the interactive card
-              // for an unanswered one and the static "Answered" card otherwise.
-              ctx.renderHistoryQuestion(item.tool_input || {}, qout.question_id, qout.response);
+              // Only a pending question is interactive. The status is the
+              // signal, not the answer's presence: a cancelled/expired
+              // question has no response and would otherwise look pending
+              // (#2097).
+              ctx.renderHistoryQuestion(item.tool_input || {}, qout.question_id, qout.response, qout.question_status);
             }
             break;
           }

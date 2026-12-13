@@ -52,9 +52,11 @@ func TestBuildRelationshipPrompt_RendersDeclaredProperties(t *testing.T) {
 	// Sorted by name so the same schema always produces the same prompt.
 	assert.Less(t, strings.Index(prompt, "`contact_email`"), strings.Index(prompt, "`role`"))
 
-	// The output format must declare the field the prompt now asks for.
+	// The output format must declare the field the prompt now asks for. Its
+	// example stays schema-agnostic (#1807): only a placeholder, never a
+	// concrete relationship or property name the project may not declare.
 	assert.Contains(t, prompt, "- properties (object, optional): Relationship-level attributes")
-	assert.Contains(t, prompt, `"properties": {"role": "apostle"}`)
+	assert.Contains(t, prompt, `"properties": {"<declared property>": "<value from the document>"}`)
 }
 
 // A relationship type without declared properties must not gain an empty

@@ -190,9 +190,8 @@ func TestRunPageHeaderKeepsTrailLinks(t *testing.T) {
 	}))
 
 	for _, want := range []string{
-		`href="/agents"`,            // the nav group comes first, as a link
-		`href="/schedules"`,         // trail root stays a link
-		`href="/schedules/sched_1"`, // trail leaf stays a link
+		`href="/agents"`,         // the agent is the run's parent, as a link
+		`href="/agents/sched_1"`, // trail leaf stays a link
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("run header missing %s in:\n%s", want, html)
@@ -250,7 +249,7 @@ func TestCollectionCountsSitBelowTheHeader(t *testing.T) {
 	}
 	components := map[string]string{
 		"agents":   renderHTML(t, AgentsPage([]AgentDefinitionSummary{{ID: "a1", Name: "diane"}, {ID: "a2", Name: "tom"}}, nil, "", nil, "")),
-		"skills":   renderHTML(t, SkillsPage([]Skill{{Name: "summarise"}, {Name: "recall"}}, nil, nil, nil, newSkillProposalQuery("", ""), "", nil, "", nil)),
+		"skills":   renderHTML(t, SkillsPage([]Skill{{Name: "summarise"}, {Name: "recall"}}, nil, nil, nil, newSkillProposalQuery("", ""), "", nil, "", nil, skillInsightsView{})),
 		"sessions": renderHTML(t, SessionsPage(nil, []Conversation{{ID: "c1", Title: "one"}, {ID: "c2", Title: "two"}}, nil)),
 	}
 
@@ -293,7 +292,7 @@ func TestOneH1PerPage(t *testing.T) {
 		{"work board (error is the page)", WorkPage(workData{Section: workBoardSection, LoadErr: errTest}), 1},
 		{"agents list", AgentsPage(nil, nil, "", errTest, ""), 1},
 		{"approvals", ApprovalsPage(nil, nil, errTest), 1},
-		{"skills", SkillsPage(nil, errTest, nil, nil, newSkillProposalQuery("", ""), "", nil, "", nil), 1},
+		{"skills", SkillsPage(nil, errTest, nil, nil, newSkillProposalQuery("", ""), "", nil, "", nil, skillInsightsView{}), 1},
 		{"sessions", SessionsPage(nil, nil, errTest), 1},
 		{"usage", UsagePage(usagePageData{Days: 30, LoadErr: errTest}), 1},
 		{"backups", BackupsPage(nil, 0, nil, false, "", errTest, "", nil), 1},

@@ -36,6 +36,10 @@ type Service struct {
 	// members. It is nil unless the fx module (or a test) installs one, in which
 	// case producers silently skip announcements.
 	notifier DocumentEventNotifier
+
+	// images persists and reaps extracted image bytes. Nil outside a fully
+	// wired container; every use is nil-safe.
+	images *ImageService
 }
 
 // NewService creates a new documents service
@@ -52,6 +56,12 @@ func NewService(repo *Repository, log *slog.Logger) *Service {
 func (s *Service) AttachPipeline(chunking ChunkingService, extractionJobs ExtractionJobCreator) {
 	s.chunking = chunking
 	s.extractionJobs = extractionJobs
+}
+
+// WithImageService wires the image service used to reap extracted image bytes
+// when a document is deleted. Nil is a no-op.
+func (s *Service) WithImageService(images *ImageService) {
+	s.images = images
 }
 
 // List retrieves documents with pagination and filtering. The page itself is
@@ -231,9 +241,17 @@ func (s *Service) Delete(ctx context.Context, projectID, documentID string) (*De
 		return nil, apperror.ErrBadRequest.WithMessage("Invalid document ID format")
 	}
 
+	// Reap image bytes before the rows cascade away: once the rows are gone the
+	// storage keys are unrecoverable. The repository captures the keys inside
+	// the delete transaction, so an image written concurrently is not missed.
+	// Best-effort; a failed object delete is logged, not fatal.
 	summary, err := s.repo.DeleteWithCascade(ctx, projectID, documentID)
 	if err != nil {
 		return nil, err
+	}
+
+	if s.images != nil {
+		s.images.DeleteObjects(ctx, summary.ImageKeys)
 	}
 
 	s.log.Info("document deleted",
@@ -260,6 +278,10 @@ func (s *Service) BulkDelete(ctx context.Context, projectID string, documentIDs 
 	summary, notFound, err := s.repo.BulkDeleteWithCascade(ctx, projectID, documentIDs)
 	if err != nil {
 		return nil, err
+	}
+
+	if s.images != nil {
+		s.images.DeleteObjects(ctx, summary.ImageKeys)
 	}
 
 	deleted := len(documentIDs) - len(notFound)

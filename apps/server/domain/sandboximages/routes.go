@@ -17,9 +17,9 @@ import (
 // session with no ownership check. The group is header-scoped (the addressed
 // project is the X-Project-ID header, normalised onto user.ProjectID), so the
 // canonical RequireProjectTokenScope → RequireProjectMember pair is the
-// authority; the scope gate is dropped. The :id read/delete handlers scope the
-// resource to the caller's project (see handler.go), so a member cannot read or
-// delete another project's image by ID.
+// authority; the scope gate is dropped. The :id read/update/delete handlers
+// scope the resource to the caller's project (see handler.go), so a member
+// cannot read, repin or delete another project's image by ID.
 func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware) {
 	admin := e.Group("/api/admin/sandbox-images")
 	admin.Use(authMiddleware.RequireAuth())
@@ -32,5 +32,6 @@ func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware) {
 
 	// Write operations
 	admin.POST("", h.Create)
+	admin.PATCH("/:id", h.Repin)
 	admin.DELETE("/:id", h.Delete)
 }

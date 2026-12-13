@@ -11,9 +11,13 @@ func TestAccumulateBatchResultsFoldsDroppedCounts(t *testing.T) {
 		DroppedObjects:       3,
 		DroppedRelationships: 1,
 		DroppedObjectTypes:   []string{"Org", "Place"},
+		SchemaViolations:     2,
 	}
 	accumulateBatchResults(total, batch)
 
+	if total.SchemaViolations != 2 {
+		t.Fatalf("schema violations not folded: %+v", total)
+	}
 	if total.DroppedObjects != 3 || total.DroppedRelationships != 1 {
 		t.Fatalf("dropped counts not folded: %+v", total)
 	}
@@ -106,6 +110,7 @@ func TestSyncDebugInfoRunTotals(t *testing.T) {
 		DroppedRelationships:        1,
 		DroppedObjectTypes:          []string{"Personnel", "Aircraft"},
 		Quarantined:                 3,
+		SchemaViolations:            2,
 		ResolvedUnknownTypeFallback: "quarantine",
 		RejectedObjectTypeCounts:    map[string]int{"Personnel": 2, "Aircraft": 1},
 		DebugInfo: JSON{
@@ -132,6 +137,7 @@ func TestSyncDebugInfoRunTotals(t *testing.T) {
 		"dropped_object_types":        []string{"Personnel", "Aircraft"},
 		"dropped_relationships":       1,
 		"quarantined":                 3,
+		"schema_violations":           2,
 		"unknown_type_fallback":       "quarantine",
 		"rejected_object_type_counts": map[string]int{"Personnel": 2, "Aircraft": 1},
 	}

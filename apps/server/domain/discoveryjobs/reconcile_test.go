@@ -150,7 +150,7 @@ func TestMergeDiscoveredTypesUnionsRequiredProperties(t *testing.T) {
 }
 
 func TestDedupeDiscoveredRelationshipsKeepsHighestConfidence(t *testing.T) {
-	deduped := dedupeDiscoveredRelationships([]DiscoveredRelationship{
+	deduped, _ := dedupeDiscoveredRelationships([]DiscoveredRelationship{
 		{SourceType: "Person", TargetType: "Organization", RelationType: "works_at", Confidence: 0.4},
 		{SourceType: "person", TargetType: "Organization", RelationType: "works_at", Confidence: 0.9},
 	})

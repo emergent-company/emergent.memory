@@ -1,0 +1,385 @@
+package main
+
+import (
+	"net/url"
+	"strconv"
+
+	ui "github.com/emergent-company/go-daisy/components/ui"
+)
+
+// Skill load insights on the skills pages (product #1892's numbers, rendered).
+//
+// The figures are the server's: this file formats them and lays them out. The
+// distinction the page has to keep visible is *assignment* versus *load* — an
+// agent definition listing a skill is not the same fact as a run being served
+// its body — so the list shows both numbers side by side and the never-loaded
+// strip names the gap.
+
+// skillsLoadSummary is the list page's windowed load report: the window
+// switcher, four headline figures and the never-loaded strip. A failed read
+// degrades to one warning line — the skills list below it is the page, the
+// numbers are an addition to it.
+templ skillsLoadSummary(v skillInsightsView, skills []Skill, q skillProposalQuery) {
+	// No report and no error means nobody asked for one (the zero view): an
+	// empty switcher over an empty panel would read as "no loads".
+	if v.Report != nil || v.Err != nil {
+	<section class="mb-6 flex flex-col gap-3" data-testid="skills-insights">
+		<div class="flex flex-wrap items-center justify-between gap-3">
+			@skillsLoadWindowSwitcher(v.Days, "/skills", q)
+			if v.Report != nil {
+				<span class="text-xs text-muted-faint" data-testid="skills-insights-range">
+					{ skillLoadDay(v.Report.Since) } → { skillLoadDay(v.Report.Until) } · UTC
+				</span>
+			}
+		</div>
+		if v.Err != nil {
+			@ui.Alert(ui.AlertProps{
+				Type:    ui.AlertWarning,
+				Style:   ui.AlertStyleSoft,
+				Icon:    "lucide--circle-alert",
+				Message: "Load insights unavailable: " + v.Err.Error(),
+				Attrs:   templ.Attributes{"data-testid": "skills-insights-error"},
+			})
+		} else if v.Report != nil {
+			@skillsLoadStats(v, visibleSkillCount(skills))
+			@skillsNeverLoadedStrip(v.Report.NeverLoaded)
+			if v.Report.Totals.Loads == 0 {
+				@ui.EmptyNote(ui.EmptyNoteProps{
+					Size:  ui.EmptyNoteSizeXS,
+					Attrs: templ.Attributes{"data-testid": "skills-insights-empty-window"},
+				}) {
+					No skill body was served in this window.
+				}
+			}
+		}
+	</section>
+	}
+}
+
+// skillsLoadWindowSwitcher is the 7d / 30d / 90d control. Each entry is a link
+// to the same page with the window replaced, so the state survives a reload and
+// the back button does what a person expects.
+templ skillsLoadWindowSwitcher(active int, base string, q skillProposalQuery) {
+	<div class="join" role="group" aria-label="Load insights window">
+		for _, w := range skillInsightsWindows {
+			{{ variant := ui.ButtonGhost
+			if w == active {
+				variant = ui.ButtonPrimary
+			} }}
+			@ui.Button(ui.ButtonProps{
+				Type:    ui.ButtonTypeLink,
+				Href:    skillInsightsHref(base, w, q),
+				Variant: variant,
+				Size:    ui.ButtonSM,
+				Attrs:   templ.Attributes{"data-window": strconv.Itoa(w)},
+			}) {
+				{ strconv.Itoa(w) + "d" }
+			}
+		}
+	</div>
+}
+
+// visibleSkillCount is the strip's denominator. It excludes archived skills for
+// the same reason neverLoaded does (the listing selection), so "N of M" and the
+// never-loaded count describe one set instead of two that almost agree.
+func visibleSkillCount(skills []Skill) int {
+	n := 0
+	for _, s := range skills {
+		if !s.Archived() {
+			n++
+		}
+	}
+	return n
+}
+
+// skillsLoadStats is the four-figure header: how many bodies were served, how
+// many of the visible skills that covers, who did it, and how many skills have
+// never been served at all.
+templ skillsLoadStats(v skillInsightsView, visibleSkills int) {
+	{{ r := v.Report }}
+	if r != nil {
+		<div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" data-testid="skills-insights-stats">
+			@ui.StatCard(ui.StatCardProps{
+				Label:     "Loads",
+				Value:     strconv.FormatInt(r.Totals.Loads, 10),
+				Helper:    skillInsightsWindowLabel(v.Days),
+				Icon:      "lucide--activity",
+				IconColor: "text-primary",
+				Layout:    ui.StatCardLayoutMetric,
+				Attrs:     templ.Attributes{"data-stat": "loads"},
+			})
+			@ui.StatCard(ui.StatCardProps{
+				Label:     "Skills loaded",
+				Value:     strconv.Itoa(r.Totals.SkillsLoaded) + " of " + strconv.Itoa(visibleSkills),
+				Helper:    "visible skills served",
+				Icon:      "lucide--sparkles",
+				IconColor: "text-secondary",
+				Layout:    ui.StatCardLayoutMetric,
+				Attrs:     templ.Attributes{"data-stat": "skills-loaded"},
+			})
+			@ui.StatCard(ui.StatCardProps{
+				Label:     "Agents",
+				Value:     strconv.Itoa(r.Totals.Agents),
+				Helper:    skillLoadAgentsHelper(v),
+				Icon:      "lucide--bot",
+				IconColor: "text-accent",
+				Layout:    ui.StatCardLayoutMetric,
+				Attrs:     templ.Attributes{"data-stat": "agents"},
+			})
+			@ui.StatCard(ui.StatCardProps{
+				Label:     "Never loaded",
+				Value:     strconv.Itoa(len(r.NeverLoaded)),
+				Helper:    "all time · not windowed",
+				Icon:      "lucide--circle-slash",
+				IconColor: "text-warning",
+				Layout:    ui.StatCardLayoutMetric,
+				Attrs:     templ.Attributes{"data-stat": "never-loaded"},
+			})
+		</div>
+	}
+}
+
+// skillLoadAgentsHelper names the loads the agent figure leaves out: external
+// MCP clients and system callers have no agent definition, so they are their own
+// bucket rather than being silently dropped from the total.
+func skillLoadAgentsHelper(v skillInsightsView) string {
+	if n := v.externalLoads(); n > 0 {
+		return "+" + strconv.FormatInt(n, 10) + " external MCP loads"
+	}
+	return "agent definitions"
+}
+
+// skillsNeverLoadedStrip is the actionable row of the report: a skill that is
+// assigned to agents and has never been served is a wiring problem, and it is
+// invisible in an assignment-only view.
+templ skillsNeverLoadedStrip(items []SkillNeverLoaded) {
+	if len(items) > 0 {
+		@ui.Alert(ui.AlertProps{
+			Type:  ui.AlertWarning,
+			Style: ui.AlertStyleSoft,
+			Icon:  "lucide--circle-alert",
+			Attrs: templ.Attributes{"data-testid": "skills-never-loaded"},
+			Body:  skillsNeverLoadedBody(items),
+		})
+	}
+}
+
+templ skillsNeverLoadedBody(items []SkillNeverLoaded) {
+	<div class="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+		<span class="text-sm">
+			if len(items) == 1 {
+				{ "1 skill has never been loaded:" }
+			} else {
+				{ strconv.Itoa(len(items)) + " skills have never been loaded:" }
+			}
+		</span>
+		<div class="flex flex-wrap items-center gap-1.5">
+			for _, s := range items {
+				@ui.Badge(ui.BadgeProps{
+					Label:   s.Name,
+					Variant: ui.BadgeGhost,
+					Size:    ui.BadgeSizeXS,
+					Href:    "/skills/" + url.PathEscape(s.SkillID),
+				})
+			}
+		</div>
+	</div>
+}
+
+// skillsLoadCell is the list's primary number: how many times the body was
+// served in the window, with a bar scaled against the busiest skill. A skill
+// that was not served reads "Never" rather than "0", because the distinction is
+// the point of the column. When the report itself failed to load the cell is a
+// dash, not "Never" — a read that did not answer must not claim a skill is
+// unused. data-loads carries that state for tests: "unknown", "0", or the count.
+templ skillsLoadCell(known bool, load SkillLoadBySkill, maxLoads int64) {
+	<div class="min-w-0" data-testid="skill-loads" data-loads={ skillLoadsState(known, load) }>
+		if !known {
+			<span class="text-xs text-muted-faint" title="Load insights unavailable">—</span>
+		} else if load.SkillID == "" || load.Loads == 0 {
+			<span class="inline-flex items-center gap-1.5 text-xs text-muted-faint">
+				<span class="size-1.5 rounded-full bg-warning"></span>
+				Never
+			</span>
+		} else {
+			<span class="text-sm font-medium tabular-nums text-base-content">{ strconv.FormatInt(load.Loads, 10) }</span>
+			<progress class="progress progress-primary mt-1 h-1 w-16" value={ strconv.FormatInt(load.Loads, 10) } max={ strconv.FormatInt(maxLoads, 10) } aria-hidden="true"></progress>
+		}
+	</div>
+}
+
+// skillLoadsState is the cell's machine-readable state, so a test (and any later
+// reader) can tell "not loaded" from "the report did not answer".
+func skillLoadsState(known bool, load SkillLoadBySkill) string {
+	if !known {
+		return "unknown"
+	}
+	if load.SkillID == "" || load.Loads == 0 {
+		return "0"
+	}
+	return strconv.FormatInt(load.Loads, 10)
+}
+
+// skillLoadLastCell is when the body was last served in the window, on the UTC
+// axis the series uses. An empty value means "not in this window".
+templ skillLoadLastCell(load SkillLoadBySkill) {
+	if load.LastLoadedAt == "" {
+		<span class="text-xs text-muted-faint">—</span>
+	} else {
+		<span class="text-xs text-muted whitespace-nowrap" data-testid="skill-last-loaded">{ skillLoadDay(load.LastLoadedAt) }</span>
+	}
+}
+
+// skillLoadsSection is the detail page's load panel: the window's total, when it
+// was last served, the daily series, and the split by agent and by counting
+// site. Every figure comes from the same scoped report the API answers for
+// ?skillId=, so the panel and any other reader of the endpoint agree.
+templ skillLoadsSection(v skillInsightsView, skillID string) {
+	// Nothing asked for, nothing claimed.
+	if v.Report != nil || v.Err != nil {
+	@ui.Section("Loads", ui.SectionProps{Margin: "mb-8"}) {
+		<div data-testid="skill-loads-panel" class="flex flex-col gap-4">
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				@skillsLoadWindowSwitcher(v.Days, "/skills/"+url.PathEscape(skillID), skillProposalQuery{})
+				if v.Report != nil {
+					<span class="text-xs text-muted-faint">
+						{ skillLoadDay(v.Report.Since) } → { skillLoadDay(v.Report.Until) } · UTC
+					</span>
+				}
+			</div>
+			if v.Err != nil {
+				@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeSM, Attrs: templ.Attributes{"data-testid": "skill-loads-error"}}) {
+					Load insights unavailable: { v.Err.Error() }
+				}
+			} else if v.Report != nil {
+				{{ r := v.Report
+				max := skillDailyMax(r.Daily) }}
+				if r.Totals.Loads == 0 {
+					@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeSM, Attrs: templ.Attributes{"data-testid": "skill-loads-empty"}}) {
+						This skill was not loaded in the { skillInsightsWindowLabel(v.Days) }.
+					}
+				} else {
+					<div class="flex flex-wrap items-end justify-between gap-4">
+						<div>
+							<div class="flex items-baseline gap-2">
+								<span class="text-2xl font-bold tracking-tight tabular-nums text-base-content" data-testid="skill-loads-total">{ strconv.FormatInt(r.Totals.Loads, 10) }</span>
+								<span class="text-sm text-muted">loads</span>
+							</div>
+							// EmptyNote, not a hand-rolled muted paragraph: the
+							// consistency ratchet reads that shape as drift from
+							// the component.
+							@ui.EmptyNote(ui.EmptyNoteProps{
+								Size:  ui.EmptyNoteSizeXS,
+								Tone:  ui.EmptyNoteToneQuiet,
+								Class: "mt-1",
+								Attrs: templ.Attributes{"data-testid": "skill-loads-last"},
+							}) {
+								if len(r.BySkill) > 0 && r.BySkill[0].LastLoadedAt != "" {
+									Last loaded { skillLoadDay(r.BySkill[0].LastLoadedAt) }
+								} else {
+									No load in this window
+								}
+							}
+						</div>
+						// The same discrete height ladder the Work insights flow strip
+						// uses: literal classes keep the bars theme-sized and out of
+						// the inline-style budget.
+						<div class="flex h-28 min-w-0 flex-1 items-end justify-end gap-0.5" role="img" aria-label="Daily skill loads">
+							for _, d := range r.Daily {
+								<span class={ "min-w-0 flex-1 rounded-t-sm bg-primary/40", workInsightsBarHeight(int(d.Loads), int(max)) } title={ d.Day + ": " + strconv.FormatInt(d.Loads, 10) }></span>
+							}
+						</div>
+					</div>
+					<div class="grid gap-6 sm:grid-cols-2">
+						@skillLoadsByAgent(r.ByAgent, r.Totals.Loads)
+						@skillLoadsBySource(r.BySource, r.Totals.Loads)
+					</div>
+				}
+			}
+		</div>
+	}
+	}
+}
+
+// skillLoadsByAgent splits the window by who served the body, with the
+// unattributed bucket labelled rather than hidden.
+templ skillLoadsByAgent(rows []SkillLoadByAgent, total int64) {
+	<div data-testid="skill-loads-by-agent">
+		<h3 class="mb-2 text-xs font-medium uppercase tracking-wide text-muted-faint">By agent</h3>
+		if len(rows) == 0 {
+			@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS}) {
+				No agent loads.
+			}
+		} else {
+			<div class="flex flex-col gap-2">
+				for _, row := range rows {
+					<div class="flex items-center gap-3" data-testid="skill-loads-agent-row">
+						<span class="w-32 shrink-0 min-w-0 truncate text-sm text-base-content" title={ skillAgentRowTitle(row) }>
+							if row.AgentDefinitionID == "" {
+								<span class="text-muted">External MCP</span>
+							} else if row.AgentName != "" {
+								{ row.AgentName }
+							} else {
+								<span class="text-muted">Deleted agent</span>
+							}
+						</span>
+						<progress class="progress progress-primary h-1.5 min-w-0 flex-1" value={ strconv.FormatInt(row.Loads, 10) } max={ strconv.FormatInt(total, 10) } aria-hidden="true"></progress>
+						<span class="w-10 text-right text-xs tabular-nums text-muted">{ strconv.FormatInt(row.Loads, 10) }</span>
+					</div>
+				}
+			</div>
+		}
+	</div>
+}
+
+// skillLoadsBySource splits the window by counting site, so an external client's
+// get_skill is distinguishable from an agent run's skill tool.
+templ skillLoadsBySource(rows []SkillLoadBySource, total int64) {
+	<div data-testid="skill-loads-by-source">
+		<h3 class="mb-2 text-xs font-medium uppercase tracking-wide text-muted-faint">By source</h3>
+		<div class="flex flex-col gap-2">
+			for _, row := range rows {
+				<div class="flex items-center justify-between gap-3 text-sm" data-testid="skill-loads-source-row">
+					<span class="font-mono text-xs text-base-content">{ row.Source }</span>
+					<span class="tabular-nums text-muted">
+						{ strconv.FormatInt(row.Loads, 10) }
+						if total > 0 {
+							<span class="text-muted-faint"> · { skillShareLabel(row.Loads, total) }</span>
+						}
+					</span>
+				</div>
+			}
+		</div>
+	</div>
+}
+
+// skillAgentRowTitle is the full label behind a truncated by-agent row, so a
+// name wider than its column still reads on hover.
+func skillAgentRowTitle(row SkillLoadByAgent) string {
+	if row.AgentDefinitionID == "" {
+		return "External MCP / system (no agent definition)"
+	}
+	if row.AgentName == "" {
+		return "Deleted agent " + row.AgentDefinitionID
+	}
+	return row.AgentName
+}
+
+// skillDailyMax is the largest day in the series, the scale for the bars.
+func skillDailyMax(days []SkillLoadDay) int64 {
+	var max int64
+	for _, d := range days {
+		if d.Loads > max {
+			max = d.Loads
+		}
+	}
+	return max
+}
+
+// skillShareLabel is a row's share of the window, so a source row reads "12%".
+func skillShareLabel(part, total int64) string {
+	if total <= 0 {
+		return "0%"
+	}
+	return strconv.FormatInt(part*100/total, 10) + "%"
+}

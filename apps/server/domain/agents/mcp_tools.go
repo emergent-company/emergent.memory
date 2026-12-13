@@ -399,6 +399,31 @@ func (h *MCPToolHandler) ExecuteGetAgent(ctx context.Context, projectID string, 
 	return wrapResult(agent.ToDTO())
 }
 
+// configArg decodes the `config` argument. It arrives as an object from clients
+// that follow the input schema and as a JSON string from clients that treat the
+// field as opaque text; both must mean the same thing, because a silently
+// dropped config is exactly how a triggerCondition fails to apply while looking
+// applied.
+func configArg(args map[string]any) (map[string]any, bool, error) {
+	switch v := args["config"].(type) {
+	case nil:
+		return nil, false, nil
+	case map[string]any:
+		return v, true, nil
+	case string:
+		if strings.TrimSpace(v) == "" {
+			return nil, false, nil
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(v), &m); err != nil {
+			return nil, false, fmt.Errorf("config must be a JSON object: %w", err)
+		}
+		return m, true, nil
+	default:
+		return nil, false, fmt.Errorf("config must be a JSON object, got %T", v)
+	}
+}
+
 // ExecuteCreateAgent creates a new agent.
 func (h *MCPToolHandler) ExecuteCreateAgent(ctx context.Context, projectID string, args map[string]any) (*mcp.ToolResult, error) {
 	name, _ := args["name"].(string)
@@ -433,8 +458,17 @@ func (h *MCPToolHandler) ExecuteCreateAgent(ctx context.Context, projectID strin
 	}
 
 	config := map[string]any{}
-	if c, ok := args["config"].(map[string]any); ok {
+	if c, ok, err := configArg(args); err != nil {
+		return errResult(err.Error())
+	} else if ok {
 		config = c
+	}
+
+	// Reject a malformed trigger condition or concurrency block before the row
+	// exists. The MCP surface gets the same validation as the REST one; without
+	// it a typo'd check type would silently gate the agent off for ever.
+	if err := ValidateAgentConfig(config); err != nil {
+		return errResult(err.Error())
 	}
 
 	agent := &Agent{
@@ -497,11 +531,17 @@ func (h *MCPToolHandler) ExecuteUpdateAgent(ctx context.Context, projectID strin
 	if em, ok := args["execution_mode"].(string); ok {
 		agent.ExecutionMode = AgentExecutionMode(em)
 	}
-	if c, ok := args["config"].(map[string]any); ok {
+	if c, ok, err := configArg(args); err != nil {
+		return errResult(err.Error())
+	} else if ok {
 		agent.Config = c
 	}
 	if desc, ok := args["description"].(string); ok {
 		agent.Description = &desc
+	}
+
+	if err := ValidateAgentConfig(agent.Config); err != nil {
+		return errResult(err.Error())
 	}
 
 	if err := h.repo.Update(ctx, agent); err != nil {
@@ -570,6 +610,24 @@ func (h *MCPToolHandler) ExecuteTriggerAgent(ctx context.Context, projectID stri
 		}
 	default:
 		return errResult("either agent_id or agent_name is required")
+	}
+
+	// Manual triggers bypass the unattended gates by default; force:false opts
+	// into them. This mirrors the REST trigger route.
+	force := true
+	if f, ok := args["force"].(bool); ok {
+		force = f
+	}
+	if !force {
+		if out := gateTrigger(ctx, h.repo, agent, agent.ProjectID, "manual", true, h.log); out.Suppressed {
+			return wrapResult(map[string]any{
+				"success": true,
+				"skipped": true,
+				"run_id":  out.RunID,
+				"reason":  out.Reason,
+				"message": "Trigger suppressed by agent trigger guards: " + out.Reason,
+			})
+		}
 	}
 
 	// Check if executor is available
@@ -1213,8 +1271,8 @@ func (h *MCPToolHandler) GetAgentToolDefinitions() []mcp.ToolDefinition {
 						Default:     "execute",
 					},
 					"config": {
-						Type:        "string",
-						Description: "Additional configuration as JSON object",
+						Type:        "object",
+						Description: "Additional configuration as a JSON object; other keys are stored as given. Scheduling keys: triggerCondition {\"mode\":\"all\"|\"any\",\"checks\":[{\"type\":\"pending_work_min\",\"params\":{\"source\":\"consolidation_pairs\",\"min\":1}}]} gates each unattended run before any model work (also supports time_window {from,to,tz}); concurrency {\"maxConcurrentRuns\":1,\"onOverlap\":\"skip\"|\"parallel\"} controls overlap for scheduled runs (default single-flight).",
 					},
 				},
 				Required: []string{"name", "strategy_type", "cron_schedule"},
@@ -1260,6 +1318,10 @@ func (h *MCPToolHandler) GetAgentToolDefinitions() []mcp.ToolDefinition {
 						Description: "New execution mode",
 						Enum:        []string{"suggest", "execute", "hybrid"},
 					},
+					"config": {
+						Type:        "object",
+						Description: "New config object; replaces the stored config. Use it to set or clear triggerCondition {\"mode\":\"all\"|\"any\",\"checks\":[{\"type\":\"pending_work_min\",\"params\":{\"source\":\"consolidation_pairs\",\"min\":1}}]} and concurrency {\"maxConcurrentRuns\":1,\"onOverlap\":\"skip\"|\"parallel\"}.",
+					},
 				},
 				Required: []string{"agent_id"},
 			},
@@ -1295,6 +1357,11 @@ func (h *MCPToolHandler) GetAgentToolDefinitions() []mcp.ToolDefinition {
 					"message": {
 						Type:        "object",
 						Description: "Optional structured message for this run. Provide { \"instructions\": \"...\", \"task_id\": \"...\" }. Both fields are optional. task_id is an advisory hint. Alternatively, a plain string is also accepted for backward compatibility.",
+					},
+					"force": {
+						Type:        "boolean",
+						Description: "Manual triggers bypass the agent's triggerCondition and single-flight guard by default. Set false to honour them; a blocked trigger is recorded as a skipped run and no model work starts.",
+						Default:     true,
 					},
 				},
 				Required: []string{},

@@ -84,22 +84,56 @@ func (s *Server) uiRun(c echo.Context) error {
 	return s.page(c, pageTitle("Run"), RunPage(data))
 }
 
-// runCrumbTrail builds the run page breadcrumb: Schedules → the agent's
-// schedule (linked when the run knows its agent id).
+// runCrumbTrail builds the run page breadcrumb from what started the run.
+//
+// A run is dispatched from one of three places, and the trail follows the run's
+// origin rather than always claiming a schedule:
+//
+//   - object-driven (SubjectObjectID set): Work board → the object the run was
+//     working on. This is the same object the board's health readout links to,
+//     so a failure read from the board can be inspected next to its work.
+//   - chat/session (SessionID set): Chat → the session transcript. A chat run
+//     is a turn in a session, not a schedule.
+//   - scheduled or manual (neither set): Agents → the agent.
 //
 // The run itself is deliberately not a crumb. Like an object opened from an
 // extraction run, the page title and the run metadata below the header carry
-// the run's identity, and the trail stops at its parent schedule. That also
-// means the trail has no active crumb: the schedule is a navigable ancestor,
-// not the current page.
+// the run's identity, and the trail stops at its parent. That also means the
+// trail has no active crumb: every crumb is a navigable ancestor, not the
+// current page.
 func runCrumbTrail(run *ScheduledAgentRun) []nav.BreadcrumbItem {
-	items := []nav.BreadcrumbItem{{Label: "Schedules", Href: "/schedules"}}
-	if run != nil && run.AgentName != "" {
-		schedule := nav.BreadcrumbItem{Label: run.AgentName}
-		if run.AgentID != "" {
-			schedule.Href = "/schedules/" + url.PathEscape(run.AgentID)
+	if run == nil {
+		return []nav.BreadcrumbItem{{Label: "Agents", Href: "/agents"}}
+	}
+	// Object-driven runs win over the session identity: the work item is what
+	// the run was dispatched for, and the health readout's link names the same
+	// object.
+	if subject := stringValue(run.SubjectObjectID); subject != "" {
+		return []nav.BreadcrumbItem{
+			{Label: "Work", Href: "/work/board"},
+			{Label: "#" + shortID(subject), Href: "/objects/" + url.PathEscape(subject)},
 		}
-		items = append(items, schedule)
+	}
+	// A run with a thread identity came from a chat/session surface. The run
+	// transcript is the session's recorded turn, served by /sessions/<run id>.
+	if stringValue(run.SessionID) != "" {
+		session := nav.BreadcrumbItem{Label: "Session"}
+		if run.ID != "" {
+			session.Href = "/sessions/" + url.PathEscape(run.ID)
+		}
+		return []nav.BreadcrumbItem{
+			{Label: "Chat", Href: "/chat"},
+			session,
+		}
+	}
+	// Scheduled or manual: the agent is the run's parent.
+	items := []nav.BreadcrumbItem{{Label: "Agents", Href: "/agents"}}
+	if run.AgentName != "" {
+		agent := nav.BreadcrumbItem{Label: run.AgentName}
+		if run.AgentID != "" {
+			agent.Href = "/agents/" + url.PathEscape(run.AgentID)
+		}
+		items = append(items, agent)
 	}
 	return items
 }

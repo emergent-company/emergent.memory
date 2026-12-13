@@ -159,6 +159,18 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     -o /out/emergent-storage-init \
     ./cmd/storage-init
 
+# Cross-compile the relationship-endpoint repair. It is a one-shot maintenance
+# command over rows a merge wrote before endpoints were resolved against the
+# target branch, so an operator runs it in the server container — the same place
+# the database is reachable — and never as the entrypoint:
+#   emergent-repair-relationship-endpoints -project <uuid> -dry-run
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    --mount=type=cache,target=/go/pkg/mod \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
+    -ldflags="-s -w" \
+    -o /out/emergent-repair-relationship-endpoints \
+    ./cmd/repair-relationship-endpoints
+
 # ── Stage 2: CLI ───────────────────────────────────────────────────
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS cli-builder
 
@@ -311,6 +323,7 @@ COPY --from=server-builder /out/emergent-migrate /usr/local/bin/
 COPY --from=server-builder /out/emergent-schemaregistry /usr/local/bin/
 COPY --from=server-builder /out/emergent-type-tree /usr/local/bin/
 COPY --from=server-builder /out/emergent-storage-init /usr/local/bin/
+COPY --from=server-builder /out/emergent-repair-relationship-endpoints /usr/local/bin/
 COPY --from=cli-builder /out/memory /usr/local/bin/
 
 # GitHub MCP server (stdio) — invoked by the MCP registry with GitHub App auth

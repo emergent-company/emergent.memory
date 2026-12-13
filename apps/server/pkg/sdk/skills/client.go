@@ -412,12 +412,26 @@ type SkillNeverLoadedItem struct {
 // Insights returns the project's skill load insights for [since, until]. A zero
 // bound is omitted so the server applies its own default window (30 days).
 func (c *Client) Insights(ctx context.Context, projectID string, since, until time.Time) (*SkillInsights, error) {
+	return c.insights(ctx, projectID, "", since, until)
+}
+
+// InsightsForSkill returns the same report scoped to one skill: the detail
+// page's read. Every breakdown describes that skill alone, and NeverLoaded is
+// empty because "has this ever been loaded" is a fact about the visible set.
+func (c *Client) InsightsForSkill(ctx context.Context, projectID, skillID string, since, until time.Time) (*SkillInsights, error) {
+	return c.insights(ctx, projectID, skillID, since, until)
+}
+
+func (c *Client) insights(ctx context.Context, projectID, skillID string, since, until time.Time) (*SkillInsights, error) {
 	q := url.Values{}
 	if !since.IsZero() {
 		q.Set("since", since.UTC().Format(time.RFC3339))
 	}
 	if !until.IsZero() {
 		q.Set("until", until.UTC().Format(time.RFC3339))
+	}
+	if skillID != "" {
+		q.Set("skillId", skillID)
 	}
 	reqURL := c.projectSkillsPath(projectID) + "/insights"
 	if len(q) > 0 {

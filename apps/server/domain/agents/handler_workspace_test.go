@@ -42,7 +42,7 @@ func TestGetWorkspaceInfo_SharedChildFallsBackToParent(t *testing.T) {
 	childRunID := uuid.NewString()
 	_, err := tdb.DB.ExecContext(ctx, `
 		INSERT INTO kb.agent_runs (id, agent_id, status, started_at, parent_run_id)
-		VALUES (?, ?, 'running', now(), ?)`, childRunID, agentID, parentRunID)
+		VALUES (?, ?, ?, now(), ?)`, childRunID, agentID, string(RunStatusRunning), parentRunID)
 	require.NoError(t, err)
 	require.NoError(t, NewRepository(tdb.DB).MarkRunWorkspaceShared(ctx, childRunID, parentRunID))
 
@@ -116,7 +116,7 @@ func TestGetWorkspaceInfo_SandboxlessDelegateIsNotShared(t *testing.T) {
 	childRunID := uuid.NewString()
 	_, err := tdb.DB.ExecContext(ctx, `
 		INSERT INTO kb.agent_runs (id, agent_id, status, started_at, parent_run_id)
-		VALUES (?, ?, 'running', now(), ?)`, childRunID, agentID, parentRunID)
+		VALUES (?, ?, ?, now(), ?)`, childRunID, agentID, string(RunStatusRunning), parentRunID)
 	require.NoError(t, err)
 
 	h := &Handler{repo: NewRepository(tdb.DB), sandboxStore: sandbox.NewStore(tdb.DB)}
@@ -173,7 +173,7 @@ func TestGetWorkspaceInfo_GrandchildResolvesOriginalOwner(t *testing.T) {
 	childRunID := uuid.NewString()
 	_, err := tdb.DB.ExecContext(ctx, `
 		INSERT INTO kb.agent_runs (id, agent_id, status, started_at, parent_run_id)
-		VALUES (?, ?, 'running', now(), ?)`, childRunID, agentID, parentRunID)
+		VALUES (?, ?, ?, now(), ?)`, childRunID, agentID, string(RunStatusRunning), parentRunID)
 	require.NoError(t, err)
 	repo := NewRepository(tdb.DB)
 	require.NoError(t, repo.MarkRunWorkspaceShared(ctx, childRunID, parentRunID))
@@ -181,7 +181,7 @@ func TestGetWorkspaceInfo_GrandchildResolvesOriginalOwner(t *testing.T) {
 	grandchildRunID := uuid.NewString()
 	_, err = tdb.DB.ExecContext(ctx, `
 		INSERT INTO kb.agent_runs (id, agent_id, status, started_at, parent_run_id)
-		VALUES (?, ?, 'running', now(), ?)`, grandchildRunID, agentID, childRunID)
+		VALUES (?, ?, ?, now(), ?)`, grandchildRunID, agentID, string(RunStatusRunning), childRunID)
 	require.NoError(t, err)
 	require.NoError(t, repo.MarkRunWorkspaceShared(ctx, grandchildRunID, parentRunID))
 

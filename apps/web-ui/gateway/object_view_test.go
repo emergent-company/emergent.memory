@@ -206,6 +206,18 @@ func TestObjectViewFacts(t *testing.T) {
 		"summary_long": "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll mmmm nnnn oooo pppp",
 	})
 	longUI := map[string]typeUI{"Note": {View: &typeUIView{Inline: []string{"summary_long"}}}}
+
+	// An inline http(s) value is a link: the fact keeps its truncated display
+	// text but carries the untruncated href (#2043).
+	linked := viewTestObject("doc-2", "Document", "Linked", map[string]any{
+		"source_url": "https://example.com/source/doc-2",
+	})
+	linkedUI := map[string]typeUI{"Document": {View: &typeUIView{Inline: []string{"source_url"}}}}
+	linkedFacts := objectViewFacts(linked, linkedUI)
+	if len(linkedFacts) != 1 || linkedFacts[0].URL != "https://example.com/source/doc-2" {
+		t.Errorf("linked fact = %+v, want the value's href", linkedFacts)
+	}
+
 	facts = objectViewFacts(long, longUI)
 	if len(facts) != 1 {
 		t.Fatalf("facts = %v, want one truncated fact", facts)

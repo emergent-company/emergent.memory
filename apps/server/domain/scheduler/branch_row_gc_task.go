@@ -35,6 +35,20 @@ type BranchRowGCTask struct {
 	db        *bun.DB
 	log       *slog.Logger
 	batchSize int
+
+	// notifications is optional: when set, the branch's review-ready rows are
+	// resolved in the same transaction that removes it. Merge already resolves
+	// them, so this is defense in depth for a row re-raised after the merge or
+	// left by an older release — the same hole that left 405 rows pointing at
+	// branches that no longer existed.
+	notifications branchNotificationResolver
+}
+
+// branchNotificationResolver clears the action-required rows a branch raised.
+// Satisfied by *notifications.Service; optional so the task still runs without
+// the notifications domain (tests, CLI wiring).
+type branchNotificationResolver interface {
+	ResolveByBranchTx(ctx context.Context, db bun.IDB, projectID, branchID string) error
 }
 
 // defaultBranchRowGCRetentionDays is the fallback retention used when a
@@ -273,6 +287,15 @@ func (t *BranchRowGCTask) gcBranch(ctx context.Context, c branchRowGCCandidate, 
 		`DELETE FROM kb.branch_lineage WHERE branch_id = ? OR ancestor_branch_id = ?`,
 		c.BranchID, c.BranchID).Exec(ctx); err != nil {
 		return gcOutcomeSkippedNoop, fmt.Errorf("delete branch lineage: %w", err)
+	}
+	// The branch stops existing here, so any actionable row that still names it
+	// can never be satisfied. Resolve in the same transaction: a failure rolls
+	// the removal back and the next run retries, rather than leaving a row that
+	// outlives the thing it asks about.
+	if t.notifications != nil {
+		if err := t.notifications.ResolveByBranchTx(ctx, tx, c.ProjectID.String(), c.BranchID.String()); err != nil {
+			return gcOutcomeSkippedNoop, fmt.Errorf("resolve branch notifications: %w", err)
+		}
 	}
 	if _, err := tx.NewRaw(`DELETE FROM kb.branches WHERE id = ?`, c.BranchID).Exec(ctx); err != nil {
 		return gcOutcomeSkippedNoop, fmt.Errorf("delete branch: %w", err)

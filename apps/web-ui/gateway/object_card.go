@@ -67,6 +67,10 @@ type objectCardField struct {
 	Empty       bool   `json:"empty,omitempty"`
 	Mono        bool   `json:"mono,omitempty"`
 	Markdown    bool   `json:"markdown,omitempty"`
+	// URL marks an absolute http(s) value the client renders as a clickable
+	// link (#2043), matching the web read surfaces. The value itself stays the
+	// href, so a client needs no URL parsing of its own.
+	URL bool `json:"url,omitempty"`
 }
 
 // objectCardSection is a titled list of rows.
@@ -435,7 +439,8 @@ func objectCardSlotField(o *GraphObject, schema objectPreviewSchema, name string
 			break
 		}
 	}
-	return &objectCardField{Label: label, Name: name, Value: value}
+	_, isURL := objectURLHref(value)
+	return &objectCardField{Label: label, Name: name, Value: value, URL: isURL}
 }
 
 // objectCardFacts resolves the declared facts (the type's `inline` selection)
@@ -445,7 +450,8 @@ func objectCardFacts(o *GraphObject, tui typeUI) []objectCardField {
 	facts := objectViewFacts(*o, map[string]typeUI{o.Type: tui})
 	out := make([]objectCardField, 0, len(facts))
 	for _, f := range facts {
-		out = append(out, objectCardField{Label: f.Label, Value: f.Value})
+		_, isURL := objectURLHref(f.Value)
+		out = append(out, objectCardField{Label: f.Label, Value: f.Value, URL: isURL})
 	}
 	return out
 }

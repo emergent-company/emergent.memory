@@ -70,8 +70,8 @@ func TestRenderRunPage(t *testing.T) {
 		"This run failed: API key invalid",
 		"digest ready",
 		"run-42",
-		`href="/schedules/a1"`, // breadcrumb back to the agent's schedule
-		`data-run="run-42"`,    // transcript shell handed to chat.js
+		`href="/agents/a1"`, // breadcrumb back to the run's agent
+		`data-run="run-42"`, // transcript shell handed to chat.js
 		`id="chat-messages"`,
 	} {
 		if !strings.Contains(html, want) {
@@ -337,5 +337,57 @@ func TestRunViewTraceTargetRendersTheRun(t *testing.T) {
 	}
 	if strings.Contains(body, "Session unavailable") || strings.Contains(body, "No timeline") {
 		t.Errorf("the View trace target must render the run, not an empty page:\n%s", body)
+	}
+}
+
+// TestRenderRunPageWorkItemLink pins the other direction of the board's health
+// link: a run dispatched for a board object names it, so a failure read from the
+// board's health row can be inspected next to the work it was running.
+func TestRenderRunPageWorkItemLink(t *testing.T) {
+	subject := "4b03eb6f-8e70-41b6-b4da-db7cba1d8826"
+	full := sampleRunFull()
+	full.Run.SubjectObjectID = &subject
+	html := renderHTML(t, RunPage(runPageData{Run: full}))
+	if !strings.Contains(html, `href="/objects/`+subject+`"`) || !strings.Contains(html, "Work item") {
+		t.Errorf("run page must link the work item it was dispatched for:\n%s", html)
+	}
+
+	// A conversation run (no subject) must not gain an empty link.
+	full.Run.SubjectObjectID = nil
+	html = renderHTML(t, RunPage(runPageData{Run: full}))
+	if strings.Contains(html, "Work item") {
+		t.Errorf("a run with no subject must not render the work-item link:\n%s", html)
+	}
+}
+
+// TestRenderRunPageCrumbFollowsOrigin pins the header trail on the rendered
+// page, not just in runCrumbTrail: an object-driven run reads Work → the object,
+// a chat run reads Chat → Session, and neither claims a schedule.
+func TestRenderRunPageCrumbFollowsOrigin(t *testing.T) {
+	subject := "4b03eb6f-8e70-41b6-b4da-db7cba1d8826"
+	session := "1f2e3d4c-5b6a-4978-8899-aabbccddeeff"
+
+	full := sampleRunFull()
+	full.Run.SubjectObjectID = &subject
+	html := renderHTML(t, RunPage(runPageData{Run: full}))
+	for _, want := range []string{`href="/work/board"`, `href="/objects/` + subject + `"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("object-driven run header missing %q:\n%s", want, html)
+		}
+	}
+	if strings.Contains(html, `href="/schedules`) {
+		t.Errorf("object-driven run header must not link Schedules:\n%s", html)
+	}
+
+	full = sampleRunFull()
+	full.Run.SessionID = &session
+	html = renderHTML(t, RunPage(runPageData{Run: full}))
+	for _, want := range []string{`href="/chat"`, `href="/sessions/run-42"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("chat run header missing %q:\n%s", want, html)
+		}
+	}
+	if strings.Contains(html, `href="/schedules`) {
+		t.Errorf("chat run header must not link Schedules:\n%s", html)
 	}
 }

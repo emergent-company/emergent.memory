@@ -63,6 +63,38 @@ func TestWorkStreamEventRelevant(t *testing.T) {
 	}
 }
 
+// TestWorkStreamHealthEventRelevant pins the second signal the stream listens
+// for. The banner exists to report an agent that stopped working, and the events
+// that prove it are agent.updated — not work-item state. A health change must
+// not be mistaken for a board change (which would re-morph the matrices), and a
+// work-item change must not be mistaken for one.
+func TestWorkStreamHealthEventRelevant(t *testing.T) {
+	tests := []struct {
+		name  string
+		event string
+		data  string
+		want  bool
+	}{
+		{"agent disabled or failed", "agent.updated", `{"entity":"agent","id":"a1","data":{"enabled":false}}`, true},
+		{"agent created", "agent.created", `{"entity":"agent","id":"a1"}`, true},
+		{"agent deleted", "agent.deleted", `{"entity":"agent","id":"a1"}`, true},
+		{"generic entity event on an agent", "entity.updated", `{"entity":"agent","id":"a1"}`, true},
+		{"work item change is board state, not health", "entity.status_changed", `{"entity":"graph_object","id":"w1"}`, false},
+		{"agent run badge is board state, not health", "entity.updated", `{"entity":"agent_run","id":"r1"}`, false},
+		{"notification is not health", "entity.created", `{"entity":"notification","id":"n1"}`, false},
+		{"heartbeat frame", "heartbeat", `{"ts":"now"}`, false},
+		{"malformed payload", "agent.updated", `not json`, false},
+		{"empty payload", "agent.updated", ``, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := workStreamHealthEventRelevant(tt.event, tt.data); got != tt.want {
+				t.Errorf("workStreamHealthEventRelevant(%q, %q) = %v, want %v", tt.event, tt.data, got, tt.want)
+			}
+		})
+	}
+}
+
 // The SSE wire format is line-oriented, so a multi-line HTML fragment must be
 // split across `data:` lines and rejoined by the client parser. Emitting raw
 // newlines would truncate the frame at its first line.
@@ -122,12 +154,15 @@ func (r *streamRecorder) body() string {
 // unsynchronised, which the race detector rightly flags).
 type workStreamMemory struct {
 	*fakeMemory
-	mu        sync.Mutex
-	items     []WorkItem
-	agents    []ScheduledAgent
-	agentsErr error
-	queues    []AgentQueueStat
-	queuesErr error
+	mu          sync.Mutex
+	items       []WorkItem
+	agents      []ScheduledAgent
+	agentsErr   error
+	queues      []AgentQueueStat
+	queuesErr   error
+	runsByAgent map[string][]ScheduledAgentRun
+	runsErr     error
+	runFetches  int
 }
 
 func (m *workStreamMemory) ListWorkItems(context.Context, string, string, int, bool) ([]WorkItem, error) {
@@ -152,6 +187,40 @@ func (m *workStreamMemory) QueueStats(context.Context) ([]AgentQueueStat, error)
 		return nil, m.queuesErr
 	}
 	return m.queues, nil
+}
+
+// ListScheduledAgentRuns overrides the embedded fake so the test can count how
+// often the stream re-reads an agent's history (the idle tick fires every
+// coalesce interval; a fetch per tick would be a permanent N+1).
+func (m *workStreamMemory) ListScheduledAgentRuns(_ context.Context, id string) ([]ScheduledAgentRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runFetches++
+	if m.runsErr != nil {
+		return nil, m.runsErr
+	}
+	return m.runsByAgent[id], nil
+}
+
+func (m *workStreamMemory) setRuns(id string, runs ...ScheduledAgentRun) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.runsByAgent == nil {
+		m.runsByAgent = map[string][]ScheduledAgentRun{}
+	}
+	m.runsByAgent[id] = runs
+}
+
+func (m *workStreamMemory) setRunsErr(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runsErr = err
+}
+
+func (m *workStreamMemory) runFetchCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.runFetches
 }
 
 func (m *workStreamMemory) setQueues(queues ...AgentQueueStat) {
@@ -202,11 +271,9 @@ func workStreamTestMemory(pr io.ReadCloser) *workStreamMemory {
 }
 
 // workStreamOneOfEachType is workStreamTestMemory with a Bug beside the Task, so
-// every board type carries an item. The default view hides a type with no items
-// (applyWorkBoardItems), so a fixture holding only a Task cannot render a Bug
-// matrix even with the filter dropped — and a "the frame did not widen"
-// assertion over it passes whatever the stream does (#878). The count test keeps
-// the one-Task fixture on purpose: "the empty Bug type appears" is its premise.
+// every board type carries an item: a filtered board can be compared against a
+// selected type that is not the default, and a "the frame did not widen to every
+// type" assertion over it can actually fail (#878).
 func workStreamOneOfEachType(pr io.ReadCloser) *workStreamMemory {
 	f := workStreamTestMemory(pr)
 	f.items = append(f.items, WorkItem{CanonicalID: "b1", Type: "Bug", Key: "crash-1", Status: "open"})
@@ -214,11 +281,14 @@ func workStreamOneOfEachType(pr io.ReadCloser) *workStreamMemory {
 }
 
 // startWorkBoardStream runs GET /work/board/stream on the work-board routes and
-// returns the recording writer plus a stop func. The request context is the
-// stream's only exit, so cancel is what ends it.
+// returns the recording writer plus a stop func. It selects the Task type
+// explicitly because the default page draws the first board type (Bug, which
+// sorts first) while most fixtures hold Task items; a test about the default
+// selection uses startWorkBoardStreamAt with a bare stream URL. The request
+// context is the stream's only exit, so cancel is what ends it.
 func startWorkBoardStream(t *testing.T, f MemoryBackend) (*streamRecorder, func()) {
 	t.Helper()
-	return startWorkBoardStreamAt(t, f, "/work/board/stream")
+	return startWorkBoardStreamAt(t, f, "/work/board/stream?type=Task")
 }
 
 // startWorkBoardStreamAt is startWorkBoardStream with an explicit target, which
@@ -309,7 +379,7 @@ func TestWorkBoardStreamPushesFrames(t *testing.T) {
 	srv := httptest.NewServer(e)
 	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + "/work/board/stream")
+	resp, err := http.Get(srv.URL + "/work/board/stream?type=Task")
 	if err != nil {
 		t.Fatalf("GET /work/board/stream: %v", err)
 	}
@@ -349,28 +419,30 @@ func TestWorkBoardStreamPushesFrames(t *testing.T) {
 }
 
 // The stream renders from the connecting request's query, so a filtered board
-// must not be widened by the mandatory catch-up frame: the filter control sits
-// outside the swap region and would still show the subset. This is the live half
-// of the review finding (the page half is TestWorkBoardViewConnectsTheStreamWithItsView).
+// must not be widened by the mandatory catch-up frame: the controls sit outside
+// the swap region and would still show the subset. This is the live half of the
+// review finding (the page half is TestWorkBoardViewConnectsTheStreamWithItsView).
 func TestWorkBoardStreamRendersTheConnectingView(t *testing.T) {
-	// The unfiltered board is this test's control: it must render both matrices.
-	// Without that, the "no Bug matrix" assertion below would pass on a fixture
-	// that could never render a Bug at all — the defect #878 reported.
+	// The default board is this test's control: with no ?type= it must draw the
+	// first board type (Bug sorts before Task). Without that, the "Task selected"
+	// assertion below could pass on a fixture that never drew Bug at all — the
+	// defect #878 reported.
 	prWide, pwWide := io.Pipe()
 	t.Cleanup(func() { _ = pwWide.Close() })
-	wide, stopWide := startWorkBoardStream(t, workStreamOneOfEachType(prWide))
+	wide, stopWide := startWorkBoardStreamAt(t, workStreamOneOfEachType(prWide), "/work/board/stream")
 	defer stopWide()
 	waitForFrames(t, wide, "#work-board", 1, 2*time.Second)
-	for _, want := range []string{`data-testid="work-type-Task"`, `data-testid="work-type-Bug"`} {
-		if !strings.Contains(wide.body(), want) {
-			t.Fatalf("the unfiltered board is missing %q, so the narrowing assertion below could not fail:\n%s", want, wide.body())
-		}
+	if !strings.Contains(wide.body(), `data-testid="work-type-Bug"`) {
+		t.Fatalf("the default board did not draw the first type, so the narrowing assertion below could not fail:\n%s", wide.body())
+	}
+	if strings.Contains(wide.body(), `data-testid="work-type-Task"`) {
+		t.Fatalf("the one-type board drew two type identities:\n%s", wide.body())
 	}
 
 	pr, pw := io.Pipe()
 	t.Cleanup(func() { _ = pw.Close() })
 
-	rec, stop := startWorkBoardStreamAt(t, workStreamOneOfEachType(pr), "/work/board/stream?filter=1&type=Task")
+	rec, stop := startWorkBoardStreamAt(t, workStreamOneOfEachType(pr), "/work/board/stream?type=Task&execFilter=1&exec=idle")
 	defer stop()
 
 	waitForFrames(t, rec, "#work-board", 1, 2*time.Second)
@@ -381,7 +453,7 @@ func TestWorkBoardStreamRendersTheConnectingView(t *testing.T) {
 	if strings.Contains(body, `data-testid="work-type-Bug"`) {
 		t.Errorf("catch-up frame widened a filtered board to every type:\n%s", body)
 	}
-	if !strings.Contains(body, `data-board-query="filter=1&amp;type=Task"`) {
+	if !strings.Contains(body, `data-board-query="exec=idle&amp;execFilter=1&amp;type=Task"`) {
 		t.Errorf("catch-up frame lost the view state it has to republish:\n%s", body)
 	}
 }
@@ -475,9 +547,9 @@ func TestWorkBoardStreamHeartbeatsAnIdleStream(t *testing.T) {
 // A board-relevant event that changes nothing the matrices render must not morph
 // them. Every frame is the whole matrix region, and re-morphing identical HTML
 // still costs the client a full-region diff — with agent-run events arriving
-// continuously that is what made the board appear to jump on its own. The count
-// and health readouts already suppress themselves; this pins the matrices to the
-// same rule, and pins that a real change still lands.
+// continuously that is what made the board appear to jump on its own. The tab
+// strip and health readouts already suppress themselves; this pins the matrices to
+// the same rule, and pins that a real change still lands.
 func TestWorkBoardStreamSkipsAnUnchangedBoardAndSendsAChangedOne(t *testing.T) {
 	setWorkStreamTiming(t, 20*time.Millisecond, time.Hour)
 
@@ -489,7 +561,7 @@ func TestWorkBoardStreamSkipsAnUnchangedBoardAndSendsAChangedOne(t *testing.T) {
 
 	// Catch-up sends the matrices, the count and the (empty) health readout once.
 	waitForFrames(t, rec, "#work-board", 1, 2*time.Second)
-	waitForFrames(t, rec, "#work-board-count", 1, 2*time.Second)
+	waitForFrames(t, rec, "#work-board-tabs", 1, 2*time.Second)
 	waitForFrames(t, rec, "#work-board-health", 1, 2*time.Second)
 
 	// An event that leaves the rendered board identical is coalesced but sends
@@ -507,10 +579,11 @@ func TestWorkBoardStreamSkipsAnUnchangedBoardAndSendsAChangedOne(t *testing.T) {
 	waitForOccurrences(t, rec, "work-card-w1", 2, 2*time.Second)
 }
 
-// The count is a readout of its own: it is re-sent when the number of rendered
-// matrices changes (an item of a previously-empty type appears, or the last one
-// disappears), and only then.
-func TestWorkBoardStreamRefreshesTheCountWhenItChanges(t *testing.T) {
+// The tab strip is a readout of its own: the catch-up frame sends it once so the
+// connection starts from the page's strip. It carries no per-type counter since
+// #2000, so a work-item change cannot alter what it renders — re-sending it would
+// morph identical HTML on every event.
+func TestWorkBoardStreamSendsTheStripOnceAndLeavesItAlone(t *testing.T) {
 	setWorkStreamTiming(t, 20*time.Millisecond, time.Hour)
 
 	pr, pw := io.Pipe()
@@ -519,44 +592,39 @@ func TestWorkBoardStreamRefreshesTheCountWhenItChanges(t *testing.T) {
 	rec, stop := startWorkBoardStream(t, f)
 	defer stop()
 
-	// One Task of two board types: the default view hides the empty Bug type.
-	waitForFrames(t, rec, "#work-board-count", 1, 2*time.Second)
-	if body := rec.body(); !strings.Contains(body, "1 of 2 types") {
-		t.Fatalf("catch-up count does not read \"1 of 2 types\":\n%s", body)
+	waitForFrames(t, rec, "#work-board-tabs", 1, 2*time.Second)
+	if body := rec.body(); !strings.Contains(body, `data-testid="work-type-tab-Task"`) {
+		t.Fatalf("catch-up tabs do not carry the Task tab:\n%s", body)
 	}
 
-	// A Bug appears: the count changes and must be re-sent.
-	f.setItems(
-		WorkItem{CanonicalID: "w1", Type: "Task", Key: "ship-1", Status: "ready"},
-		WorkItem{CanonicalID: "b1", Type: "Bug", Key: "crash-1", Status: "open"},
-	)
-	writeUpstreamEvents(t, pw, "entity.created", `{"entity":"graph_object","id":"b1"}`)
-	waitForFrames(t, rec, "#work-board-count", 2, 2*time.Second)
-	if body := rec.body(); !strings.Contains(body, "2 of 2 types") {
-		t.Errorf("count frame does not read \"2 of 2 types\":\n%s", body)
-	}
+	// A status move lands as a board frame; the strip does not change.
+	f.setItems(WorkItem{CanonicalID: "w1", Type: "Task", Key: "ship-1", Status: "done"})
+	writeUpstreamEvents(t, pw, "entity.status_changed", `{"entity":"graph_object","id":"w1"}`)
+	waitForFrames(t, rec, "#work-board", 2, 2*time.Second)
 
-	// Another Task keeps the count: no third count frame.
+	// A second Task used to change the Task tab's count and re-send the strip.
 	f.setItems(
-		WorkItem{CanonicalID: "w1", Type: "Task", Key: "ship-1", Status: "ready"},
+		WorkItem{CanonicalID: "w1", Type: "Task", Key: "ship-1", Status: "done"},
 		WorkItem{CanonicalID: "w2", Type: "Task", Key: "ship-2", Status: "ready"},
-		WorkItem{CanonicalID: "b1", Type: "Bug", Key: "crash-1", Status: "open"},
 	)
 	writeUpstreamEvents(t, pw, "entity.created", `{"entity":"graph_object","id":"w2"}`)
 	waitForFrames(t, rec, "#work-board", 3, 2*time.Second)
-	if got := frameCount(rec.body(), "#work-board-count"); got != 2 {
-		t.Errorf("an unchanged count was re-sent (%d frames, want 2)", got)
+
+	time.Sleep(150 * time.Millisecond)
+	if got := frameCount(rec.body(), "#work-board-tabs"); got != 1 {
+		t.Errorf("the countless tab strip was re-sent (%d frames, want the catch-up only)", got)
 	}
 }
 
 // The health readout exists to warn about an agent that stopped doing its job,
-// but an agent-health change publishes no event at all: WorkerPool.handleFailure
-// only logs, and toggling an agent emits nothing. Refreshing the banner on the
-// next unrelated work-item event is backwards — it must catch up by itself,
-// because the situations it warns about are exactly the ones that produce no work
-// item. The idle tick re-checks it (#2466).
-func TestWorkBoardStreamRefreshesAHealthChangeOnItsOwn(t *testing.T) {
-	setWorkStreamTiming(t, 10*time.Millisecond, 40*time.Millisecond)
+// and the situations it warns about — an operator/breaker disabling an agent, a
+// reaction agent failing with no work item bound — publish no work-item event at
+// all. Refreshing the banner on the next unrelated work-item change is
+// backwards: it must catch up by itself, from the agent.updated event the
+// health write publishes (#2011). The heartbeat is deliberately off here: a
+// heartbeat-driven refresh must not be able to make this pass.
+func TestWorkBoardStreamRefreshesAHealthChangeOnItsEvent(t *testing.T) {
+	setWorkStreamTiming(t, 10*time.Millisecond, time.Hour)
 
 	pr, pw := io.Pipe()
 	t.Cleanup(func() { _ = pw.Close() })
@@ -568,7 +636,7 @@ func TestWorkBoardStreamRefreshesAHealthChangeOnItsOwn(t *testing.T) {
 	waitForFrames(t, rec, "#work-board-health", 1, 2*time.Second)
 
 	// A reaction agent gets auto-disabled (its failure count tripped the
-	// circuit breaker). No upstream event accompanies it.
+	// circuit breaker). The server publishes agent.updated for it.
 	f.setAgents(ScheduledAgent{
 		ID:                  "a1",
 		Name:                "worker",
@@ -576,11 +644,13 @@ func TestWorkBoardStreamRefreshesAHealthChangeOnItsOwn(t *testing.T) {
 		Enabled:             false,
 		ConsecutiveFailures: 3,
 	})
+	writeUpstreamEvents(t, pw,
+		"agent.updated", `{"entity":"agent","id":"a1","data":{"enabled":false,"consecutiveFailures":3}}`)
 
 	waitForFrames(t, rec, "#work-board-health", 2, 3*time.Second)
 	body := rec.body()
-	if !strings.Contains(body, "worker · 3 failures · disabled") {
-		t.Fatalf("the health frame does not name the disabled agent:\n%s", body)
+	if !containsAll(body, "worker", "3 failures", "disabled") {
+		t.Fatalf("the event-driven health frame does not name the disabled agent:\n%s", body)
 	}
 	// Only the readout moves: a health change must not re-morph the matrices,
 	// which would disturb a drag in progress for no reason.
@@ -588,14 +658,46 @@ func TestWorkBoardStreamRefreshesAHealthChangeOnItsOwn(t *testing.T) {
 		t.Errorf("a health-only refresh re-sent the matrices (%d frames, want 1)", got)
 	}
 
-	// And the re-check must not become a frame storm: several more idle ticks
-	// with an unchanged readout send nothing. This is the property the whole
-	// signature comparison exists for, and the tick is now the only thing that
-	// can exercise it.
-	time.Sleep(8 * 40 * time.Millisecond)
+	// And it must not become a frame storm: the same event repeating with an
+	// unchanged readout sends nothing, because the signature is compared.
+	writeUpstreamEvents(t, pw,
+		"agent.updated", `{"entity":"agent","id":"a1","data":{"enabled":false,"consecutiveFailures":3}}`)
+	time.Sleep(150 * time.Millisecond)
 	if got := frameCount(rec.body(), "#work-board-health"); got != 2 {
-		t.Errorf("unchanged readout re-sent over idle ticks (%d frames, want 2)", got)
+		t.Errorf("an unchanged readout was re-sent on a repeated event (%d frames, want 2)", got)
 	}
+}
+
+// A work-item event still re-renders both regions, and an agent.updated event
+// never re-renders a matrix the matrices cannot show. This pins the split of the
+// stream's two signals: collapsing them would make every health change a
+// mid-drag disturbance.
+func TestWorkBoardStreamKeepsBoardAndHealthSignalsApart(t *testing.T) {
+	setWorkStreamTiming(t, 10*time.Millisecond, time.Hour)
+
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close() })
+	f := workStreamTestMemory(pr)
+	rec, stop := startWorkBoardStream(t, f)
+	defer stop()
+
+	waitForFrames(t, rec, "#work-board", 1, 2*time.Second)
+	waitForFrames(t, rec, "#work-board-health", 1, 2*time.Second)
+
+	// An agent-health change draws the readout only.
+	f.setAgents(ScheduledAgent{
+		ID: "a1", Name: "worker", TriggerType: "reaction", Enabled: false, ConsecutiveFailures: 2,
+	})
+	writeUpstreamEvents(t, pw, "agent.updated", `{"entity":"agent","id":"a1"}`)
+	waitForFrames(t, rec, "#work-board-health", 2, 3*time.Second)
+	if got := frameCount(rec.body(), "#work-board"); got != 1 {
+		t.Fatalf("an agent.updated event re-sent the matrices (%d frames, want 1)", got)
+	}
+
+	// A work-item change still draws the matrices and the readout.
+	f.setItems(WorkItem{CanonicalID: "w1", Type: "Task", Key: "ship-1", Status: "done"})
+	writeUpstreamEvents(t, pw, "entity.status_changed", `{"entity":"graph_object","id":"w1"}`)
+	waitForFrames(t, rec, "#work-board", 2, 3*time.Second)
 }
 
 // A failed ListScheduledAgents means the readout is unknown, not healthy.
@@ -621,7 +723,7 @@ func TestWorkBoardStreamKeepsLastHealthWhenListAgentsFails(t *testing.T) {
 
 	// Catch-up renders the warning from a successful fetch.
 	waitForFrames(t, rec, "#work-board-health", 1, 2*time.Second)
-	if body := rec.body(); !strings.Contains(body, "worker · 3 failures · disabled") {
+	if body := rec.body(); !containsAll(body, "worker", "3 failures", "disabled") {
 		t.Fatalf("catch-up readout does not name the disabled agent:\n%s", body)
 	}
 
@@ -638,8 +740,109 @@ func TestWorkBoardStreamKeepsLastHealthWhenListAgentsFails(t *testing.T) {
 		t.Fatalf("a failed ListScheduledAgents emitted a health frame (%d frames, want the catch-up only); an empty frame clears the warning banner:\n%s", got, body)
 	}
 	// The last good warning is still what the client holds.
-	if !strings.Contains(body, "worker · 3 failures · disabled") {
+	if !containsAll(body, "worker", "3 failures", "disabled") {
 		t.Errorf("the warning banner was cleared from the readout while the fetch was failing:\n%s", body)
+	}
+}
+
+// containsAll reports whether body holds every fact. The health row renders the
+// agent name, its badges and its evidence as separate elements, so a contiguous
+// "name · N failures · disabled" string is no longer the contract.
+func containsAll(body string, facts ...string) bool {
+	for _, f := range facts {
+		if !strings.Contains(body, f) {
+			return false
+		}
+	}
+	return true
+}
+
+// The readout resolves each unhealthy agent's run history, which is one backend
+// read per agent. The idle tick fires every coalesce interval, so those reads
+// must be gated on an agent fact moving — not repeated per tick. A fact that
+// cannot move without a new run (LastRunAt/LastRunStatus) is part of the key, so
+// a cancelled run, which does not increment the failure counter, still refreshes
+// the readout.
+func TestWorkBoardStreamCachesAgentRunHistoryUntilAnAgentFactMoves(t *testing.T) {
+	setWorkStreamTiming(t, 10*time.Millisecond, 30*time.Millisecond)
+
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close() })
+	f := workStreamTestMemory(pr)
+	firstRunAt := "2026-12-01T11:00:00Z"
+	firstErr := "agent stopped: step watchdog timeout — no progress within 10m0s"
+	f.setAgents(ScheduledAgent{
+		ID: "a1", Name: "worker", TriggerType: "reaction", Enabled: true,
+		ConsecutiveFailures: 1, LastRunAt: &firstRunAt, LastRunStatus: strPtr("failed"),
+	})
+	f.setRuns("a1", ScheduledAgentRun{
+		ID: "r1", AgentID: "a1", Status: "failed", StartedAt: firstRunAt, ErrorMessage: &firstErr,
+	})
+	rec, stop := startWorkBoardStream(t, f)
+	defer stop()
+
+	waitForFrames(t, rec, "#work-board-health", 1, 2*time.Second)
+	body := rec.body()
+	if !containsAll(body, "worker", "1 failure", "Last run failed:", "/runs/r1", "step watchdog") {
+		t.Fatalf("catch-up readout does not resolve the failing run:\n%s", body)
+	}
+	fetches := f.runFetchCount()
+	if fetches != 1 {
+		t.Fatalf("catch-up read the run history %d times, want 1", fetches)
+	}
+
+	// Several idle ticks with nothing changed: no new read, no new frame.
+	time.Sleep(8 * 30 * time.Millisecond)
+	if got := f.runFetchCount(); got != fetches {
+		t.Errorf("the idle tick re-read the run history (%d reads, want %d)", got, fetches)
+	}
+	if got := frameCount(rec.body(), "#work-board-health"); got != 1 {
+		t.Errorf("an unchanged readout was re-sent over idle ticks (%d frames, want 1)", got)
+	}
+
+	// The agent's own projection moves — a second failure — so exactly one new
+	// read resolves the newer run.
+	secondRunAt := "2026-12-01T11:10:00Z"
+	secondErr := "agent stopped: doom loop detected"
+	f.setAgents(ScheduledAgent{
+		ID: "a1", Name: "worker", TriggerType: "reaction", Enabled: true,
+		ConsecutiveFailures: 2, LastRunAt: &secondRunAt, LastRunStatus: strPtr("failed"),
+	})
+	f.setRuns("a1",
+		ScheduledAgentRun{ID: "r1", AgentID: "a1", Status: "failed", StartedAt: firstRunAt, ErrorMessage: &firstErr},
+		ScheduledAgentRun{ID: "r2", AgentID: "a1", Status: "failed", StartedAt: secondRunAt, ErrorMessage: &secondErr},
+	)
+	waitForFrames(t, rec, "#work-board-health", 2, 3*time.Second)
+	body = rec.body()
+	if !containsAll(body, "2 failures", "/runs/r2", "doom loop") {
+		t.Fatalf("the refreshed readout does not show the newest failed run:\n%s", body)
+	}
+	if got := f.runFetchCount(); got != fetches+1 {
+		t.Errorf("one agent-fact change read the run history %d extra times, want 1", got-fetches)
+	}
+}
+
+// A failed run-history read is "unknown", never "no failures": the row must say
+// so instead of rendering the counter without a cause, and the banner must still
+// name the agent.
+func TestWorkBoardStreamHealthHistoryFailureIsUnknown(t *testing.T) {
+	setWorkStreamTiming(t, 10*time.Millisecond, time.Hour)
+
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close() })
+	f := workStreamTestMemory(pr)
+	f.setAgents(ScheduledAgent{ID: "a1", Name: "worker", TriggerType: "reaction", Enabled: true, ConsecutiveFailures: 2})
+	f.setRunsErr(errors.New("memory 502 bad gateway"))
+	rec, stop := startWorkBoardStream(t, f)
+	defer stop()
+
+	waitForFrames(t, rec, "#work-board-health", 1, 2*time.Second)
+	body := rec.body()
+	if !containsAll(body, "worker", "2 failures", "Run history unavailable") {
+		t.Fatalf("a failed history read must be reported as unknown:\n%s", body)
+	}
+	if strings.Contains(body, "No failed run in the recent history") {
+		t.Errorf("a failed read must not assert there is no failed run:\n%s", body)
 	}
 }
 

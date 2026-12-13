@@ -456,6 +456,21 @@ func TestZitadelOIDCScopeConfig(t *testing.T) {
 	}
 }
 
+// TestAgentMinCronIntervalDefaultIsUnset pins that the safeguard's declared
+// default is 0, not 15. A pre-defaulted 15 is indistinguishable from an operator
+// setting 15, so `MinCronIntervalForConfig` — which lets a positive configured
+// value win — would then never reach the conditional 5-minute floor. 0 means
+// "use the built-in floors", which are resolved in the agents domain.
+func TestAgentMinCronIntervalDefaultIsUnset(t *testing.T) {
+	f, ok := reflect.TypeOf(AgentSafeguardsConfig{}).FieldByName("MinCronIntervalMinutes")
+	if !ok {
+		t.Fatal("MinCronIntervalMinutes not found on AgentSafeguardsConfig")
+	}
+	if got := f.Tag.Get("envDefault"); got != "0" {
+		t.Fatalf("AGENT_MIN_CRON_INTERVAL_MINUTES envDefault = %q, want \"0\" (a pre-defaulted floor wins over the conditional floor)", got)
+	}
+}
+
 // TestShutdownAndPoolDefaults pins the hardened defaults from issue #1481 by
 // reading the struct tags directly, so ambient CI environment variables cannot
 // mask a regression in the declared defaults.

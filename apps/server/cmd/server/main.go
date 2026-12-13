@@ -1,7 +1,7 @@
 // Package main provides the entry point for the Memory API server
 //
 // @title Memory API
-// @version 0.112.0
+// @version 0.117.0
 // @description Memory Knowledge Base API - AI-powered knowledge management system
 // @contact.name Memory Team
 // @contact.url https://emergent-company.ai
@@ -267,6 +267,14 @@ func coreFxOptions() fx.Option {
 		// BranchNotificationResolver interface directly (no adapter needed).
 		fx.Invoke(func(graphSvc *graph.Service, notifSvc *notifications.Service) {
 			graphSvc.WithBranchNotificationResolver(notifSvc)
+		}),
+
+		// Cross-domain wiring: a deleted branch leaves nothing to review, so its
+		// review-ready inbox rows are resolved too. Merge has its own resolver
+		// above; deletion had none, and its stale rows were the bulk of an
+		// account's unresolved action items.
+		fx.Provide(func(notifSvc *notifications.Service) branches.NotificationResolver {
+			return notifSvc
 		}),
 	)
 }

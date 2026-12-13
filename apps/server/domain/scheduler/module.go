@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/emergent-company/emergent.memory/domain/graph"
+	"github.com/emergent-company/emergent.memory/domain/notifications"
 	"github.com/emergent-company/emergent.memory/domain/skills"
 	appcfg "github.com/emergent-company/emergent.memory/internal/config"
 	"github.com/emergent-company/emergent.memory/internal/storage"
@@ -82,6 +83,7 @@ type TaskParams struct {
 	DeletionTask       *ProjectDeletionTask
 	SkillCurator       *skills.Curator
 	GraphSvc           *graph.Service
+	Notifications      *notifications.Service
 }
 
 // RegisterTasks registers all scheduled tasks
@@ -225,6 +227,7 @@ func RegisterTasks(p TaskParams) error {
 	// closed branches forever. Conservative: a branch with any unmerged residue
 	// is skipped entirely.
 	branchRowGC := NewBranchRowGCTask(p.DB, p.Log, p.Cfg.BranchRowGCBatchSize)
+	branchRowGC.notifications = p.Notifications
 	if err := addScheduledTask(p.Scheduler, p.Log, "branch_row_gc",
 		p.Cfg.BranchRowGCSchedule, p.Cfg.BranchRowGCInterval, branchRowGC.Run); err != nil {
 		p.Log.Error("failed to register branch row gc task",

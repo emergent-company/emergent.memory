@@ -1,0 +1,68 @@
+diff --git a/.github/workflows/ios-release.yml b/.github/workflows/ios-release.yml
+index 87a2219..d608632 100644
+--- a/.github/workflows/ios-release.yml
++++ b/.github/workflows/ios-release.yml
+@@ -2,6 +2,11 @@ name: iOS Release (TestFlight)
+ 
+ # Stable channel: tag vX.Y.Z → archive VoiceAgent, export IPA, upload to TestFlight.
+ #
++# Build refs:
++#   stable    a `v*` tag, or a `main` dispatch with `version` (X.Y.Z)
++#   internal  a `dev` dispatch with `version` -- the integration branch, so a
++#             tester sees what feature PRs have merged (#2065)
++#
+ # The skip decision diffs apps/ios/** against the last commit that was actually
+ # uploaded (an `ios-release-uploaded/vX.Y.Z` marker tag written by the build job
+ # on success), falling back to the previous `vX.Y.Z` app tag before any marker
+@@ -57,8 +62,13 @@ jobs:
+     name: Build & upload to TestFlight
+     runs-on: [self-hosted, macOS, ARM64, mac]
+     # Signing and App Store Connect material lives in the `signing`
+-    # environment, whose deployment branch policy admits only `main` and `v*`
+-    # tags (#1232). Never read it from repo level.
++    # environment. Its deployment branch policy must admit exactly branch `main`, branch `dev` and tag `v*` (#1232, #2062);
++    # verify it with
++    #   gh api repos/emergent-company/emergent.memory/environments/signing \
++    #     --jq .deployment_branch_policy
++    # An unset policy (`null`) admits EVERY branch whose workflow declares the
++    # environment, so this comment must not claim a policy GitHub is not
++    # enforcing. Never read the material from repo level.
+     environment: signing
+     needs: check
+     if: needs.check.outputs.changed == 'true'
+diff --git a/.github/workflows/mac-dev.yml b/.github/workflows/mac-dev.yml
+index 23dcfeb..7561fd3 100644
+--- a/.github/workflows/mac-dev.yml
++++ b/.github/workflows/mac-dev.yml
+@@ -33,8 +33,11 @@ jobs:
+     name: Build, sign, package (dev)
+     runs-on: [self-hosted, macOS, ARM64, mac]
+     # Signing material lives in the `signing` environment, whose deployment
+-    # branch policy admits only `main` and `v*` tags (#1232). Never read it from
+-    # repo level.
++    # branch policy must admit exactly branch `main`, branch `dev` and tag `v*`
++    # (#1232, #2062). Verify it with
++    #   gh api repos/emergent-company/emergent.memory/environments/signing \
++    #     --jq .deployment_branch_policy
++    # An unset policy (`null`) admits every branch. Never read it from repo level.
+     environment: signing
+     # The appcast publish step commits to the gh-pages branch, which the docs
+     # workflow also deploys to. Share its `gh-pages-deploy` concurrency group so
+diff --git a/.github/workflows/mac-release.yml b/.github/workflows/mac-release.yml
+index be8c4b8..eb12929 100644
+--- a/.github/workflows/mac-release.yml
++++ b/.github/workflows/mac-release.yml
+@@ -48,8 +48,11 @@ jobs:
+     name: Build, sign, notarize, package
+     runs-on: [self-hosted, macOS, ARM64, mac]
+     # Signing material lives in the `signing` environment, whose deployment
+-    # branch policy admits only `main` and `v*` tags (#1232). Never read it from
+-    # repo level.
++    # branch policy must admit exactly branch `main`, branch `dev` and tag `v*`
++    # (#1232, #2062). Verify it with
++    #   gh api repos/emergent-company/emergent.memory/environments/signing \
++    #     --jq .deployment_branch_policy
++    # An unset policy (`null`) admits every branch. Never read it from repo level.
+     environment: signing
+     needs: check
+     if: needs.check.outputs.changed == 'true'

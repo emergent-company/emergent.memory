@@ -4,7 +4,11 @@
 // a tool from calling a method on an *already allow-listed* raw handle in a way
 // that skips the domain's shared Authorize* helper — the exact shape of #1040,
 // where the MCP skills delete path called skills.Repository.Delete directly and
-// destroyed another project's skill.
+// destroyed another project's skill. #1916 was the same gap in time rather than
+// in space: CreateWithFiles ran before AuthorizeSkillWrite, so a refused caller
+// still left a skill row behind. The extractor records each call's source
+// position so the checker can require a mutating call's authorizer to precede
+// it (#1928).
 //
 // The extractor is an AST scan (go/ast) of apps/server/domain/mcp/*.go. Regex
 // is deliberately not used: receiver/selector/method resolution needs the real
@@ -28,6 +32,7 @@ import (
 type RepositoryCall struct {
 	File   string // repo-root-relative path
 	Line   int    // 1-based
+	Column int    // 1-based byte column, disambiguates calls on the same line
 	Func   string // enclosing function name ("" for top-level/literal bodies)
 	Method string // the repository method name, e.g. "Delete"
 }
@@ -43,7 +48,7 @@ type RawSQLFunc struct {
 
 // Result is the outcome of Extract.
 type Result struct {
-	// RepoCalls is sorted by (File, Line).
+	// RepoCalls is sorted by (File, Line, Column).
 	RepoCalls []RepositoryCall
 	// RawSQLFuncs is sorted by (File, Func).
 	RawSQLFuncs []RawSQLFunc
@@ -87,7 +92,10 @@ func Extract(serverDir string) (*Result, error) {
 		if res.RepoCalls[i].File != res.RepoCalls[j].File {
 			return res.RepoCalls[i].File < res.RepoCalls[j].File
 		}
-		return res.RepoCalls[i].Line < res.RepoCalls[j].Line
+		if res.RepoCalls[i].Line != res.RepoCalls[j].Line {
+			return res.RepoCalls[i].Line < res.RepoCalls[j].Line
+		}
+		return res.RepoCalls[i].Column < res.RepoCalls[j].Column
 	})
 	sort.Slice(res.RawSQLFuncs, func(i, j int) bool {
 		if res.RawSQLFuncs[i].File != res.RawSQLFuncs[j].File {
@@ -287,9 +295,11 @@ func (x *scanner) scanCall(call *ast.CallExpr) {
 
 	// Case 1: <recv>.skillsRepo.<Method>(...) — the raw skills.Repository handle.
 	if inner, ok := sel.X.(*ast.SelectorExpr); ok && inner.Sel.Name == "skillsRepo" {
+		pos := x.fset.Position(call.Pos())
 		x.repoCalls = append(x.repoCalls, RepositoryCall{
 			File:   x.file,
-			Line:   x.fset.Position(call.Pos()).Line,
+			Line:   pos.Line,
+			Column: pos.Column,
 			Func:   x.curFunc(),
 			Method: method,
 		})

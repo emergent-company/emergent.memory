@@ -464,7 +464,7 @@ func (s *Server) uiSchemaPacks(c echo.Context) error {
 	ctx := c.Request().Context()
 	compiled, err := s.memory.GetCompiledTypes(ctx)
 	if err != nil {
-		return s.page(c, pageTitle("Schema packs"), SchemaPacksPage(nil, userFacingError(err)))
+		return s.page(c, pageTitle("Schema packs"), SchemaPacksPage(nil, userFacingError(err), ""))
 	}
 	metas, merr := s.memory.ListAllSchemas(ctx)
 	captureError(merr)
@@ -474,7 +474,8 @@ func (s *Server) uiSchemaPacks(c echo.Context) error {
 	captureError(serr)
 	packs := buildSchemaPackSummaries(compiled, metas, s.buildProvenanceIndex(ctx))
 	assignPackCategories(packs, providers, sources)
-	return s.page(c, pageTitle("Schema packs"), SchemaPacksPage(schemaPackSections(packs), nil))
+	notice := flashFromQuery(c, []flashParam{{key: "discarded", msg: packDiscardedNotice}})
+	return s.page(c, pageTitle("Schema packs"), SchemaPacksPage(schemaPackSections(packs), nil, notice))
 }
 
 // uiSchemaPack renders one active pack's read-only detail: metadata plus the
@@ -547,10 +548,34 @@ func (s *Server) uiSchemaPackInstall(c echo.Context) error {
 	return c.Redirect(http.StatusSeeOther, back+"?installed=1")
 }
 
+// uiSchemaPackDiscard handles POST /schema/packs/:id/discard: it deletes a pack
+// the project owns, which is how an operator throws away a discovery result they
+// do not want. The server refuses a pack that is still installed, so an installed
+// pack has to be uninstalled first; a pending pack (the common case) is simply
+// removed from the catalog, and the next discovery run starts from a clean slate
+// instead of reconciling into the rejected proposal.
+func (s *Server) uiSchemaPackDiscard(c echo.Context) error {
+	ctx := c.Request().Context()
+	id := pathUnescape(c.Param("id"))
+	if id == "" {
+		return redirectWithError(c, "/schema/packs", errors.New("schema pack id is required"))
+	}
+	if err := s.memory.DeleteSchemaPack(ctx, id); err != nil {
+		return redirectWithError(c, "/schema/packs/"+url.PathEscape(id), err)
+	}
+	redirectAfterMutation(c, "/schema/packs?discarded=1")
+	return nil
+}
+
 // packInstalledNotice is the confirmation shown after installing a reviewed
 // pack. Reading it from a query flag rather than a cookie keeps the redirect
 // stateless and means a reload does not repeat it.
 const packInstalledNotice = "Pack installed. Its object and relationship types are now part of this project's compiled types."
+
+// packDiscardedNotice is the confirmation shown after deleting an uninstalled
+// pack. Like the install notice it rides a query flag, so a reload does not
+// repeat it.
+const packDiscardedNotice = "Pack discarded. Its proposed types are no longer part of this project's catalog."
 
 // pendingPack is a pack that exists in the project's catalog but is not
 // installed yet: an un-reviewed discovery result, or a pack whose assignment

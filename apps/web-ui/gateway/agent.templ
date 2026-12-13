@@ -936,7 +936,9 @@ templ agentSkillsSettingsForm(data agentSettingsData) {
 					Margin:    "mt-6",
 					BodyClass: "memory-density-comfortable",
 				}) {
-					@form.FormControl("agent-settings-skills", "", form.LabelAbove, "Reusable capabilities this agent can call.", "", nil) {
+					@agentSkillsLoadSummary(data)
+					{{ assignedN, libraryN := len(data.Agent.Skills), len(data.Skills) }}
+					@form.FormControl("agent-settings-skills", "", form.LabelAbove, "Assigned to this agent — always loaded, from the project library ("+strconv.Itoa(assignedN)+" of "+strconv.Itoa(libraryN)+").", "", nil) {
 						@checkboxPicker(checkboxPickerProps{
 							Name:          "skill",
 							EmptyContent:  skillEmptyContent(),
@@ -945,15 +947,181 @@ templ agentSkillsSettingsForm(data agentSettingsData) {
 							TitleClass:    "block text-sm font-medium",
 							DescClass:     "text-muted block text-xs",
 							WrapTitle:     true,
-							Items:         skillPickerItems(data.Skills, func(name string) bool { return containsString(data.Agent.Skills, name) }),
+							Items:         skillPickerItemsAnnotated(data.Skills,
+								func(name string) bool { return containsString(data.Agent.Skills, name) },
+								func(sk Skill) string { return skillCapturedBadge(data.Agent, sk) }),
 						})
 					}
+					@learnedSkillsSection(data)
 				}
 				@agentSkillCaptureSection(data)
 			}
 		</div>
 		@agentSettingsSave()
 	</form>
+}
+
+// agentSkillsLoadSummary is the union the agent loads on a run, counted once:
+// assigned plus learned minus excluded. It is the page's answer to "what will
+// this agent actually see?", which neither list can answer alone — the picker
+// shows the library and the learned rows show what capture added.
+templ agentSkillsLoadSummary(data agentSettingsData) {
+	{{ total, assigned, learned, both, excluded, union := skillLoadSummary(data.Skills, data.Agent) }}
+	<div class="mb-4 flex flex-wrap items-baseline gap-x-3 gap-y-1" data-testid="skills-load-summary">
+		<span class="text-sm font-medium">{ countLabel(total, "skill", "skills") } on every run</span>
+		if autoLoadSkillsOn(data.Agent) {
+			<span class="text-xs text-muted">{ assigned } assigned · { learned } learned by this agent</span>
+			if both > 0 {
+				<span class="text-xs text-muted">{ both } both</span>
+			}
+			if excluded > 0 {
+				<span class="text-xs text-muted" data-testid="skills-excluded-count">{ countLabel(excluded, "excluded", "excluded") } here</span>
+			}
+		} else {
+			<span class="text-xs text-muted">{ assigned } assigned · loading learned skills is off</span>
+		}
+		if total == 0 {
+			<span class="text-xs text-muted">nothing loads until you assign one, or approve a capture</span>
+		}
+		if loaded := agentLoadedSkills(data, union); data.InsightsKnown {
+			<span class="text-xs text-muted" data-testid="skills-loaded-30d">{ countLabel(loaded, "loaded", "loaded") } in the last 30 days</span>
+		}
+		<a class="link link-primary text-xs" href="/skills">Open skill insights →</a>
+	</div>
+	@agentSkillProposalBanner(data)
+}
+
+// agentSkillProposalBanner is the page's one loud promise: a capture this agent
+// made is not loaded until a person read it, so the count and the names sit
+// above both lists and link to the inbox that acts on them.
+templ agentSkillProposalBanner(data agentSettingsData) {
+	if len(data.SkillProposals) > 0 {
+		<div class="mb-4" data-testid="skills-proposals">
+			@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Icon: "lucide--sparkles"}) {
+				{{ /* One span around the sentence: an icon switches EmptyNote to a
+				      flex row, and loose children would each become a flex item. */ }}
+				<span>
+					<strong>{ countLabel(len(data.SkillProposals), "proposal", "proposals") } waiting.</strong>
+					This agent captured
+					for i, p := range data.SkillProposals {
+						if i > 0 {
+							<span>, </span>
+						}
+						<span class="mono">{ p.Name }</span>
+					}
+					from its own runs. Nothing loads until you read it —
+					<a class="link link-primary" href="/skills?status=pending">review the proposals</a>.
+				</span>
+			}
+		</div>
+	}
+}
+
+// learnedSkillsSection lists the skills this agent captured from its own runs
+// and lets each one be switched off for this agent alone. The switches submit
+// as an exclusion list (learnedKnown minus learnedSkill), which is what
+// memory's SelectForAgent subtracts; the skill itself is never deleted.
+templ learnedSkillsSection(data agentSettingsData) {
+	<div class="mt-6" data-testid="skills-learned">
+		<div class="flex flex-wrap items-start justify-between gap-3">
+			<div class="min-w-0 flex-1">
+				<div class="flex flex-wrap items-center gap-2">
+					<h3 class="text-sm font-medium">Learned by this agent</h3>
+					@ui.Badge(ui.BadgeProps{Label: countLabel(len(learnedSkills(data.Skills, data.Agent)), "skill", "skills"), Variant: ui.BadgeGhost, Size: ui.BadgeSizeXS})
+				</div>
+				@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Tone: ui.EmptyNoteToneQuiet, Class: "mt-1"}) {
+					Captured from this agent's own runs, named with its prefix <span class="mono">{ agentSkillPrefix(data.Agent.Name) }</span>.
+					Switching one off excludes it from this agent only — it stays in the project library for everyone else.
+				}
+			</div>
+			<label class="label shrink-0 cursor-pointer items-center gap-2 py-0" data-testid="learned-autoload">
+				<span class="text-xs font-medium">Available on every run</span>
+				<input type="hidden" name="autoLoadSkills" value="false"/>
+				<input
+					id="agent-settings-autoload-skills"
+					name="autoLoadSkills"
+					type="checkbox"
+					value="true"
+					if autoLoadSkillsOn(data.Agent) {
+						checked
+					}
+					class="checkbox checkbox-sm"
+				/>
+			</label>
+		</div>
+		@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Tone: ui.EmptyNoteToneQuiet}) {
+			Approving a capture turns this on, so a skill this agent learns loads from its next run without an assign step. The switches below only exclude.
+		}
+		if !autoLoadSkillsOn(data.Agent) && len(learnedSkills(data.Skills, data.Agent)) > 0 {
+			@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneStrong, Size: ui.EmptyNoteSizeXS}) {
+				Loading learned skills is off: none of these load, and accepting a capture turns it back on.
+			}
+		}
+		if !data.SkillsKnown {
+			@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS}) {
+				The skill library could not be read, so the learned list is hidden. The switch above still saves.
+			}
+		}
+		@learnedSkillRows(data)
+	</div>
+}
+
+// learnedSkillRows is the list half of the section, split out so the master
+// switch above stays reachable when the library read fails: only these rows (and
+// the exclusion rebuild they drive) depend on a successful read.
+templ learnedSkillRows(data agentSettingsData) {
+	if data.SkillsKnown {
+		<input type="hidden" name="learnedManaged" value="1"/>
+		{{ learned := learnedSkills(data.Skills, data.Agent) }}
+		if len(learned) == 0 {
+			@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS}) {
+				Nothing learned yet. A skill this agent captures appears here and loads from its next run.
+			}
+		}
+		if len(learned) > 0 {
+			<div class="mt-3 divide-y divide-base-300">
+				for _, sk := range learned {
+					<input type="hidden" name="learnedKnown" value={ sk.Name }/>
+					<div class="flex items-start justify-between gap-3 py-2">
+						<div>
+							<div class="flex flex-wrap items-center gap-2">
+								<span class="text-sm font-medium">{ sk.Name }</span>
+								if skillAssigned(data.Agent, sk.Name) {
+									@ui.Badge(ui.BadgeProps{Label: "also assigned", Variant: ui.BadgeGhost, Size: ui.BadgeSizeXS})
+								} else if skillExcluded(data.Agent, sk.Name) {
+									@ui.Badge(ui.BadgeProps{Label: "excluded", Variant: ui.BadgeWarning, Style: ui.BadgeStyleSoft, Size: ui.BadgeSizeXS, Dot: true})
+								}
+							</div>
+							<div class="text-xs text-muted">{ skillLearnedMeta(sk) }</div>
+						</div>
+						<div class="shrink-0 text-right text-xs text-muted" data-testid="skill-loads">
+							{ skillLoadText(data, sk.Name) }
+						</div>
+						if skillAssigned(data.Agent, sk.Name) {
+							{{ /* Assigned wins over the exclusion, so there is nothing to switch: a
+							      hidden kept value prevents the diff from excluding an assigned skill. */ }}
+							<input type="hidden" name="learnedSkill" value={ sk.Name }/>
+							<span class="text-xs text-muted">Assigned — remove it from the list above</span>
+						} else {
+							<label class="label cursor-pointer gap-2">
+								<span class="text-xs text-muted">Load on each run</span>
+								<input
+									type="checkbox"
+									name="learnedSkill"
+									value={ sk.Name }
+									class="checkbox checkbox-sm"
+									checked?={ !skillExcluded(data.Agent, sk.Name) }
+								/>
+							</label>
+						}
+					</div>
+				}
+			</div>
+			@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Tone: ui.EmptyNoteToneQuiet, Class: "mt-2"}) {
+				Assigned skills always win: a skill that is both assigned and learned loads once, from the assigned list.
+			}
+		}
+	}
 }
 
 // agentSkillCaptureSection is the per-agent skill-capture control. memory treats
@@ -1012,26 +1180,8 @@ templ agentSkillCaptureSection(data agentSettingsData) {
 					<span class="text-sm">Off — this agent never captures skills</span>
 				</label>
 			}
-			if data.CaptureKnown && captureSkippedWithoutAutoLoad(data.EffectiveCaptureMode, data.Agent) {
-				@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS}) {
-					Capture is effectively <strong>{ captureModeShort(data.EffectiveCaptureMode) }</strong>, but this agent does not load its own captured skills — a successful run is silently skipped. Turn on “Load this agent's own captured skills on each run” below.
-				}
-			}
-			@form.FormControl("agent-settings-autoload-skills", "", form.LabelAbove, "Captured skills are named with the agent's own prefix. This must be on for a run to see them — and for capture to run at all.", "", nil) {
-				<label class="label flex w-full justify-between gap-3">
-					<span class="text-sm">Load this agent's own captured skills on each run</span>
-					<input type="hidden" name="autoLoadSkills" value="false"/>
-					<input
-						id="agent-settings-autoload-skills"
-						name="autoLoadSkills"
-						type="checkbox"
-						value="true"
-						if autoLoadSkillsOn(data.Agent) {
-							checked
-						}
-						class="checkbox"
-					/>
-				</label>
+			@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS}) {
+				Capture and loading are independent: turning loading off keeps learning — proposals wait until it is on again — and turning capture off keeps this agent's existing learned skills loading. The switch under <em>Learned by this agent</em> decides whether a run loads them.
 			}
 		</div>
 	}

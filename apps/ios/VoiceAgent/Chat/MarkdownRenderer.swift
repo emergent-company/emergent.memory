@@ -16,6 +16,11 @@ import SwiftUI
 /// block and inline views live in `MarkdownBlockView.swift`.
 struct MarkdownRenderer: View {
     let text: String
+    /// Draws a caret at the end of the reply while it is still arriving. The
+    /// caller knows that from the run, not from the text: a stalled stream is
+    /// still streaming, and growth-based detection drops the caret during the
+    /// pause it should be marking.
+    var showsCaret = false
 
     /// Incremental parse state, kept across `body` evaluations.
     @State private var cache = MarkdownRenderCache()
@@ -35,17 +40,18 @@ struct MarkdownRenderer: View {
             Text(text)
                 .font(MarkdownTypography.baseFont)
         } else {
+            let drawn = showsCaret ? snapshot.addingCaret() : snapshot
             VStack(alignment: .leading, spacing: 2 * .grid) {
                 // A committed block's id is its index, which never changes
                 // once committed, so SwiftUI diffs the finished part of the
                 // answer instead of rebuilding it on every token.
-                ForEach(Array(snapshot.committed.indices), id: \.self) { index in
-                    MarkdownBlockView(block: snapshot.committed[index])
+                ForEach(Array(drawn.committed.indices), id: \.self) { index in
+                    MarkdownBlockView(block: drawn.committed[index])
                 }
-                if !snapshot.tailBlocks.isEmpty {
+                if !drawn.tailBlocks.isEmpty {
                     // The moving part of the message is one element with a
                     // fixed id, re-parsed per delta (O(tail), not O(reply)).
-                    MarkdownBlocksView(blocks: snapshot.tailBlocks, highlightsCode: false)
+                    MarkdownBlocksView(blocks: drawn.tailBlocks, highlightsCode: false)
                         .id("tail")
                 }
             }
@@ -84,6 +90,20 @@ struct MarkdownRenderSnapshot {
 
     var isEmpty: Bool {
         committed.isEmpty && tailBlocks.isEmpty
+    }
+
+    /// The same blocks with the streaming caret at the end of the reply. The
+    /// caret belongs to the block a delta is still extending — the tail — and
+    /// falls back to the last committed block once a stall has settled the
+    /// parse while the run is still open.
+    func addingCaret() -> MarkdownRenderSnapshot {
+        var copy = self
+        if !copy.tailBlocks.isEmpty {
+            copy.tailBlocks = MarkdownCaret.addingCaret(to: copy.tailBlocks)
+        } else if !copy.committed.isEmpty {
+            copy.committed = MarkdownCaret.addingCaret(to: copy.committed)
+        }
+        return copy
     }
 }
 

@@ -1,0 +1,13 @@
+diff --git a/.github/workflows/ios-release.yml b/.github/workflows/ios-release.yml
+index 87a2219..7552a48 100644
+--- a/.github/workflows/ios-release.yml
++++ b/.github/workflows/ios-release.yml
+@@ -27,7 +27,7 @@ on:
+         required: false
+         default: ''
+       xcode_path:
+-        description: 'Xcode bundle to build with (e.g. /Applications/Xcode_27.1.app). Defaults to the ACCEPTED_XCODE_PATH repository variable, then the newest installed release.'
++        description: 'Xcode bundle to build with, as an absolute .app path the runner has (e.g. /Applications/Xcode.app). Defaults to the ACCEPTED_XCODE_PATH repository variable, then the newest installed release.'
+         type: string
+         required: false
+         default: ''

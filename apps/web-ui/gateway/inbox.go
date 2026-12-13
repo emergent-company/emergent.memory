@@ -24,15 +24,27 @@ func activeProjectIDFromContext(ctx context.Context, fallback string) string {
 	return fallback
 }
 
-// Inbox tab keys. The server's lifecycle tabs (all/important/other/snoozed/
-// cleared) are adapted to the inbox's own tabs: "unread" and "action" are list
-// filters over the all tab, the rest map straight through.
+// Inbox tab keys. The server's lifecycle buckets (all/important/other/snoozed/
+// cleared) are re-framed as the inbox's triage tabs: Primary is the important
+// bucket, Other the remainder, Later the snoozed notifications, Cleared the
+// cleared ones, and All the server's unfiltered bucket (neither cleared nor
+// currently snoozed) — kept so a notification with an unrecognised importance
+// can never become unreachable. Unread and Needs action are no longer tabs;
+// they are composable chips (see inboxView.Unread / .Action).
 const (
 	inboxTabAll     = "all"
-	inboxTabUnread  = "unread"
-	inboxTabAction  = "action"
-	inboxTabSnoozed = "snoozed"
+	inboxTabPrimary = "primary"
+	inboxTabOther   = "other"
+	inboxTabLater   = "later"
 	inboxTabCleared = "cleared"
+)
+
+// Retired tab values: "unread" and "action" used to be tabs. A request for one
+// redirects to the All tab with the equivalent chip selected, so a bookmark
+// keeps its meaning.
+const (
+	inboxTabUnreadRetired = "unread"
+	inboxTabActionRetired = "action"
 )
 
 // inboxTabDef is one tab in the inbox tab strip, in display order.
@@ -42,25 +54,29 @@ type inboxTabDef struct {
 	Icon  string
 }
 
-// inboxTabs is the ordered tab strip (spec: All / Unread / Action required /
-// Snoozed / Cleared).
+// inboxTabDefs is the ordered tab strip (spec: All / Primary / Other / Later /
+// Cleared).
 var inboxTabDefs = []inboxTabDef{
 	{Key: inboxTabAll, Label: "All", Icon: "lucide--inbox"},
-	{Key: inboxTabUnread, Label: "Unread", Icon: "lucide--circle-dot"},
-	{Key: inboxTabAction, Label: "Action required", Icon: "lucide--hand"},
-	{Key: inboxTabSnoozed, Label: "Snoozed", Icon: "lucide--alarm-clock"},
+	{Key: inboxTabPrimary, Label: "Primary", Icon: "lucide--star"},
+	{Key: inboxTabOther, Label: "Other", Icon: "lucide--layers"},
+	{Key: inboxTabLater, Label: "Later", Icon: "lucide--alarm-clock"},
 	{Key: inboxTabCleared, Label: "Cleared", Icon: "lucide--archive"},
 }
 
-// inboxTabFor normalizes a raw tab query value, defaulting to all.
+// inboxTabFor normalizes a raw tab query value to a current tab key, defaulting
+// to all. The retired unread/action values also fall back to all here; the
+// handler redirects them to the equivalent chip before this is consulted (see
+// inboxRetiredTabRedirect), so this fallback is only a safety net for a value
+// that slipped through.
 func inboxTabFor(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case inboxTabUnread:
-		return inboxTabUnread
-	case inboxTabAction:
-		return inboxTabAction
-	case inboxTabSnoozed:
-		return inboxTabSnoozed
+	case inboxTabPrimary:
+		return inboxTabPrimary
+	case inboxTabOther:
+		return inboxTabOther
+	case inboxTabLater:
+		return inboxTabLater
 	case inboxTabCleared:
 		return inboxTabCleared
 	default:
@@ -68,26 +84,54 @@ func inboxTabFor(raw string) string {
 	}
 }
 
+// inboxRetiredTabFor reports whether a raw tab value is a retired tab and, when
+// it is, the equivalent chip state (always on the All tab). ok is false for a
+// current or unknown value.
+func inboxRetiredTabFor(raw string) (unread, action, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case inboxTabUnreadRetired:
+		return true, false, true
+	case inboxTabActionRetired:
+		return false, true, true
+	default:
+		return false, false, false
+	}
+}
+
 // inboxView is the render state for InboxPage.
 type inboxView struct {
+	// Scope is the resolved view scope in the inbox vocabulary (all|account|
+	// project): all is the default "all projects" view, account is the
+	// Account-only filter, project is a single selected project (via ?project=
+	// or ?scope=project). It is emitted as data-scope so the client streams and
+	// counts the view it shows.
 	Scope string
 	Tab   string
-	// Notifications is the filtered list for the active scope+tab.
+	// Unread and Action are the composable filter chips, each narrowing the
+	// active tab's list. Both are URL state so a filtered view can be linked.
+	Unread bool
+	Action bool
+	// Grouping is the bundle grouping mode: inboxGroupingBySubject (default) or
+	// inboxGroupingNone.
+	Grouping string
+	// Notifications is the filtered list for the active scope+tab+chips.
 	Notifications []Notification
-	// Counts is the per-tab summary for the active scope (nil when unavailable).
+	// Counts is the per-tab summary for the active scope+project (nil when
+	// unavailable).
 	Counts *NotificationCounts
-	// Project is the active project (nil when none is selected).
+	// Project is the active project (nil when none is selected), used to resolve
+	// ?scope=project and to include the active project in the filter options.
 	Project *Project
-	// ProjectSelected is true when project scope has a resolvable project.
-	ProjectSelected bool
-	// ProjectNames maps a project id to its display name, for account-scope row
-	// attribution (best-effort: an unresolved id renders no chip).
+	// ProjectNames maps a project id to its display name, for row attribution
+	// when the view spans projects (best-effort: an unresolved id renders no
+	// chip).
 	ProjectNames map[string]string
-	// ProjectFilter is the account-scope project filter (?project=), validated
-	// against the fetched project list; "" means "all projects".
+	// ProjectFilter is the selected project (?project=, or the active project
+	// under ?scope=project), validated against the fetched project list; "" means
+	// "all projects".
 	ProjectFilter string
-	// ProjectOptions is the ordered project list the account filter offers
-	// ("All projects" + the caller's projects).
+	// ProjectOptions is the ordered project list the filter offers ("All
+	// projects" + the caller's projects).
 	ProjectOptions []ProjectRef
 	// LoadErr is a real list-load failure (Memory unreachable); empty states are
 	// not errors.
@@ -99,35 +143,46 @@ type inboxView struct {
 	FlashErr error
 }
 
-// inboxProjectFilter returns the effective project filter for an inbox scope.
-// The Project scope narrows to the active project. Everything and Account pass
-// through the user's explicit project filter (?project=): "" lists every row in
-// scope, a non-empty id narrows to that project. That filter is an explicit
-// user choice, not the #1342 auto-narrow — that defect passed the ACTIVE
-// project id for every scope, so a user with 11 account unread spread across 7
-// projects saw only the 2 belonging to the active project while the bell (all
-// account unread) read 11.
-func inboxProjectFilter(scope string, project *Project, filter string) string {
-	if scope == inboxScopeProject {
-		if project == nil {
-			return ""
-		}
-		return project.ID
+// inboxViewFilter resolves the inbox's effective scope and project from the raw
+// request inputs, in the inbox vocabulary (all|account|project) plus a project
+// id ("": all projects). It is the single source of truth both the page/list
+// builder and the bell use, so the bell can never disagree with the list it
+// links to (#1342, #document-lifecycle).
+//
+// Resolution order (design.md):
+//
+//   - account scope → Account-only view, never narrowed by a project;
+//   - an explicit, validated ?project= → that project;
+//   - project scope with no project parameter → the request's active project;
+//   - anything else → all projects.
+func inboxViewFilter(scope, projectParam string, active *Project) (string, string) {
+	switch {
+	case scope == inboxScopeAccount:
+		return inboxScopeAccount, ""
+	case projectParam != "":
+		return inboxScopeProject, projectParam
+	case scope == inboxScopeProject && active != nil:
+		return inboxScopeProject, active.ID
+	default:
+		return inboxScopeAll, ""
 	}
-	return filter
 }
 
-// inboxListParams maps the inbox tab onto memory's list filters.
-func inboxListParams(scope, projectID, tab string) NotificationListParams {
-	p := NotificationListParams{Scope: scope, ProjectID: projectID}
+// inboxListParams maps the inbox tab and filter chips onto memory's list
+// filters. The scope is the upstream scope ("" means "all scopes").
+func inboxListParams(scope, projectID, tab string, unread, action bool) NotificationListParams {
+	p := NotificationListParams{
+		Scope:          scope,
+		ProjectID:      projectID,
+		UnreadOnly:     unread,
+		RequiresAction: action,
+	}
 	switch tab {
-	case inboxTabUnread:
-		p.Tab = "all"
-		p.UnreadOnly = true
-	case inboxTabAction:
-		p.Tab = "all"
-		p.RequiresAction = true
-	case inboxTabSnoozed:
+	case inboxTabPrimary:
+		p.Tab = "important"
+	case inboxTabOther:
+		p.Tab = "other"
+	case inboxTabLater:
 		p.Tab = "snoozed"
 	case inboxTabCleared:
 		p.Tab = "cleared"
@@ -137,19 +192,41 @@ func inboxListParams(scope, projectID, tab string) NotificationListParams {
 	return p
 }
 
-// uiInbox renders the inbox page: scope switch, tabs, list, and empty states.
+// uiInbox renders the inbox page: filter bar, tab strip, list, and empty states.
 //
 // A request from the project filter form refreshes only the list region (plus
 // the out-of-band tab strip, so counts stay current); the form pushes the URL,
 // so the page around the list — and a reload — keep the filter. This reuses the
 // same fragment the live inbox uses, so the two can never disagree.
 func (s *Server) uiInbox(c echo.Context) error {
+	if err := inboxRetiredTabRedirect(c); err != nil {
+		return err
+	}
 	view := s.inboxViewFor(c)
 	if targetsResultsRegion(c.Request(), inboxResultsRegion) {
 		renderPartial(c.Response().Writer, c.Request(), inboxListPartial(view))
 		return nil
 	}
 	return s.page(c, pageTitle("Inbox"), InboxPage(view))
+}
+
+// inboxRetiredTabRedirect redirects a retired ?tab=unread|action value to the
+// All tab with the equivalent chip selected, preserving the rest of the query
+// string (scope, project, grouping). nil when the tab is current.
+func inboxRetiredTabRedirect(c echo.Context) error {
+	unread, action, ok := inboxRetiredTabFor(c.QueryParam("tab"))
+	if !ok {
+		return nil
+	}
+	q := c.Request().URL.Query()
+	q.Del("tab")
+	if unread {
+		q.Set("unread", "1")
+	}
+	if action {
+		q.Set("action", "1")
+	}
+	return c.Redirect(http.StatusSeeOther, "/inbox?"+q.Encode())
 }
 
 // uiInboxList renders /partial/inbox-list: the fragment the inbox JS swaps into
@@ -164,61 +241,64 @@ func (s *Server) uiInboxList(c echo.Context) error {
 }
 
 // inboxViewFor builds the render state for one inbox request (page or list
-// fragment): scope, tab, active project, project attribution/filter, the
-// filtered list, and per-tab counts. Both render paths share it.
+// fragment): the filter resolution, the active project, the project
+// attribution/filter, the filtered list, and per-tab counts. Both render paths
+// share it.
 func (s *Server) inboxViewFor(c echo.Context) inboxView {
 	ctx := c.Request().Context()
-	scope := notificationScope(c.QueryParam("scope"))
+	rawScope := notificationScope(c.QueryParam("scope"))
 	flashMsg, warnMsg, _ := mergeFlashFromQuery(c)
 	view := inboxView{
-		Scope:    scope,
 		Tab:      inboxTabFor(c.QueryParam("tab")),
+		Unread:   inboxChipFromQuery(c.QueryParam("unread")),
+		Action:   inboxChipFromQuery(c.QueryParam("action")),
+		Grouping: inboxGroupingFor(c.QueryParam("grouping")),
 		FlashMsg: flashMsg,
 		WarnMsg:  warnMsg,
 		FlashErr: flashError(c),
 	}
 
-	// Resolve the active project for the Project scope + its opt-in entry.
+	// Resolve the active project (needed by ?scope=project and to include the
+	// active project in the filter option list).
 	if p, err := s.memory.GetCurrentProject(ctx); err == nil && p != nil {
 		view.Project = p
 	}
-	if scope == inboxScopeProject {
-		if view.Project == nil {
-			// No active project: the Project inbox cannot list anything. The
-			// view carries ProjectSelected=false so both the page and the list
-			// fragment render the "select a project" state without a list call.
-			return view
-		}
-		view.ProjectSelected = true
-	}
 
-	// Projects for row attribution and the project filter. Everything and
-	// Account both list rows from several projects, so both need the name map
-	// and the option list. Best-effort: a failure leaves an empty name map and
-	// option list, so rows render without a chip and the filter offers only
-	// "All projects". The list itself must still render.
-	if scope != inboxScopeProject {
-		if projects, err := s.memory.ListProjects(ctx); err == nil {
-			view.ProjectOptions = projects
-			view.ProjectNames = make(map[string]string, len(projects))
+	// Projects for row attribution and the project filter. Every scope renders
+	// the filter, so every scope fetches the name map and the option list.
+	// Best-effort: a failure leaves an empty name map and option list, so rows
+	// render without a chip and the filter offers only "All projects". The list
+	// itself must still render.
+	projectParam := ""
+	if projects, err := s.memory.ListProjects(ctx); err == nil {
+		view.ProjectOptions = projects
+		view.ProjectNames = make(map[string]string, len(projects))
+		for _, p := range projects {
+			view.ProjectNames[p.ID] = p.Name
+		}
+		// Validate ?project= against the fetched list (fail closed: an unknown
+		// id is ignored, leaving the view unfiltered).
+		if raw := strings.TrimSpace(c.QueryParam("project")); raw != "" {
 			for _, p := range projects {
-				view.ProjectNames[p.ID] = p.Name
-			}
-			// Validate ?project= against the fetched list (fail closed: an
-			// unknown id is ignored, leaving the account inbox unfiltered).
-			if raw := strings.TrimSpace(c.QueryParam("project")); raw != "" {
-				for _, p := range projects {
-					if p.ID == raw {
-						view.ProjectFilter = raw
-						break
-					}
+				if p.ID == raw {
+					projectParam = raw
+					break
 				}
 			}
 		}
 	}
 
-	projectID := inboxProjectFilter(scope, view.Project, view.ProjectFilter)
-	items, err := s.memory.ListNotifications(ctx, inboxListParams(notificationUpstreamScope(scope), projectID, view.Tab))
+	// Resolve the effective scope + project, then ensure the selected project is
+	// among the options the filter can render as selected (?scope=project's
+	// active project may not be in ListProjects).
+	scope, projectID := inboxViewFilter(rawScope, projectParam, view.Project)
+	view.Scope = scope
+	view.ProjectFilter = projectID
+	if projectID != "" {
+		view.ProjectOptions = inboxProjectOptionsWith(view.ProjectOptions, projectID, view.Project)
+	}
+
+	items, err := s.memory.ListNotifications(ctx, inboxListParams(notificationUpstreamScope(scope), projectID, view.Tab, view.Unread, view.Action))
 	if err != nil {
 		view.LoadErr = userFacingError(err)
 		return view
@@ -235,6 +315,30 @@ func (s *Server) inboxViewFor(c echo.Context) inboxView {
 		view.Counts = counts
 	}
 	return view
+}
+
+// inboxChipFromQuery reads a chip query value: "1" or "true" is on, anything
+// else off.
+func inboxChipFromQuery(raw string) bool {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	return v == "1" || v == "true"
+}
+
+// inboxProjectOptionsWith returns the project option list with projectID
+// guaranteed present (using active for its name when the id is not already in
+// the list), so the filter can render ?scope=project's active project as the
+// selected option.
+func inboxProjectOptionsWith(options []ProjectRef, projectID string, active *Project) []ProjectRef {
+	for _, p := range options {
+		if p.ID == projectID {
+			return options
+		}
+	}
+	name := ""
+	if active != nil && active.ID == projectID {
+		name = active.Name
+	}
+	return append([]ProjectRef{{ID: projectID, Name: name}}, options...)
 }
 
 // uiOrgInbox lands an org-scoped inbox entry point on the org's project inbox.
@@ -314,9 +418,10 @@ func orgInboxProject(tree []OrgWithProjectsDto, recent []string, orgID string) s
 
 // inboxBellScope resolves the inbox scope a request is displaying, so the bell
 // can count exactly the inbox it links to. Only the inbox route carries a
-// scope; every other page defaults to the Everything inbox — the one the bell
-// lands on. Project scope resolves the active project and never falls back to a
-// different scope.
+// filter; every other page defaults to the all-projects inbox — the one the bell
+// lands on. The resolution reuses inboxViewFilter so the bell and the list can
+// never disagree: a project filter (?project= or ?scope=project) narrows the
+// bell to that project, and Account-only narrows it to account.
 //
 // Two regressions live in this function's history. #1342: the bell summed the
 // account and project scopes while the inbox listed only one, so a user with 9
@@ -326,13 +431,42 @@ func orgInboxProject(tree []OrgWithProjectsDto, recent []string, orgID string) s
 // Both are fixed by the same invariant — the bell counts the scope the inbox
 // lists, and the default inbox now lists everything.
 func (s *Server) inboxBellScope(c echo.Context) (scope, projectID string) {
-	scope = inboxScopeAll
+	rawScope := inboxScopeAll
+	projectParam := ""
 	if c.Path() == "/inbox" {
-		scope = notificationScope(c.QueryParam("scope"))
+		rawScope = notificationScope(c.QueryParam("scope"))
+		projectParam = c.QueryParam("project")
 	}
-	if scope == inboxScopeProject {
-		projectID = activeProjectIDFromContext(c.Request().Context(), s.cfg.MemoryProjectID)
+	// The bell counts the view it links to, so it must resolve the project the
+	// same way the page does — including validating ?project= against the
+	// caller's projects. A failure to validate degrades to "all projects", the
+	// same fail-closed the page applies.
+	if projectParam != "" {
+		if projects, err := s.memory.ListProjects(c.Request().Context()); err == nil {
+			valid := false
+			for _, p := range projects {
+				if p.ID == projectParam {
+					valid = true
+					break
+				}
+			}
+			if !valid {
+				projectParam = ""
+			}
+		}
 	}
+	var active *Project
+	if rawScope == inboxScopeProject {
+		// The bell resolves the project cheaply from context (session project or
+		// the static deployment project) rather than a GetCurrentProject round
+		// trip: it renders on every page, and it only needs the id to count. The
+		// page resolves the same id through GetCurrentProject for its name, so
+		// the two agree whenever a project is actually selected.
+		if id := activeProjectIDFromContext(c.Request().Context(), s.cfg.MemoryProjectID); id != "" {
+			active = &Project{ID: id}
+		}
+	}
+	scope, projectID = inboxViewFilter(rawScope, projectParam, active)
 	return scope, projectID
 }
 
@@ -353,34 +487,85 @@ func (s *Server) notificationUnread(ctx context.Context, scope, projectID string
 	return c.Unread
 }
 
-// inboxFilterHref builds an inbox link preserving the scope, tab, and account
-// project filter. The project param is dropped when empty, so project-scope
-// tabs and an unfiltered account inbox keep a clean URL.
-func inboxFilterHref(scope, tab, project string) string {
-	q := url.Values{"scope": {scope}, "tab": {tab}}
+// inboxHref builds an inbox URL carrying the full filter state: tab, the
+// unread/action chips, the grouping mode, the account-only scope and the project
+// filter. A value that equals its default (all tab, chip off, by-subject
+// grouping, no project) drops its parameter so a clean URL stays clean.
+func inboxHref(tab string, unread, action bool, grouping, scope, project string) string {
+	q := url.Values{}
+	if tab != "" && tab != inboxTabAll {
+		q.Set("tab", tab)
+	}
+	if unread {
+		q.Set("unread", "1")
+	}
+	if action {
+		q.Set("action", "1")
+	}
+	if grouping != "" && grouping != inboxGroupingBySubject {
+		q.Set("grouping", grouping)
+	}
+	if scope == inboxScopeAccount {
+		q.Set("scope", "account")
+	}
 	if project != "" {
 		q.Set("project", project)
+	}
+	if len(q) == 0 {
+		return "/inbox"
 	}
 	return "/inbox?" + q.Encode()
 }
 
-// inboxScopeHref builds a scope-switch link (resets to the all tab and drops
-// the project filter). Everything is the default scope, so its link is the bare
-// inbox URL.
-func inboxScopeHref(scope string) string {
-	if scope == inboxScopeAll {
-		return "/inbox"
-	}
-	return "/inbox?" + url.Values{"scope": {scope}}.Encode()
+// inboxTabHref builds a tab-strip link: it changes only the tab, preserving the
+// chips, grouping and project filter.
+func inboxTabHref(d inboxView, tab string) string {
+	return inboxHref(tab, d.Unread, d.Action, d.Grouping, d.Scope, d.ProjectFilter)
 }
 
-// inboxScopeCount returns the unread count shown next to the scope switch's
-// Project entry (account count is covered by the bell).
-func (v inboxView) scopeUnread() int {
+// inboxUnreadHref toggles the Unread chip, preserving everything else.
+func inboxUnreadHref(d inboxView) string {
+	return inboxHref(d.Tab, !d.Unread, d.Action, d.Grouping, d.Scope, d.ProjectFilter)
+}
+
+// inboxActionHref toggles the Needs action chip, preserving everything else.
+func inboxActionHref(d inboxView) string {
+	return inboxHref(d.Tab, d.Unread, !d.Action, d.Grouping, d.Scope, d.ProjectFilter)
+}
+
+// inboxAccountOnlyHref toggles the Account-only filter, preserving everything
+// else.
+func inboxAccountOnlyHref(d inboxView) string {
+	scope := d.Scope
+	if scope == inboxScopeAccount {
+		scope = inboxScopeAll
+	} else {
+		scope = inboxScopeAccount
+	}
+	return inboxHref(d.Tab, d.Unread, d.Action, d.Grouping, scope, d.ProjectFilter)
+}
+
+// inboxGroupingHref changes the grouping mode, preserving everything else.
+func inboxGroupingHref(d inboxView, grouping string) string {
+	return inboxHref(d.Tab, d.Unread, d.Action, grouping, d.Scope, d.ProjectFilter)
+}
+
+// inboxUnreadCount returns the view-wide unread count for the Unread chip (0
+// when counts are unavailable).
+func (v inboxView) inboxUnreadCount() int {
 	if v.Counts == nil {
 		return 0
 	}
 	return v.Counts.Unread
+}
+
+// inboxActionCount returns the view-wide action-required count for the Needs
+// action chip (0 when counts are unavailable).
+func (v inboxView) inboxActionCount() int {
+	if v.Counts == nil {
+		return 0
+	}
+	return v.Counts.RequiresAction
 }
 
 // --- Notification preferences page (project-inbox opt-in, task 9.3) ---

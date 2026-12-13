@@ -45,6 +45,7 @@ func newWorkBoardEcho(f MemoryBackend) (*Server, *echo.Echo) {
 	s := &Server{cfg: Config{}, memory: f}
 	e := echo.New()
 	e.GET("/work/board/partial", s.uiWorkBoardPartial)
+	e.GET("/work/board/more", s.uiWorkBoardMore)
 	e.GET("/work/board/stream", s.workBoardStream)
 	e.GET("/work/:section", s.uiWorkSection)
 	e.POST("/work/items/:canonicalId/approve", s.uiWorkApprove)
@@ -100,6 +101,47 @@ func TestWorkBoardPartialRendersTheFrame(t *testing.T) {
 	e2.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/work/board/partial", nil))
 	if !strings.Contains(rec2.Body.String(), `id="work-board"`) {
 		t.Errorf("an empty board rendered no swap region:\n%s", rec2.Body.String())
+	}
+}
+
+// TestWorkBoardMoreReconnectsStreamAtTheNewWindow pins the load-more response: it
+// is the board frame, loaded with the larger window the request asked for, plus an
+// out-of-band replacement of the live-stream element whose connect URL names that
+// same window. Without the replacement the still-open stream would morph the older
+// cards away on its next event, because a connection's query is fixed for its
+// lifetime (#2004).
+func TestWorkBoardMoreReconnectsStreamAtTheNewWindow(t *testing.T) {
+	const window = 400
+	items := make([]WorkItem, 0, window)
+	for i := 0; i < window; i++ {
+		items = append(items, WorkItem{CanonicalID: fmt.Sprintf("w%d", i), Type: "Task", Status: "ready"})
+	}
+	f := &fakeMemory{
+		compiled: &CompiledSchemaTypes{ObjectTypes: []CompiledType{
+			{Name: "Task", BoardEnabled: true, AllowedStatuses: []string{"ready"}},
+		}},
+		workItems: items,
+	}
+	_, e := newWorkBoardEcho(f)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/work/board/more?type=Task&limit=400", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	if f.lastWorkItemsLimit != window {
+		t.Errorf("load-more fetched limit %d, want the requested %d", f.lastWorkItemsLimit, window)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`id="work-board"`,
+		`data-board-query="limit=400&amp;type=Task"`,
+		`id="work-board-live"`,
+		`hx-swap-oob="true"`,
+		`hx-sse:connect="/work/board/stream?limit=400&amp;type=Task"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("load-more response missing %q:\n%s", want, body)
+		}
 	}
 }
 
@@ -191,37 +233,74 @@ func TestWorkBoardPartialEmitsStatusMap(t *testing.T) {
 	}
 }
 
-// TestWorkBoardHealthReadout pins the circuit-breaker banner that moved off the
-// retired board page: an unhealthy reaction agent is listed, a healthy one is
-// not, and the region renders even when every agent is fine (so a live frame can
-// clear a stale alert).
+// renderHealthRegion renders the health readout with the board's own return path,
+// which is what the page and the live stream pass.
+func renderHealthRegion(t *testing.T, rows []boardAgentHealth, queues []AgentQueueStat) string {
+	t.Helper()
+	return renderHTML(t, workBoardHealthRegion(rows, queues, "/work/board"))
+}
+
+// TestWorkBoardHealthReadout pins the circuit-breaker banner: an unhealthy agent
+// is listed, a healthy one is not, and the region renders even when every agent
+// is fine (so a live frame can clear a stale alert). A row is not a dead end: it
+// links the run that failed, the work item the run was bound to, and the verb
+// that moves it along.
 func TestWorkBoardHealthReadout(t *testing.T) {
+	subject := "4b03eb6f-8e70-41b6-b4da-db7cba1d8826"
+	errText := "agent stopped: step watchdog timeout — no progress within 10m0s"
 	agents := []ScheduledAgent{
-		{Name: "researcher", TriggerType: "reaction", Enabled: true, ConsecutiveFailures: 3},
-		{Name: "coder", TriggerType: "schedule", Enabled: true, ConsecutiveFailures: 0},
+		{ID: "a-researcher", Name: "researcher", TriggerType: "reaction", Enabled: true, ConsecutiveFailures: 3},
+		{ID: "a-coder", Name: "coder", TriggerType: "schedule", Enabled: true, ConsecutiveFailures: 0},
 		// A scheduled agent that is failing belongs here too: it fires with
 		// nobody asking, so it is the shape most likely to fail unseen (#1279).
-		{Name: "hourly-monitor", TriggerType: "schedule", Enabled: true, ConsecutiveFailures: 4},
+		{ID: "a-monitor", Name: "hourly-monitor", TriggerType: "schedule", Enabled: true, ConsecutiveFailures: 4},
 		// A breaker-disabled agent shows why it stopped, not just that it did.
-		{Name: "triage", TriggerType: "reaction", Enabled: false, ConsecutiveFailures: 5},
+		{ID: "a-triage", Name: "triage", TriggerType: "reaction", Enabled: false, ConsecutiveFailures: 5,
+			DisabledReason: strPtr("disabled after 5 consecutive failures")},
 		// A deliberately disabled manual agent is operator intent, not a fault.
-		{Name: "scratch", TriggerType: "manual", Enabled: false, ConsecutiveFailures: 0},
+		{ID: "a-scratch", Name: "scratch", TriggerType: "manual", Enabled: false, ConsecutiveFailures: 0},
 	}
-	body := renderHTML(t, workBoardHealthRegion(boardUnhealthyAgents(agents), nil))
+	runs := map[string][]ScheduledAgentRun{
+		"a-researcher": {
+			{ID: "r-old", AgentID: "a-researcher", Status: "completed", StartedAt: "2026-12-01T10:00:00Z", ErrorMessage: &errText},
+			{ID: "r-failed", AgentID: "a-researcher", Status: "failed", StartedAt: "2026-12-01T11:00:00Z", SubjectObjectID: &subject, ErrorMessage: &errText},
+		},
+		"a-monitor": {},
+		"a-triage":  {},
+	}
+	items := workItemsByID([]WorkItem{{CanonicalID: subject, Name: "Feedback on h4", Status: "in_progress", Blocked: true, LatestRunStatus: "failed", LatestRunFailureClass: "step_watchdog"}})
+
+	body := renderHealthRegion(t, boardAgentHealthRows(boardUnhealthyAgents(agents), runs, items), nil)
 	if !strings.Contains(body, `data-testid="work-board-health"`) {
 		t.Errorf("health region missing:\n%s", body)
 	}
 	if !strings.Contains(body, "board-agent-health") || !strings.Contains(body, "researcher") {
 		t.Errorf("unhealthy agent not listed:\n%s", body)
 	}
-	if !strings.Contains(body, "hourly-monitor · 4 failures") {
+	if !strings.Contains(body, "hourly-monitor") || !strings.Contains(body, "4 failures") {
 		t.Errorf("a failing schedule agent must be listed with its failure count:\n%s", body)
 	}
 	// Both facts, neither inferred from the other: an operator can disable an
 	// agent that happens to be carrying old failures, so "disabled after N
 	// failures" claimed a cause the readout cannot know.
-	if !strings.Contains(body, "triage · 5 failures · disabled") {
+	if !strings.Contains(body, "triage") || !strings.Contains(body, "5 failures") || !strings.Contains(body, "disabled") {
 		t.Errorf("a disabled agent must show its failure count too:\n%s", body)
+	}
+	if !strings.Contains(body, "disabled after 5 consecutive failures") {
+		t.Errorf("the breaker's own reason must be shown:\n%s", body)
+	}
+	// The failure line links the run transcript.
+	if !strings.Contains(body, "Last run failed:") || !strings.Contains(body, "/runs/r-failed") {
+		t.Errorf("the newest failed run must be linked:\n%s", body)
+	}
+	// The bound work item is named and linked.
+	if !strings.Contains(body, "Feedback on h4") || !strings.Contains(body, "/objects/"+subject) {
+		t.Errorf("the bound work item must be named and linked:\n%s", body)
+	}
+	// A blocked item with a terminal failure offers its action as a plain post,
+	// with the board as the return target.
+	if !strings.Contains(body, "/work/items/"+subject+"/retry") || !strings.Contains(body, `name="return_to" value="/work/board"`) {
+		t.Errorf("the row must offer the item action:\n%s", body)
 	}
 	if strings.Contains(body, "coder") {
 		t.Errorf("healthy schedule agent must not be listed as unhealthy:\n%s", body)
@@ -231,7 +310,7 @@ func TestWorkBoardHealthReadout(t *testing.T) {
 	}
 
 	// All healthy: the region exists, the alert does not.
-	healthy := renderHTML(t, workBoardHealthRegion(nil, nil))
+	healthy := renderHealthRegion(t, nil, nil)
 	if !strings.Contains(healthy, `id="work-board-health"`) {
 		t.Errorf("healthy readout has no swap region:\n%s", healthy)
 	}
@@ -240,48 +319,152 @@ func TestWorkBoardHealthReadout(t *testing.T) {
 	}
 }
 
-// TestWorkBoardCountReadout pins the "N of M types" readout as its own swap
-// region: the live stream refreshes it without touching the matrices.
-func TestWorkBoardCountReadout(t *testing.T) {
+// TestWorkBoardTabsReadout pins the tab strip as its own swap region: the live
+// stream can re-send it without touching the matrix.
+func TestWorkBoardTabsReadout(t *testing.T) {
 	data := workData{
-		BoardTypes: []CompiledType{{Name: "Bug"}, {Name: "Task"}, {Name: "Note"}},
-		Matrices:   []workMatrix{{Type: "Bug"}, {Type: "Task"}},
+		BoardTypes:   []CompiledType{{Name: "Bug"}, {Name: "Task"}, {Name: "Note"}},
+		SelectedType: "Task",
+		TypeCounts:   map[string]int{"Bug": 2, "Task": 3, "Note": 0},
 	}
-	body := renderHTML(t, workBoardCount(data))
-	if !strings.Contains(body, `id="work-board-count"`) {
-		t.Errorf("count readout is not a swap region:\n%s", body)
+	body := renderHTML(t, workBoardTabs(data))
+	if !strings.Contains(body, `id="work-board-tabs"`) {
+		t.Errorf("tab strip is not a swap region:\n%s", body)
 	}
-	if !strings.Contains(body, "2") || !strings.Contains(body, "3 types") {
-		t.Errorf("count readout = %q, want \"2 of 3 types\"", body)
+	for _, want := range []string{`data-testid="work-board-type-tabs"`, `data-testid="work-type-tab-Bug"`, `data-testid="work-type-tab-Task"`, `data-testid="work-type-tab-Note"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("tab strip missing %q:\n%s", want, body)
+		}
 	}
 }
 
-// TestBoardViewQuery pins the board's view-state reduction. The type filter is
-// the only thing that has to survive a re-render, and it must survive intact:
-// dropping it widens a filtered board to every type behind a control that still
-// shows the subset, and carrying unrelated params would leak the rest of the
-// request into every action URL.
+// TestWorkBoardTypeIdentityOmitsTheItemCount is the regression for #2001: the
+// selected type's identity line shows the tile and the label only. The type tab
+// above the board already carries the type's workload count, so the identity line
+// repeated the same number directly under it.
+func TestWorkBoardTypeIdentityOmitsTheItemCount(t *testing.T) {
+	data := workData{
+		BoardTypes:   []CompiledType{{Name: "GitHubIssue", Label: "GitHub issue"}},
+		SelectedType: "GitHubIssue",
+	}
+	data.Matrix.Total = 200
+	body := renderHTML(t, workBoardTypeIdentity(data))
+	if !strings.Contains(body, `data-testid="work-type-GitHubIssue"`) {
+		t.Fatalf("identity line lost its anchor:\n%s", body)
+	}
+	if !strings.Contains(body, "GitHub issue") {
+		t.Errorf("identity line missing the type label:\n%s", body)
+	}
+	if strings.Contains(body, ">200<") {
+		t.Errorf("identity line still prints the duplicate item count:\n%s", body)
+	}
+}
+
+// TestWorkBoardTabsOmitTheItemCount is the regression for #2000: the type tabs
+// carry the type's icon and label, never a counter. The per-type count is capped
+// by the fetch window, so it read as a workload total while it was only "at least
+// this many" — the count still exists for load-more (workBoardHasMore), it just
+// no longer rides in the strip.
+func TestWorkBoardTabsOmitTheItemCount(t *testing.T) {
+	types := []CompiledType{
+		{Name: "Bug", BoardEnabled: true, AllowedStatuses: []string{"open", "closed"}},
+		{Name: "Task", BoardEnabled: true, AllowedStatuses: []string{"ready", "done"}},
+	}
+	data := workData{
+		ObjectTypes: types,
+		BoardTypes:  boardTypesFromCompiled(&CompiledSchemaTypes{ObjectTypes: types}),
+	}
+	items := []WorkItem{
+		{Type: "Bug", Status: "open", CanonicalID: "b1"},
+		{Type: "Bug", Status: "open", CanonicalID: "b2"},
+		{Type: "Task", Status: "ready", CanonicalID: "t1"},
+	}
+	applyWorkBoardItems(&data, items, url.Values{"type": {"Bug"}, "execFilter": {"1"}, "exec": {"blocked"}})
+	if data.TypeCounts["Bug"] != 2 || data.TypeCounts["Task"] != 1 {
+		t.Fatalf("per-type counts = %#v, want the unfiltered counts", data.TypeCounts)
+	}
+	body := renderHTML(t, workBoardTabs(data))
+	for _, want := range []string{">Bug<", ">Task<"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("tab strip missing type label %q:\n%s", want, body)
+		}
+	}
+	for _, unwanted := range []string{"Bug · 2", "Task · 1", "· 2", "· 1"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("tab strip still prints an item count %q:\n%s", unwanted, body)
+		}
+	}
+}
+
+// TestWorkBoardLoadMoreIgnoresExecutionFilter pins the load-more trigger end to
+// end: the per-type fetch window is a property of the read, so a type that filled
+// it still offers the next window when the execution filter draws none of its
+// items. The frame carries the next window's URL on the swap region and no cap
+// notice — the notice was removed in #2004 in favour of loading on scroll.
+func TestWorkBoardLoadMoreIgnoresExecutionFilter(t *testing.T) {
+	types := []CompiledType{{Name: "Issue", BoardEnabled: true, AllowedStatuses: []string{"open"}}}
+	items := make([]WorkItem, 0, boardItemLimit)
+	for i := 0; i < boardItemLimit; i++ {
+		items = append(items, WorkItem{Type: "Issue", Status: "open", CanonicalID: fmt.Sprintf("i%d", i)})
+	}
+	data := workData{
+		ObjectTypes: types,
+		BoardTypes:  boardTypesFromCompiled(&CompiledSchemaTypes{ObjectTypes: types}),
+		Query:       url.Values{"type": {"Issue"}},
+	}
+	applyWorkBoardItems(&data, items, url.Values{"type": {"Issue"}, "execFilter": {"1"}, "exec": {"blocked"}})
+	if data.Matrix.Total != 0 {
+		t.Fatalf("filtered matrix total = %d, want 0", data.Matrix.Total)
+	}
+	if !workBoardHasMore(data) {
+		t.Fatal("a narrowing execution filter must not hide that the fetch window is full")
+	}
+	body := renderHTML(t, WorkBoardFrame(data, ""))
+	if !strings.Contains(body, `data-board-more-url="/work/board/more?limit=400&amp;type=Issue"`) {
+		t.Errorf("frame missing the next-window URL:\n%s", body)
+	}
+	for _, forbidden := range []string{"work-board-cap-notice", "Showing the newest"} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("frame still carries the removed cap notice %q:\n%s", forbidden, body)
+		}
+	}
+}
+
+// TestBoardViewQuery pins the board's view-state reduction. The selected type
+// and the execution checklist are the state that has to survive a re-render, and
+// they must survive intact: dropping them widens a filtered board behind controls
+// that still show the subset, and carrying unrelated params would leak the rest of
+// the request into every action URL.
 //
-// The values are also resolved against the board's own types (#878), so the
-// published query and the rendered matrices come from one set: a repeat, an
-// unknown type and a type the board does not enable are all dropped here rather
-// than published and then ignored by the renderer.
+// Values are resolved against the board's own types and bucket set (#878), so the
+// published query and the rendered board come from one set: a repeat, an unknown
+// type and a type the board does not enable are all dropped here rather than
+// published and then ignored by the renderer.
 func TestBoardViewQuery(t *testing.T) {
 	boardTypes := []CompiledType{{Name: "Task", BoardEnabled: true}, {Name: "Bug", BoardEnabled: true}}
 	tests := []struct {
 		name, in, want string
 	}{
 		{"empty", "", ""},
-		{"filter only", "filter=1", "filter=1"},
-		{"types only", "type=Task", "type=Task"},
-		{"filter and types", "filter=1&type=Task&type=Bug", "filter=1&type=Task&type=Bug"},
-		{"blank type dropped", "filter=1&type=&type=Task", "filter=1&type=Task"},
-		{"repeated type dropped", "filter=1&type=Task&type=Task", "filter=1&type=Task"},
-		{"unknown type dropped", "filter=1&type=Task&type=Nope", "filter=1&type=Task"},
-		{"non-board type dropped", "filter=1&type=Task&type=Note", "filter=1&type=Task"},
-		{"unknown type alone leaves the filter", "filter=1&type=Nope", "filter=1"},
-		{"unrelated params dropped", "filter=1&type=Task&section=board&agent=a1&q=x", "filter=1&type=Task"},
-		{"filter flag must be exactly 1", "filter=0&type=Task", "type=Task"},
+		{"legacy filter flag dropped", "filter=1", ""},
+		{"type only", "type=Task", "type=Task"},
+		{"repeated type collapses to one", "type=Task&type=Bug", "type=Task"},
+		{"blank type first falls back to the default", "type=&type=Task", ""},
+		{"repeated type dropped", "type=Task&type=Task", "type=Task"},
+		{"unknown type dropped", "type=Nope", ""},
+		{"non-board type dropped", "type=Note", ""},
+		{"unrelated params dropped", "type=Task&section=board&agent=a1&q=x", "type=Task"},
+		{"exec filter only", "execFilter=1&exec=working&exec=idle", "exec=working&exec=idle&execFilter=1"},
+		{"unknown exec bucket dropped", "execFilter=1&exec=working&exec=nope", "exec=working&execFilter=1"},
+		{"repeated exec bucket dropped", "execFilter=1&exec=working&exec=working", "exec=working&execFilter=1"},
+		{"exec values without the flag are ignored", "exec=working", ""},
+		{"explicit empty exec filter", "execFilter=1", "execFilter=1"},
+		{"type and exec", "type=Task&execFilter=1&exec=blocked", "exec=blocked&execFilter=1&type=Task"},
+		{"default window dropped", "type=Task&limit=200", "type=Task"},
+		{"malformed window dropped", "type=Task&limit=abc", "type=Task"},
+		{"grown window kept", "type=Task&limit=400", "limit=400&type=Task"},
+		{"window rounded to a page", "type=Task&limit=250", "limit=400&type=Task"},
+		{"window clamped to the API cap", "type=Task&limit=99999", "limit=1000&type=Task"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -302,12 +485,12 @@ func TestBoardViewQuery(t *testing.T) {
 // filtered board must not widen on a schema hiccup) while still dropping the
 // values that cannot mean anything.
 func TestBoardViewQueryWithoutSchema(t *testing.T) {
-	in, err := url.ParseQuery("filter=1&type=Task&type=Task&type=&type=Bug")
+	in, err := url.ParseQuery("type=Task&type=Task&type=&execFilter=1&exec=working&exec=working")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := boardViewQuery(in, nil).Encode(); got != "filter=1&type=Task&type=Bug" {
-		t.Errorf("boardViewQuery without schema = %q, want filter=1&type=Task&type=Bug", got)
+	if got := boardViewQuery(in, nil).Encode(); got != "exec=working&execFilter=1&type=Task" {
+		t.Errorf("boardViewQuery without schema = %q, want exec=working&execFilter=1&type=Task", got)
 	}
 }
 
@@ -318,9 +501,9 @@ func TestWorkBoardStreamURLCarriesTheView(t *testing.T) {
 	if got := workBoardStreamURL(workData{}); got != "/work/board/stream" {
 		t.Errorf("unfiltered stream URL = %q, want /work/board/stream", got)
 	}
-	data := workData{Query: url.Values{"filter": {"1"}, "type": {"Task"}}}
-	if got := workBoardStreamURL(data); got != "/work/board/stream?filter=1&type=Task" {
-		t.Errorf("filtered stream URL = %q, want /work/board/stream?filter=1&type=Task", got)
+	data := workData{Query: url.Values{"type": {"Task"}, "execFilter": {"1"}, "exec": {"blocked"}}}
+	if got := workBoardStreamURL(data); got != "/work/board/stream?exec=blocked&execFilter=1&type=Task" {
+		t.Errorf("filtered stream URL = %q, want /work/board/stream?exec=blocked&execFilter=1&type=Task", got)
 	}
 }
 
@@ -331,9 +514,9 @@ func TestWorkActionPathCarriesTheView(t *testing.T) {
 	if got := workActionPath("w1", "approve", nil); got != "/work/items/w1/approve" {
 		t.Errorf("unfiltered action path = %q, want /work/items/w1/approve", got)
 	}
-	view := url.Values{"filter": {"1"}, "type": {"Task"}}
-	if got := workActionPath("w1", "approve", view); got != "/work/items/w1/approve?filter=1&type=Task" {
-		t.Errorf("filtered action path = %q, want /work/items/w1/approve?filter=1&type=Task", got)
+	view := url.Values{"type": {"Task"}, "execFilter": {"1"}, "exec": {"blocked"}}
+	if got := workActionPath("w1", "approve", view); got != "/work/items/w1/approve?exec=blocked&execFilter=1&type=Task" {
+		t.Errorf("filtered action path = %q, want /work/items/w1/approve?exec=blocked&execFilter=1&type=Task", got)
 	}
 }
 
@@ -343,17 +526,16 @@ func TestWorkActionPathCarriesTheView(t *testing.T) {
 // same query.
 func TestWorkBoardViewConnectsTheStreamWithItsView(t *testing.T) {
 	data := workData{
-		BoardTypes:     []CompiledType{{Name: "Task", BoardEnabled: true}},
-		SelectedTypes:  []string{"Task"},
-		FilterExplicit: true,
-		Query:          url.Values{"filter": {"1"}, "type": {"Task"}},
-		TypeCounts:     map[string]int{"Task": 1},
-		StatusMap:      defaultBoardStatusMap(),
+		BoardTypes:   []CompiledType{{Name: "Task", BoardEnabled: true}},
+		SelectedType: "Task",
+		Query:        url.Values{"type": {"Task"}, "execFilter": {"1"}, "exec": {"blocked"}},
+		TypeCounts:   map[string]int{"Task": 1},
+		StatusMap:    defaultBoardStatusMap(),
 	}
 	body := renderHTML(t, workBoardView(data))
 	for _, want := range []string{
-		`data-board-query="filter=1&amp;type=Task"`,
-		`hx-sse:connect="/work/board/stream?filter=1&amp;type=Task"`,
+		`data-board-query="exec=blocked&amp;execFilter=1&amp;type=Task"`,
+		`hx-sse:connect="/work/board/stream?exec=blocked&amp;execFilter=1&amp;type=Task"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("filtered board missing %q:\n%s", want, body)
@@ -361,10 +543,10 @@ func TestWorkBoardViewConnectsTheStreamWithItsView(t *testing.T) {
 	}
 
 	unfiltered := renderHTML(t, workBoardView(workData{
-		BoardTypes:    []CompiledType{{Name: "Task", BoardEnabled: true}},
-		SelectedTypes: []string{"Task"},
-		TypeCounts:    map[string]int{"Task": 1},
-		StatusMap:     defaultBoardStatusMap(),
+		BoardTypes:   []CompiledType{{Name: "Task", BoardEnabled: true}},
+		SelectedType: "Task",
+		TypeCounts:   map[string]int{"Task": 1},
+		StatusMap:    defaultBoardStatusMap(),
 	}))
 	if !strings.Contains(unfiltered, `hx-sse:connect="/work/board/stream"`) {
 		t.Errorf("unfiltered board must connect without a query:\n%s", unfiltered)
@@ -386,14 +568,14 @@ func TestWorkActionRefreshKeepsTheTypeFilter(t *testing.T) {
 			{Name: "Bug", BoardEnabled: true, AllowedStatuses: []string{"open", "closed"}},
 		}},
 		workItems: []WorkItem{
-			{CanonicalID: "w1", Type: "Task", Key: "ship-1", Status: "review"},
+			{CanonicalID: "w1", Type: "Task", Key: "ship-1", Status: "review", NeedsReview: true},
 			{CanonicalID: "b1", Type: "Bug", Key: "crash-1", Status: "open"},
 		},
 		workAction: &WorkItemAction{Item: &WorkItemActionItem{CanonicalID: "w1", Status: "done"}},
 	}
 	_, e := newWorkBoardEcho(f)
 	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/work/items/w1/approve?filter=1&type=Task", nil))
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/work/items/w1/approve?type=Task&execFilter=1&exec=review", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -404,7 +586,7 @@ func TestWorkActionRefreshKeepsTheTypeFilter(t *testing.T) {
 	if strings.Contains(body, `data-testid="work-type-Bug"`) {
 		t.Errorf("filtered action refresh widened the board to every type:\n%s", body)
 	}
-	if !strings.Contains(body, `data-board-query="filter=1&amp;type=Task"`) {
+	if !strings.Contains(body, `data-board-query="exec=review&amp;execFilter=1&amp;type=Task"`) {
 		t.Errorf("filtered action refresh lost the view state:\n%s", body)
 	}
 }
@@ -573,6 +755,51 @@ func TestWorkBoardColumnsAreResizable(t *testing.T) {
 		if block := cssRuleBlock(t, string(css), selector); !strings.Contains(block, "col-resize") {
 			t.Errorf("%s must present a col-resize cursor (the grip's hit area is invisible otherwise); got:\n%s", selector, block)
 		}
+	}
+}
+
+// TestWorkBoardNoStatusColumnKeepsTheGridOnOneRow pins #1987: an item with no
+// status renders a "No status" lane, so that lane is a real grid column and must
+// be part of the published status order. When it was filtered out, the client
+// wrote a grid-template-columns one track short of the rendered cells and CSS
+// Grid wrapped the surplus lane onto a second row — the done column appearing
+// under "No status". The grid must also refuse to wrap structurally
+// (grid-flow-col), so any future count drift extends the row sideways under the
+// matrix's horizontal scroll instead of stacking a column.
+func TestWorkBoardNoStatusColumnKeepsTheGridOnOneRow(t *testing.T) {
+	f := workBoardPageMemory()
+	f.workItems = append(f.workItems, WorkItem{CanonicalID: "w2", Type: "Task", Key: "ship-2"})
+	body := renderWorkBoardPage(t, f)
+
+	// The unstatused lane cannot be published as an empty list entry; it gets the
+	// sentinel key, in the same slot the header renders it.
+	matrix := openingTagBefore(t, body, "data-work-matrix")
+	if want := `data-work-columns="-,ready,in_progress,done"`; !strings.Contains(matrix, want) {
+		t.Errorf("matrix wrapper does not publish the No status column (%s): %s", want, matrix)
+	}
+
+	// Every published column has a grip: a short template wraps the remaining
+	// lane onto a second grid row.
+	if got, want := strings.Count(body, "data-work-col-resize="), 4; got != want {
+		t.Errorf("rendered %d column resize grips, want %d (one per rendered column):\n%s", got, want, body)
+	}
+	if strings.Contains(body, `data-work-col-resize=""`) {
+		t.Error("a resize grip still publishes an empty status key, so the client cannot address its track")
+	}
+	if want := "repeat(4, minmax(17.5rem, 1fr))"; !strings.Contains(body, want) {
+		t.Errorf("matrix template is not one track per rendered column (%s)", want)
+	}
+
+	// Both grids must auto-flow in column direction: extra cells become further
+	// columns (scrolled by the matrix) instead of a second row.
+	rest := body
+	for i := 0; i < 2; i++ {
+		grid := openingTagBefore(t, rest, "data-work-board-grid")
+		if !strings.Contains(grid, "grid-flow-col") {
+			t.Errorf("board grid %d does not carry grid-flow-col, so a surplus column wraps under the first (#1987): %s", i, grid)
+		}
+		at := strings.Index(rest, "data-work-board-grid")
+		rest = rest[at+len("data-work-board-grid"):]
 	}
 }
 
@@ -823,14 +1050,14 @@ func TestObjectPreviewBoardActionsSlotCarriesTheView(t *testing.T) {
 	}
 	_, e := newWorkBoardEcho(f)
 	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/objects/w1/preview?actions=board&filter=1&type=BoardTask", nil))
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/objects/w1/preview?actions=board&type=BoardTask&execFilter=1&exec=review", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
-		`/work/items/w1/approve?filter=1&amp;type=BoardTask`,
-		`/work/items/w1/request-changes?filter=1&amp;type=BoardTask`,
+		`/work/items/w1/approve?exec=review&amp;execFilter=1&amp;type=BoardTask`,
+		`/work/items/w1/request-changes?exec=review&amp;execFilter=1&amp;type=BoardTask`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("board preview action slot lost the board's view state, missing %q:\n%s", want, body)
@@ -1199,7 +1426,7 @@ func TestWorkBoardQueueReadout(t *testing.T) {
 		{Queue: "coding", Pending: 3, Processing: 1, OldestPendingSeconds: 49 * 60},
 		{Queue: "review", Pending: 0, Processing: 0},
 	}
-	body := renderHTML(t, workBoardHealthRegion(nil, queues))
+	body := renderHealthRegion(t, nil, queues)
 	if !strings.Contains(body, `data-testid="board-agent-queues"`) {
 		t.Fatalf("queue strip missing:\n%s", body)
 	}
@@ -1216,9 +1443,9 @@ func TestWorkBoardQueueReadout(t *testing.T) {
 	// Nothing processing and work waiting, as the server reports it: stalled.
 	// The board renders the server's verdict rather than re-deriving it, because
 	// the counters cannot express a retry in backoff or a disabled queue.
-	stalled := renderHTML(t, workBoardHealthRegion(nil, []AgentQueueStat{
+	stalled := renderHealthRegion(t, nil, []AgentQueueStat{
 		{Queue: "coding", Pending: 3, OldestPendingSeconds: 49 * 60, Stalled: true},
-	}))
+	})
 	if !strings.Contains(stalled, "nothing is processing it") {
 		t.Errorf("stalled queue not warned about:\n%s", stalled)
 	}
@@ -1226,19 +1453,19 @@ func TestWorkBoardQueueReadout(t *testing.T) {
 	// The same counters without the verdict do not warn: pending work with
 	// nothing processing is also what a retry in backoff and a disabled queue's
 	// backlog look like, and neither is a dead consumer.
-	quiet := renderHTML(t, workBoardHealthRegion(nil, []AgentQueueStat{
+	quiet := renderHealthRegion(t, nil, []AgentQueueStat{
 		{Queue: "coding", Pending: 3, OldestPendingSeconds: 49 * 60},
-	}))
+	})
 	if strings.Contains(quiet, "nothing is processing it") {
 		t.Errorf("the board must not invent a stall the server did not report:\n%s", quiet)
 	}
 
 	// A queue with no work at all is idle, not "0 waiting" — and a queue with a
 	// job in flight but nothing queued must not be labelled idle.
-	idle := renderHTML(t, workBoardHealthRegion(nil, []AgentQueueStat{
+	idle := renderHealthRegion(t, nil, []AgentQueueStat{
 		{Queue: "review", Processing: 0},
 		{Queue: "coding", Processing: 1},
-	}))
+	})
 	if !strings.Contains(idle, "review · idle") {
 		t.Errorf("an empty queue must render idle:\n%s", idle)
 	}
@@ -1248,7 +1475,7 @@ func TestWorkBoardQueueReadout(t *testing.T) {
 
 	// A failed read renders no strip: nil is "unknown", and an empty strip would
 	// assert that no queue has work.
-	unknown := renderHTML(t, workBoardHealthRegion(nil, nil))
+	unknown := renderHealthRegion(t, nil, nil)
 	if strings.Contains(unknown, `data-testid="board-agent-queues"`) {
 		t.Errorf("an unknown queue read must not render a strip:\n%s", unknown)
 	}

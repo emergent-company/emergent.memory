@@ -1,0 +1,133 @@
+name: schemaorg
+# Batch-25 domain-neutral gaps (#1798). schema.org has no class for a patent, a
+# market or a simulation, so each hangs off the abstract Intangible root rather
+# than inventing a new root or borrowing the CreativeWork/Product edges it does
+# not mean. The aliases are the words discovery used for them, so a proposed
+# Patent, Market or Simulation converges here instead of inventing a synonym.
+objectTypeSchemas:
+- name: Patent
+  label: Patent
+  description: A patent filing or grant — a legal right over an invention, recorded with its applicant, jurisdiction and status.
+  category: knowledge
+  parent: Intangible
+  labels:
+  - patent filing
+  - patent application
+  - patent grant
+  ui:
+    icon: tabler--trademark
+    color: '#6D28D9'
+  properties:
+    name:
+      type: string
+      description: Patent title or identifier.
+    patent_number:
+      type: string
+      title: Patent number
+      description: Publication or grant number, e.g. 'EP1234567B1'.
+    applicant_name:
+      type: string
+      title: Applicant
+      description: Organization or person that filed the patent.
+    jurisdiction:
+      type: string
+      description: Country or office that published or granted the patent.
+    filing_date:
+      type: date
+      title: Filing date
+      description: Filing or priority date (YYYY-MM-DD).
+    grant_date:
+      type: date
+      title: Grant date
+      description: Date the patent was granted (YYYY-MM-DD).
+    status:
+      type: string
+      description: Legal status of the patent.
+      enum:
+      - filed
+      - pending
+      - granted
+      - expired
+      - abandoned
+  required:
+  - name
+- name: Market
+  label: Market
+  description: A market segment or addressable market — the buyers, geography or industry a product or service is sold into.
+  category: commerce
+  parent: Intangible
+  labels:
+  - market segment
+  - addressable market
+  - target market
+  ui:
+    icon: tabler--category
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: Market name.
+    description:
+      type: string
+      description: Who buys in this market and what they buy.
+    market_type:
+      type: string
+      title: Market type
+      description: Kind of market.
+      enum:
+      - segment
+      - region
+      - industry
+      - vertical
+    region:
+      type: string
+      description: Geography the market covers.
+    size:
+      type: string
+      description: Estimated market size with unit and period, e.g. 'EUR 4.2bn (2025)'.
+  required:
+  - name
+- name: Simulation
+  label: Simulation
+  description: A simulation run or its result — a computational model evaluated over a scenario, recorded with its tool, inputs and outcome.
+  category: knowledge
+  parent: Intangible
+  labels:
+  - simulation run
+  - simulation result
+  - numerical simulation
+  ui:
+    icon: lucide--play
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: Simulation name.
+    description:
+      type: string
+      description: What the model represents and what the run evaluated.
+    simulation_type:
+      type: string
+      title: Simulation type
+      description: Kind of simulation.
+      enum:
+      - process
+      - thermal
+      - fluid
+      - structural
+      - economic
+      - agent_based
+      - monte_carlo
+    tool_name:
+      type: string
+      title: Tool
+      description: Software or model used to run the simulation.
+    scenario:
+      type: string
+      description: Scenario or case the run evaluates.
+    run_date:
+      type: date
+      title: Run date
+      description: Date the simulation was run (YYYY-MM-DD).
+  required:
+  - name

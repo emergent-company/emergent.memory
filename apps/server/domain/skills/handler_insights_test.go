@@ -75,6 +75,17 @@ func TestHandler_GetProjectSkillInsights_ReportAndWindow(t *testing.T) {
 	require.NoError(t, h.GetProjectSkillInsights(c))
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Len(t, decodeResponse[SkillInsights](t, rec).Daily, 366)
+
+	// ?skillId= scopes the report to one skill for the detail page: the other
+	// skill's loads disappear, and never-loaded is not answered.
+	c, rec = insightsCtx(t, projectID, orgID, user, "skillId="+loaded.ID.String())
+	require.NoError(t, h.GetProjectSkillInsights(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+	scoped := decodeResponse[SkillInsights](t, rec)
+	assert.Equal(t, int64(3), scoped.Totals.Loads)
+	require.Len(t, scoped.BySkill, 1)
+	assert.Equal(t, loaded.Name, scoped.BySkill[0].Name)
+	assert.Empty(t, scoped.NeverLoaded)
 }
 
 func TestHandler_GetProjectSkillInsights_RejectsBadWindow(t *testing.T) {
@@ -91,6 +102,7 @@ func TestHandler_GetProjectSkillInsights_RejectsBadWindow(t *testing.T) {
 		"window too wide":   "since=2020-01-01T00:00:00Z&until=2026-01-01T00:00:00Z",
 		// One day over the 366-day cap (Dec 31 2024 → Jan 1 2026 is 366 days).
 		"window one day over the cap": "since=2024-12-31T00:00:00Z&until=2026-01-01T00:00:00Z",
+		"malformed skillId":           "skillId=not-a-uuid",
 	}
 	for name, query := range cases {
 		t.Run(name, func(t *testing.T) {

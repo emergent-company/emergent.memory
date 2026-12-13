@@ -626,6 +626,24 @@ type ConsolidationQueuePage struct {
 	NextCursor string                  `json:"next_cursor,omitempty"`
 }
 
+// consolidationQueueFrom is the row source shared by the queue read and the
+// pending-work count. Both sides of a pair must still have a live head: a pair
+// whose side was deleted is not servable work, and counting it would open a
+// trigger for ever on a pair that can never be decided.
+const consolidationQueueFrom = `
+	FROM kb.consolidation_pairs cp
+	JOIN kb.graph_objects a
+	  ON a.project_id = cp.project_id AND a.canonical_id = cp.a_canonical_id
+	 AND a.branch_id IS NULL AND a.supersedes_id IS NULL AND a.deleted_at IS NULL
+	JOIN kb.graph_objects b
+	  ON b.project_id = cp.project_id AND b.canonical_id = cp.b_canonical_id
+	 AND b.branch_id IS NULL AND b.supersedes_id IS NULL AND b.deleted_at IS NULL`
+
+// consolidationQueueServablePredicate is the single definition of "this pair is
+// work the queue would serve". The queue read and SuggestedPairCount both use
+// it: two copies that can drift is how a work-gate silently becomes a no-op.
+const consolidationQueueServablePredicate = `cp.project_id = ? AND cp.status = 'proposed'`
+
 const consolidationQueueQuery = `
 	SELECT cp.id, cp.band, cp.similarity, cp.name_key, cp.created_at,
 	       cp.a_canonical_id, a.type AS a_type, a.name AS a_name,
@@ -640,14 +658,21 @@ const consolidationQueueQuery = `
 	         WHERE r.project_id = cp.project_id AND r.branch_id IS NULL
 	           AND r.supersedes_id IS NULL AND r.deleted_at IS NULL
 	           AND (r.src_id = cp.b_canonical_id OR r.dst_id = cp.b_canonical_id)) AS b_degree
-	FROM kb.consolidation_pairs cp
-	JOIN kb.graph_objects a
-	  ON a.project_id = cp.project_id AND a.canonical_id = cp.a_canonical_id
-	 AND a.branch_id IS NULL AND a.supersedes_id IS NULL AND a.deleted_at IS NULL
-	JOIN kb.graph_objects b
-	  ON b.project_id = cp.project_id AND b.canonical_id = cp.b_canonical_id
-	 AND b.branch_id IS NULL AND b.supersedes_id IS NULL AND b.deleted_at IS NULL
-	WHERE cp.project_id = ? AND cp.status = 'proposed'`
+	` + consolidationQueueFrom + `
+	WHERE ` + consolidationQueueServablePredicate
+
+// SuggestedPairCount counts the pairs the queue read would serve for the
+// project. It is the work source behind a scheduled decider's
+// triggerCondition.pending_work_min, so it must agree with
+// ListConsolidationPairs rather than restate its filter.
+func (s *Service) SuggestedPairCount(ctx context.Context, projectID uuid.UUID) (int, error) {
+	query := `SELECT count(*) ` + consolidationQueueFrom + ` WHERE ` + consolidationQueueServablePredicate
+	var count int
+	if err := s.repo.DB().NewRaw(query, projectID).Scan(ctx, &count); err != nil {
+		return 0, fmt.Errorf("count consolidation queue: %w", err)
+	}
+	return count, nil
+}
 
 // consolidationSimilarityCursor is the keyset for a similarity-ordered queue
 // page. It cannot reuse Cursor: that is (created_at, id), and band 3 is ordered

@@ -657,8 +657,9 @@ func TestImportSkillSource_JSONInstallIsOneDocument(t *testing.T) {
 }
 
 // --json is a document mode, not a confirmation shortcut: without --yes the
-// command still refuses off a terminal, and it writes no partial document.
-func TestImportSkillSource_JSONWithoutYesStillRefusesAndWritesNoDocument(t *testing.T) {
+// command still refuses off a terminal, and the refusal is a document a script
+// decodes — an empty stdout is never what a --json caller has to interpret.
+func TestImportSkillSource_JSONWithoutYesIsAConfirmationDocument(t *testing.T) {
 	resetSourceImportFlags(t)
 	skillJSONFlag = true
 	t.Setenv("CI", "1")
@@ -669,8 +670,95 @@ func TestImportSkillSource_JSONWithoutYesStillRefusesAndWritesNoDocument(t *test
 	out, _, err := runImportSkillSource(t, c, testProjectID, "github:acme/skills#skills/pdf")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--yes")
-	assert.Empty(t, strings.TrimSpace(out), "a refusal must not leave a partial document on stdout")
+
+	doc := decodeRefusalDocument(t, out)
+	assert.Equal(t, refusalConfirmationRequired, doc.Code)
+	assert.Contains(t, doc.Message, "--yes")
+	assert.Contains(t, doc.Message, "--dry-run")
 	assert.Zero(t, s.confirmCalls)
+}
+
+// A source that offers nothing to install is a decision, not a crash: the plan
+// succeeds with zero candidates and the refusal is one document a script reads,
+// distinct from a conflict or a failure.
+func TestImportSkillSource_JSONEmptyPlanIsOneErrorDocument(t *testing.T) {
+	resetSourceImportFlags(t)
+	skillImportYesFlag = true
+	skillJSONFlag = true
+
+	srv, s := newSourceImportServer(t, sourceCommitA) // no candidates at all
+	c := newSourceImportClient(t, srv.URL, testProjectID, "")
+
+	out, _, err := runImportSkillSource(t, c, testProjectID, "github:acme/skills")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no candidates")
+
+	doc := decodeRefusalDocument(t, out)
+	assert.Equal(t, refusalSourceNoSkill, doc.Code)
+	assert.Contains(t, doc.Message, "no candidates")
+	assert.Zero(t, s.confirmCalls, "an empty plan must never reach the confirm")
+}
+
+// A conflicting plan is refused before the prompt, and --json says so as a
+// document like every other decision after the plan.
+func TestImportSkillSource_JSONConflictIsOneErrorDocument(t *testing.T) {
+	resetSourceImportFlags(t)
+	skillImportYesFlag = true
+	skillJSONFlag = true
+
+	cand := sourcePlanPDF(sdkskills.ImportActionCreate)
+	cand.Conflict = true
+	srv, s := newSourceImportServer(t, sourceCommitA, cand)
+	c := newSourceImportClient(t, srv.URL, testProjectID, "")
+
+	out, _, err := runImportSkillSource(t, c, testProjectID, "github:acme/skills#skills/pdf")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "all-or-nothing")
+
+	doc := decodeRefusalDocument(t, out)
+	assert.Equal(t, refusalConflict, doc.Code)
+	assert.Contains(t, doc.Message, "all-or-nothing")
+	assert.NotContains(t, out, "Scope:", "the plan prose must not be on the document stream")
+	assert.Zero(t, s.confirmCalls)
+}
+
+// A declined prompt is the one refusal a unit test cannot reach through the
+// command, because the prompt path needs a terminal; it goes through the same
+// renderer, so it is exercised here directly.
+func TestJsonRefusal_CancelledIsOneDocument(t *testing.T) {
+	refusal := &importRefusal{code: refusalCancelled, message: "install cancelled — nothing was written"}
+
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+
+	assert.Same(t, refusal, jsonRefusal(cmd, true, refusal), "the error is returned unchanged, so the exit status is unchanged")
+	doc := decodeRefusalDocument(t, out.String())
+	assert.Equal(t, refusalCancelled, doc.Code)
+	assert.Contains(t, doc.Message, "nothing was written")
+
+	// Without --json the refusal stays text-only: no document on stdout.
+	out.Reset()
+	assert.Same(t, refusal, jsonRefusal(cmd, false, refusal))
+	assert.Empty(t, out.String())
+}
+
+// decodeRefusalDocument decodes stdout as the one {"error":{"code","message"}}
+// document a --json refusal emits.
+func decodeRefusalDocument(t *testing.T, out string) struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+} {
+	t.Helper()
+	var doc struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &doc),
+		"a refusal with --json is one decodable document, got: %q", out)
+	return doc.Error
 }
 
 // A typed refusal with --json is a document too, so a script that captures
@@ -719,6 +807,10 @@ func TestImportSkillSource_RefusesWithoutYesOnANonTTY(t *testing.T) {
 	assert.Contains(t, err.Error(), "--yes")
 	assert.Contains(t, out, "Commit:", "the plan is printed before the refusal")
 	assert.Zero(t, s.confirmCalls, "nothing may be written without --yes")
+
+	var refusal *importRefusal
+	require.ErrorAs(t, err, &refusal, "the refusal carries a code for the JSON renderer")
+	assert.Equal(t, refusalConfirmationRequired, refusal.code)
 }
 
 func TestImportSkillSource_YesDoesNotPrompt(t *testing.T) {

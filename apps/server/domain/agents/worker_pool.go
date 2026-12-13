@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -558,6 +559,20 @@ func (p *WorkerPool) executeJob(ctx context.Context, log *slog.Logger, job *Agen
 
 	if execErr != nil {
 		log.Warn("queued agent run failed", slog.String("error", execErr.Error()))
+
+		// A cancellation that surfaced as an error is not the agent's fault:
+		// its execution context went away (a deploy, a lost worker). The
+		// executor records most cancellations as a result status, but a run
+		// unwinding through an error can still arrive here; counting it tripped
+		// the failure breaker on work nobody failed (issue #2010). Retire the
+		// job and wake the parent, like the cancelled-status branch below.
+		if errors.Is(execErr, context.Canceled) && !errors.Is(execErr, context.DeadlineExceeded) {
+			if err := p.repo.PauseJob(ctx, job.ID); err != nil {
+				log.Warn("failed to retire cancelled job", slog.String("error", err.Error()))
+			}
+			p.reenqueueParent(ctx, log, run, agent.Name, "", "cancelled")
+			return
+		}
 
 		// A budget block is neither a run failure nor the agent's fault: retire
 		// the job without requeue and skip the consecutive-failure counter, so a

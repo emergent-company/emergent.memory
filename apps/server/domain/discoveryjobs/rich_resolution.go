@@ -340,9 +340,10 @@ func (s *Service) resolveGeneratedPack(
 // generated spellings collapsed onto one name.
 func (s *Service) generatedDefinition(t DiscoveredType, extras map[string]JSONMap) map[string]any {
 	definition := map[string]any{
-		"type":       "object",
-		"required":   t.RequiredProperties,
-		"properties": t.Properties,
+		"type":        "object",
+		"description": t.Description,
+		"required":    t.RequiredProperties,
+		"properties":  t.Properties,
 	}
 	if t.Parent != "" {
 		definition["parent"] = t.Parent

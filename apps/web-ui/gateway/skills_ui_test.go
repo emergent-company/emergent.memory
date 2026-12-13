@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/labstack/echo/v4"
 )
@@ -468,10 +469,10 @@ func TestRenderSkillsPage(t *testing.T) {
 		{ID: "s2", Name: "recall-memory", Description: "Remembers things", Scope: "global",
 			UpdatedAt: "2026-08-26T09:00:00Z"},
 	}
-	html := renderHTML(t, SkillsPage(skills, nil, nil, nil, newSkillProposalQuery("", ""), "", nil, "", map[string]int{"summarize-email": 2, "recall-memory": 0}))
+	html := renderHTML(t, SkillsPage(skills, nil, nil, nil, newSkillProposalQuery("", ""), "", nil, "", map[string]int{"summarize-email": 2, "recall-memory": 0}, skillInsightsView{}))
 	for _, want := range []string{
 		"Skills", "summarize-email", "Condenses threads", "recall-memory", "Remembers things",
-		"Used by", "2 agents", "Unused",
+		"Assigned", "2 agents", "Unassigned",
 		`href="/skills/s1"`, `href="/skills/s2"`,
 		"Add skill", `href="/skills/new"`,
 	} {
@@ -489,22 +490,22 @@ func TestRenderSkillsPage(t *testing.T) {
 	}
 
 	// With an assistant agent configured the "Add with assistant" button shows.
-	htmlWithAssistant := renderHTML(t, SkillsPage(skills, nil, nil, nil, newSkillProposalQuery("", ""), "", nil, "agent-1", nil))
+	htmlWithAssistant := renderHTML(t, SkillsPage(skills, nil, nil, nil, newSkillProposalQuery("", ""), "", nil, "agent-1", nil, skillInsightsView{}))
 	if !strings.Contains(htmlWithAssistant, "Add with assistant") {
 		t.Error("assistant button missing when assistant configured")
 	}
 
-	htmlEmpty := renderHTML(t, SkillsPage(nil, nil, nil, nil, newSkillProposalQuery("", ""), "", nil, "", nil))
+	htmlEmpty := renderHTML(t, SkillsPage(nil, nil, nil, nil, newSkillProposalQuery("", ""), "", nil, "", nil, skillInsightsView{}))
 	if !strings.Contains(htmlEmpty, "No skills yet") {
 		t.Error("empty state missing")
 	}
 
-	htmlErr := renderHTML(t, SkillsPage(nil, errTest, nil, nil, newSkillProposalQuery("", ""), "", nil, "", nil))
+	htmlErr := renderHTML(t, SkillsPage(nil, errTest, nil, nil, newSkillProposalQuery("", ""), "", nil, "", nil, skillInsightsView{}))
 	if !strings.Contains(htmlErr, "Failed to load skills") {
 		t.Error("error state missing")
 	}
 
-	htmlFlash := renderHTML(t, SkillsPage(nil, nil, nil, nil, newSkillProposalQuery("", ""), "Skill created.", nil, "", nil))
+	htmlFlash := renderHTML(t, SkillsPage(nil, nil, nil, nil, newSkillProposalQuery("", ""), "Skill created.", nil, "", nil, skillInsightsView{}))
 	if !strings.Contains(htmlFlash, "Skill created.") {
 		t.Error("flash message missing")
 	}
@@ -520,7 +521,7 @@ func TestRenderSkillsPageArchived(t *testing.T) {
 		{ID: "s-active", Name: "still-useful", Description: "Active skill", Scope: "project",
 			UpdatedAt: "2026-08-26T11:00:00Z"},
 	}
-	html := renderHTML(t, SkillsPage(skills, nil, nil, nil, newSkillProposalQuery("", ""), "", nil, "", nil))
+	html := renderHTML(t, SkillsPage(skills, nil, nil, nil, newSkillProposalQuery("", ""), "", nil, "", nil, skillInsightsView{}))
 	for _, want := range []string{
 		"diane.old", "Archived", "still-useful",
 		`action="/skills/s-arch/restore"`, `name="pin" value="1"`, "Restore &amp; pin",
@@ -658,7 +659,7 @@ func TestRenderSkillDetailPage(t *testing.T) {
 		{Path: "scripts/run.sh", Size: 1536, Mode: 0o755, SHA256: "abc"},
 		{Path: "references/api.md", Size: 512, Mode: 0o644, SHA256: "def"},
 	}
-	html := renderHTML(t, SkillDetailPage(sk, files, nil, nil, "", nil))
+	html := renderHTML(t, SkillDetailPage(sk, files, nil, nil, "", nil, skillInsightsView{}))
 	for _, want := range []string{
 		"summarize-email", "Condenses threads",
 		"You summarize email threads.", "Read every message.",
@@ -681,12 +682,12 @@ func TestRenderSkillDetailPage(t *testing.T) {
 		}
 	}
 
-	htmlErr := renderHTML(t, SkillDetailPage(nil, nil, nil, errTest, "", nil))
+	htmlErr := renderHTML(t, SkillDetailPage(nil, nil, nil, errTest, "", nil, skillInsightsView{}))
 	if !strings.Contains(htmlErr, "Skill unavailable") {
 		t.Error("error state missing")
 	}
 
-	htmlFlash := renderHTML(t, SkillDetailPage(sk, files, nil, nil, "Skill updated.", nil))
+	htmlFlash := renderHTML(t, SkillDetailPage(sk, files, nil, nil, "Skill updated.", nil, skillInsightsView{}))
 	if !strings.Contains(htmlFlash, "Skill updated.") {
 		t.Error("flash message missing")
 	}
@@ -1000,7 +1001,7 @@ func TestUIRouteSkillProposalReview(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skills?proposalApproved=1", nil))
-	if !strings.Contains(rec.Body.String(), "Proposal approved and applied.") {
+	if !strings.Contains(rec.Body.String(), "Proposal approved and applied") {
 		t.Error("approved flash missing on the list page")
 	}
 
@@ -1391,5 +1392,277 @@ func TestUIRouteSkillsProposalFilterAndLimit(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), tt.note) {
 			t.Errorf("limit %q: page does not say %q", tt.raw, tt.note)
 		}
+	}
+}
+
+// --- Load insights ---
+
+func TestGetSkillInsights(t *testing.T) {
+	var gotPath, gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotQuery = r.URL.Path, r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{
+			"since":"2026-11-05T00:00:00Z","until":"2026-12-04T23:59:59.999999999Z",
+			"totals":{"loads":7,"skillsLoaded":1,"agents":1},
+			"daily":[{"day":"2026-12-03","loads":4},{"day":"2026-12-04","loads":3}],
+			"bySkill":[{"skillId":"s1","name":"code-review","loads":7,"agents":1,"lastLoadedAt":"2026-12-04T10:00:00Z"}],
+			"byAgent":[
+				{"agentDefinitionId":"a1","agentName":"review","loads":5,"skills":1},
+				{"agentDefinitionId":"","agentName":"","loads":2,"skills":1}
+			],
+			"bySource":[{"source":"agent-tool","loads":5},{"source":"mcp-get","loads":2}],
+			"neverLoaded":[{"skillId":"s2","name":"house-style"}]
+		}`)
+	}))
+	defer srv.Close()
+
+	m := NewMemoryClient(srv.URL, "proj-1")
+	report, err := m.GetSkillInsights(context.Background(), "s1", 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/api/projects/proj-1/skills/insights" {
+		t.Errorf("path = %q", gotPath)
+	}
+	q, err := url.ParseQuery(gotQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.Get("skillId") != "s1" {
+		t.Errorf("skillId = %q, want s1", q.Get("skillId"))
+	}
+	since, err := time.Parse(time.RFC3339, q.Get("since"))
+	if err != nil {
+		t.Fatalf("since = %q: %v", q.Get("since"), err)
+	}
+	until, err := time.Parse(time.RFC3339, q.Get("until"))
+	if err != nil {
+		t.Fatalf("until = %q: %v", q.Get("until"), err)
+	}
+	// A 30-day window is 29 days of difference, inclusive of both ends.
+	if got := until.Sub(since); got != 29*24*time.Hour {
+		t.Errorf("window = %v, want 29 days", got)
+	}
+
+	if report.Totals.Loads != 7 || report.Totals.SkillsLoaded != 1 || report.Totals.Agents != 1 {
+		t.Errorf("totals = %+v", report.Totals)
+	}
+	if len(report.BySkill) != 1 || report.BySkill[0].Name != "code-review" || report.BySkill[0].LastLoadedAt == "" {
+		t.Errorf("bySkill = %+v", report.BySkill)
+	}
+	if len(report.ByAgent) != 2 || report.ByAgent[1].AgentDefinitionID != "" {
+		t.Errorf("byAgent = %+v", report.ByAgent)
+	}
+	if len(report.NeverLoaded) != 1 || report.NeverLoaded[0].Name != "house-style" {
+		t.Errorf("neverLoaded = %+v", report.NeverLoaded)
+	}
+
+	// The project-wide read omits skillId entirely.
+	gotQuery = ""
+	if _, err := m.GetSkillInsights(context.Background(), "", 7); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(gotQuery, "skillId") {
+		t.Errorf("project read must not send skillId: %q", gotQuery)
+	}
+}
+
+func TestGetSkillInsightsError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = io.WriteString(w, `{"error":{"code":"upstream","message":"down"}}`)
+	}))
+	defer srv.Close()
+	if _, err := NewMemoryClient(srv.URL, "proj").GetSkillInsights(context.Background(), "", 30); err == nil {
+		t.Fatal("want error, got nil")
+	}
+}
+
+// TestSkillInsightsWindow pins the page-side normalisation: the API rejects a
+// window it does not understand, so the page never forwards one a person could
+// produce by editing the URL.
+func TestSkillInsightsWindow(t *testing.T) {
+	if got := parseSkillInsightsDays(""); got != 30 {
+		t.Errorf("default = %d, want 30", got)
+	}
+	for _, ok := range []int{7, 30, 90} {
+		if got := parseSkillInsightsDays(strconv.Itoa(ok)); got != ok {
+			t.Errorf("parse %d = %d", ok, got)
+		}
+	}
+	for _, bad := range []string{"abc", "0", "-7", "366", "1000"} {
+		if got := parseSkillInsightsDays(bad); got != skillInsightsDefaultDays {
+			t.Errorf("parse %q = %d, want the default", bad, got)
+		}
+	}
+
+	// The switcher keeps the proposals filter, so changing the window does not
+	// silently reset the panel above the table.
+	href := skillInsightsHref("/skills", 7, newSkillProposalQuery("applied", "100"))
+	for _, want := range []string{"days=7", "status=applied", "limit=100"} {
+		if !strings.Contains(href, want) {
+			t.Errorf("href %q missing %q", href, want)
+		}
+	}
+	// The default state adds nothing but the window.
+	if got := skillInsightsHref("/skills", 30, newSkillProposalQuery("", "")); got != "/skills?days=30" {
+		t.Errorf("href = %q", got)
+	}
+}
+
+// TestVisibleSkillCount pins the strip's denominator: archived skills stay in
+// the table but are not part of the set the report counts over.
+func TestVisibleSkillCount(t *testing.T) {
+	skills := []Skill{
+		{Name: "active"},
+		{Name: "archived", Metadata: &SkillMetadata{LifecycleState: "archived"}},
+		{Name: "another"},
+	}
+	if got := visibleSkillCount(skills); got != 2 {
+		t.Errorf("visibleSkillCount = %d, want 2", got)
+	}
+	if got := visibleSkillCount(nil); got != 0 {
+		t.Errorf("visibleSkillCount(nil) = %d, want 0", got)
+	}
+}
+
+// TestUIRouteSkillsInsights exercises the two pages that carry the numbers: the
+// list page's project report and the detail page's scoped one. The report is the
+// fake's, so these pin the plumbing (which skill each page asks for, what it
+// renders) rather than arithmetic the server owns.
+func TestUIRouteSkillsInsights(t *testing.T) {
+	report := &SkillInsights{
+		Since:  "2026-11-05T00:00:00Z",
+		Until:  "2026-12-04T23:59:59Z",
+		Totals: SkillLoadTotals{Loads: 412, SkillsLoaded: 1, Agents: 2},
+		Daily: []SkillLoadDay{
+			{Day: "2026-12-03", Loads: 4},
+			{Day: "2026-12-04", Loads: 9},
+		},
+		BySkill: []SkillLoadBySkill{
+			{SkillID: "s1", Name: "meeting-notes", Loads: 412, Agents: 2, LastLoadedAt: "2026-12-04T10:00:00Z"},
+		},
+		ByAgent: []SkillLoadByAgent{
+			{AgentDefinitionID: "a1", AgentName: "review", Loads: 380, Skills: 1},
+			{AgentDefinitionID: "", AgentName: "", Loads: 32, Skills: 1},
+		},
+		BySource: []SkillLoadBySource{
+			{Source: "agent-tool", Loads: 380},
+			{Source: "mcp-get", Loads: 32},
+		},
+		NeverLoaded: []SkillNeverLoaded{{SkillID: "s2", Name: "house-style"}},
+	}
+	f := &fakeMemory{
+		skills: []Skill{
+			{ID: "s1", Name: "meeting-notes", Description: "Condenses threads", Scope: "project", UpdatedAt: "2026-08-26T11:00:00Z"},
+			{ID: "s2", Name: "house-style", Description: "Voice rules", Scope: "global", UpdatedAt: "2026-08-26T11:00:00Z"},
+			// Archived, so it is listed but not part of the report's visible set
+			// (the same selection neverLoaded uses): "1 of 2", not "1 of 3".
+			{ID: "s3", Name: "old-checklist", Scope: "project", UpdatedAt: "2026-08-01T11:00:00Z",
+				Metadata: &SkillMetadata{LifecycleState: "archived"}},
+		},
+		agents:        []AgentDefinitionSummary{{ID: "a1", Name: "review", Skills: []string{"meeting-notes"}}},
+		skillInsights: report,
+	}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.GET("/skills", s.uiSkills)
+	e.GET("/skills/:id", s.uiSkill)
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skills?days=7", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list status = %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`data-testid="skills-insights"`,
+		`data-testid="skills-insights-stats"`,
+		"412",         // the window total
+		"1 of 2",      // skills loaded of visible
+		"last 7 days", // the window the report was asked for
+		`data-testid="skills-never-loaded"`,
+		"house-style",               // the never-loaded name
+		`data-window="7"`,           // the switcher
+		`data-testid="skill-loads"`, // the table column
+		"+32 external MCP loads",    // the unattributed bucket, named
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("list page missing %q", want)
+		}
+	}
+	// The list page asks for the project, never a skill.
+	if len(f.insightsCalls) != 1 || f.insightsCalls[0] != "" {
+		t.Errorf("insights calls = %v, want one project-wide read", f.insightsCalls)
+	}
+
+	// Detail page: the panel is scoped to this skill, and the by-agent split
+	// labels the unattributed bucket instead of dropping it.
+	f.insightsCalls = nil
+	rec = httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skills/s1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("detail status = %d", rec.Code)
+	}
+	body = rec.Body.String()
+	for _, want := range []string{
+		`data-testid="skill-loads-panel"`,
+		`data-testid="skill-loads-total"`,
+		"External MCP / system",
+		"agent-tool",
+		"mcp-get",
+		`data-testid="skill-loads-by-agent"`,
+		`data-testid="skill-loads-by-source"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("detail page missing %q", want)
+		}
+	}
+	if len(f.insightsCalls) != 1 || f.insightsCalls[0] != "s1" {
+		t.Errorf("detail insights calls = %v, want the skill's id", f.insightsCalls)
+	}
+
+	// A failed insights read degrades its panel: the list and its rows still
+	// render, and the page says the numbers are missing rather than looking
+	// like a skill nobody loads.
+	f.insightsCalls = nil
+	f.insightsErr = errTest
+	rec = httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skills", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("degraded list status = %d", rec.Code)
+	}
+	body = rec.Body.String()
+	if !strings.Contains(body, `data-testid="skills-insights-error"`) {
+		t.Error("degraded list missing the insights error notice")
+	}
+	if !strings.Contains(body, "meeting-notes") || !strings.Contains(body, "house-style") {
+		t.Error("degraded list must still render the skills")
+	}
+	if strings.Contains(body, `data-testid="skills-never-loaded"`) {
+		t.Error("a failed read must not claim skills are never loaded")
+	}
+	// Same for the per-row number: an unanswered read is a dash, never "Never"
+	// and never a zero, so no row reads as a skill nobody loads.
+	if !strings.Contains(body, `data-loads="unknown"`) {
+		t.Error("degraded list should mark the loads cell unknown")
+	}
+	if strings.Contains(body, `data-loads="0"`) {
+		t.Error("a failed read must not mark any row as never loaded")
+	}
+
+	// A failed SKILLS list hides the strip entirely: "N of M visible skills" is
+	// a claim about a set the page could not read.
+	f.insightsErr = nil
+	f.skillErr = errTest
+	rec = httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skills", nil))
+	body = rec.Body.String()
+	if strings.Contains(body, `data-testid="skills-insights"`) {
+		t.Error("a failed skills list must not render the load strip")
+	}
+	if !strings.Contains(body, "Failed to load skills") {
+		t.Error("a failed skills list should still render the page error")
 	}
 }

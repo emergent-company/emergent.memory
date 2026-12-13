@@ -10,6 +10,12 @@ import (
 	"google.golang.org/genai"
 )
 
+// DecisionSchemaFieldGuidance tells the schema generators which qualifier
+// fields a rule-like type must declare. Without slots for scope, decider, start
+// date and reason, extraction has nowhere to put them and a scoped decision
+// becomes an over-broad rule (#2030).
+const DecisionSchemaFieldGuidance = `When a type models a decision, rule, policy, instruction, permission or prohibition, include properties for its qualifiers: scope (who and what it applies to, and who/what it does not), decided_by (the person or role that made it), applies_from (the date or trigger it takes effect), reason (why it was made), and exceptions (conditions, exceptions or limits). Do not add these properties to types that do not model a rule or decision.`
+
 // EnrichSchemaProperties fills null/empty property maps in an existing object_type_schemas
 // map by calling the LLM once with all sparse types batched together.
 //
@@ -71,6 +77,7 @@ The following entity types were discovered from this document but have no proper
 For EACH type above, generate a JSON Schema with 4-8 properties that could be extracted from this document.
 Use snake_case field names. Each property must have "type" (string|number|boolean) and "description".
 Also include a "description" for the type itself, and "required" (1-3 essential field names).
+%s
 
 Return ONLY a JSON object where keys are type names:
 {
@@ -81,7 +88,7 @@ Return ONLY a JSON object where keys are type names:
     },
     "required": ["field_name"]
   }
-}`, kbPurpose, excerpt, typeList.String())
+}`, kbPurpose, excerpt, typeList.String(), DecisionSchemaFieldGuidance)
 
 	respText, err := callLLMJSON(ctx, llm, prompt)
 	if err != nil {
@@ -148,6 +155,7 @@ For each type provide:
 - description: one sentence
 - properties: 4-8 fields, each with "type" (string|number|boolean) and "description"
 - required: 1-3 essential field names
+%s
 
 Return ONLY JSON:
 {
@@ -161,7 +169,7 @@ Return ONLY JSON:
       "required": ["field_name"]
     }
   ]
-}`, kbPurpose, excerpt)
+}`, kbPurpose, excerpt, DecisionSchemaFieldGuidance)
 
 	respText, err := callLLMJSON(ctx, llm, prompt)
 	if err != nil {
@@ -267,6 +275,7 @@ For each type:
 - description: one sentence
 - properties: 4-8 fields, each {"type": "string|number|boolean", "description": "what to extract"}
 - required: 1-3 essential field names
+%s
 
 PART 2 — Graph edge types (3-8 types):
 These are typed directed edges between entity nodes. They replace any "Relationship" object type.
@@ -303,7 +312,7 @@ Return ONLY JSON:
       "inverseLabel": "inverse label"
     }
   ]
-}`, kbPurpose, excerpt)
+}`, kbPurpose, excerpt, DecisionSchemaFieldGuidance)
 
 	respText, err := callLLMJSON(ctx, llm, prompt)
 	if err != nil {

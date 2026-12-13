@@ -122,7 +122,7 @@ objectTypeSchemas:
     description:
       type: string
       description: What the series is about and who publishes it.
-    publisher:
+    publisher_name:
       type: string
       description: Publisher of the series.
     start_date:
@@ -234,7 +234,7 @@ objectTypeSchemas:
     description:
       type: string
       description: What the edition contains and who arranged it.
-    composer:
+    composer_name:
       type: string
       description: Composer of the piece.
     url:

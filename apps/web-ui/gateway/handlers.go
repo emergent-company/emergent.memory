@@ -217,11 +217,22 @@ func (s *Server) setAgentEnabled(c echo.Context, enabled bool) error {
 }
 
 // agentMemoryError maps memory API errors onto gateway status codes: unknown
-// agent ids (404/not_found) are 404, everything else is 502.
+// agent ids (404/not_found) are 404, a client-class rejection keeps memory's own
+// status (a 400 "cron interval 5m is below minimum 15m" is the caller's mistake,
+// not an outage), and everything else — 5xx, transport failure, a locally
+// authored error — is 502.
 func agentMemoryError(c echo.Context, err error) error {
 	msg := err.Error()
 	if isMemoryNotFound(err) || strings.Contains(msg, "invalid conversation id") {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": msg})
+	}
+	if status := memoryStatus(err); status >= http.StatusBadRequest && status < http.StatusInternalServerError {
+		// Prefer memory's own copy without the internal "memory <status> <code>:"
+		// prefix, which is what an API client can act on.
+		if m := memoryHTTPErrorMessage(err); m != "" {
+			msg = m
+		}
+		return c.JSON(status, map[string]string{"error": msg})
 	}
 	return c.JSON(http.StatusBadGateway, map[string]string{"error": msg})
 }
@@ -447,13 +458,20 @@ func (s *Server) deleteConversation(c echo.Context) error {
 
 // scheduledAgentRequest is the create/update body for a scheduled agent.
 // strategyType is implied ("definition"); memory has no server default.
+//
+// Config is passed through verbatim; memory validates its scheduling-relevant
+// keys (agents.ValidateAgentConfig) and rejects a malformed triggerCondition or
+// concurrency block with a 400 whose message the caller sees. It has no
+// omitempty for the same reason ScheduledAgent.Config does not: nil means
+// "leave the stored config alone", {} means "replace it with an empty one".
 type scheduledAgentRequest struct {
-	Name              string  `json:"name"`
-	Prompt            *string `json:"prompt"`
-	CronSchedule      string  `json:"cronSchedule"`
-	Enabled           *bool   `json:"enabled"`
-	AgentDefinitionID *string `json:"agentDefinitionId"`
-	Description       *string `json:"description"`
+	Name              string         `json:"name"`
+	Prompt            *string        `json:"prompt"`
+	CronSchedule      string         `json:"cronSchedule"`
+	Enabled           *bool          `json:"enabled"`
+	AgentDefinitionID *string        `json:"agentDefinitionId"`
+	Description       *string        `json:"description"`
+	Config            map[string]any `json:"config"`
 }
 
 func (s *Server) listScheduledAgents(c echo.Context) error {
@@ -498,6 +516,7 @@ func (s *Server) bindScheduledAgent(c echo.Context) (*ScheduledAgent, error) {
 		TriggerType:       "schedule",
 		AgentDefinitionID: in.AgentDefinitionID,
 		Description:       in.Description,
+		Config:            in.Config,
 	}
 	if in.Enabled != nil {
 		a.Enabled = *in.Enabled
@@ -514,8 +533,10 @@ func (s *Server) createScheduledAgent(c echo.Context) error {
 	}
 	a, err := s.memory.CreateScheduledAgent(c.Request().Context(), in)
 	if err != nil {
-		captureError(err)
-		return c.JSON(http.StatusBadGateway, map[string]string{"error": "memory service unavailable"})
+		// Same mapping as updateScheduledAgent: memory's validation copy (e.g.
+		// "cron interval 5m is below minimum 15m") reaches the caller instead of
+		// being flattened into a generic 502.
+		return agentMemoryError(c, err)
 	}
 	return c.JSON(http.StatusCreated, a)
 }

@@ -168,23 +168,42 @@ type SkillInsights struct {
 	NeverLoaded []SkillNeverLoaded  `json:"neverLoaded"`
 }
 
+// SkillInsightsQuery selects the window — and optionally the single skill — of
+// a SkillLoadInsights report.
+type SkillInsightsQuery struct {
+	ProjectID string
+	Since     time.Time
+	Until     time.Time
+	// SkillID, when set, scopes every breakdown to one skill. That is the skill
+	// detail page's read: the same window, the same zero-filled series, one
+	// subject. NeverLoaded is left empty for a scoped query — "has this ever
+	// been loaded" is a fact about the visible set, not about one skill.
+	SkillID *uuid.UUID
+	// Visible is the set of skills the project can see (the same
+	// FindForProjectListing selection the skills page uses); it supplies the
+	// never-loaded list so the visibility rule is not re-implemented in SQL.
+	Visible []*Skill
+}
+
 // SkillLoadInsights builds the windowed report from kb.skill_usage_daily — the
 // rollup, never the events table, so the page's cost does not grow with the
-// audit trail. visible is the set of skills the project can see (the same
-// FindForProjectListing selection the skills page uses); it supplies the
-// never-loaded list so the visibility rule is not re-implemented in SQL.
-func (r *Repository) SkillLoadInsights(ctx context.Context, projectID string, since, until time.Time, visible []*Skill) (*SkillInsights, error) {
+// audit trail.
+func (r *Repository) SkillLoadInsights(ctx context.Context, q SkillInsightsQuery) (*SkillInsights, error) {
 	// The grain is a UTC calendar day, so widen the requested instants to the
 	// whole start/end day: filtering by ::date would otherwise include loads
 	// earlier on the `since` day while echoing a `since` that claims not to.
-	sinceDay := startOfUTCDay(since)
-	untilDay := startOfUTCDay(until)
+	sinceDay := startOfUTCDay(q.Since)
+	untilDay := startOfUTCDay(q.Until)
 
 	// One filter builder for every breakdown: the totals, the series and the
 	// per-skill/per-agent/per-source rows must describe the same window. day is
 	// a UTC calendar date, so the boundary does not depend on the server zone.
 	where := "d.project_id = ? AND d.day >= ?::date AND d.day <= ?::date"
-	args := []any{projectID, sinceDay.Format("2006-01-02"), untilDay.Format("2006-01-02")}
+	args := []any{q.ProjectID, sinceDay.Format("2006-01-02"), untilDay.Format("2006-01-02")}
+	if q.SkillID != nil {
+		where += " AND d.skill_id = ?"
+		args = append(args, *q.SkillID)
+	}
 
 	rep := &SkillInsights{
 		// Echo the covered range, not the requested instants: [start of since day,
@@ -274,9 +293,9 @@ func (r *Repository) SkillLoadInsights(ctx context.Context, projectID string, si
 	}
 	rep.Daily = fillLoadDays(sinceDay, untilDay, days)
 
-	if len(visible) > 0 {
-		ids := make([]uuid.UUID, len(visible))
-		for i, s := range visible {
+	if q.SkillID == nil && len(q.Visible) > 0 {
+		ids := make([]uuid.UUID, len(q.Visible))
+		for i, s := range q.Visible {
 			ids[i] = s.ID
 		}
 		// All-time, deliberately not windowed: a skill loaded once last year is
@@ -295,7 +314,7 @@ func (r *Repository) SkillLoadInsights(ctx context.Context, projectID string, si
 		for _, row := range loaded {
 			isLoaded[row.SkillID] = struct{}{}
 		}
-		for _, s := range visible {
+		for _, s := range q.Visible {
 			if _, ok := isLoaded[s.ID]; ok {
 				continue
 			}

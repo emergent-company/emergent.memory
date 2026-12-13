@@ -369,9 +369,10 @@ func main() {
 	// Device setup: NO auth — exchanges a one-time setup token (from the QR on
 	// the settings page) for a per-device API key.
 	e.POST("/api/setup", s.setupClient)
-	// OIDC sign-in (auth.go/oidc.go): /auth/login renders the sign-in page,
-	// /auth/start kicks off the OIDC redirect; /auth/callback and /auth/logout
-	// are public; both auth routes no-op to "/" in dev mode.
+	// OIDC sign-in (auth.go/oidc.go): /auth/login sends the browser straight
+	// into the OIDC redirect (no interstitial; the manual card is
+	// /auth/login?manual=1), /auth/start kicks off that redirect; /auth/callback
+	// and /auth/logout are public; both auth routes no-op to "/" in dev mode.
 	e.GET("/auth/login", s.authLogin)
 	e.GET("/auth/start", s.authStart)
 	e.GET("/auth/add", s.authAdd)
@@ -568,6 +569,7 @@ func main() {
 	e.POST("/schema/catalog/install", s.uiSchemaCatalogInstall, s.requireSchemaWrite)
 	e.GET("/schema/packs/:id", s.uiSchemaPack)
 	e.POST("/schema/packs/:id/install", s.uiSchemaPackInstall, s.requireSchemaWrite)
+	e.POST("/schema/packs/:id/discard", s.uiSchemaPackDiscard, s.requireSchemaWrite)
 	e.GET("/schema/object-types/:name", s.uiSchemaObjectType)
 	e.GET("/schema/object-types/:name/edit", s.uiSchemaObjectTypeEdit)
 	e.POST("/schema/object-types/:name", s.uiSchemaObjectTypeUpdate, s.requireSchemaWrite)
@@ -857,6 +859,7 @@ func main() {
 	e.GET("/board", s.uiBoardRedirect)
 	e.GET("/work", s.uiWork)
 	e.GET("/work/board/partial", s.uiWorkBoardPartial)
+	e.GET("/work/board/more", s.uiWorkBoardMore)
 	e.GET("/work/board/stream", s.workBoardStream)
 	e.GET("/work/:section", s.uiWorkSection)
 	e.GET("/work/settings/rules/new", s.uiWorkRuleNew)

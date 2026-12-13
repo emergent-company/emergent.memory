@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/uptrace/bun"
 
 	"github.com/emergent-company/emergent.memory/pkg/logger"
@@ -59,6 +60,14 @@ type BranchSweepResult struct {
 	RelationshipsDeleted int `json:"relationships_deleted"`
 }
 
+// branchNotificationResolver clears the action-required rows a branch raised.
+// It is satisfied by *notifications.Service and optional: a worker built without
+// one (tests, a CLI without the notifications domain) still reaps, it just
+// leaves the rows to the one-off repair migration.
+type branchNotificationResolver interface {
+	ResolveByBranchTx(ctx context.Context, db bun.IDB, projectID, branchID string) error
+}
+
 // BranchSweepWorker reaps stale, unmerged extraction branches. An extraction
 // branch that the pipeline never auto-merged (objects left for review, or an
 // auto-merge failure) would otherwise sit on the branch list forever; after the
@@ -68,6 +77,12 @@ type BranchSweepWorker struct {
 	db  bun.IDB
 	log *slog.Logger
 	cfg *BranchSweepConfig
+
+	// notifications is optional: when set, a reaped branch's review-ready rows
+	// are resolved in the same transaction as the removal. That is the path that
+	// produced 405 orphaned rows in one deployment — merge resolved its rows,
+	// but the retention sweep deleted the branch and never touched them.
+	notifications branchNotificationResolver
 
 	mu        sync.Mutex
 	running   bool
@@ -218,15 +233,18 @@ func (w *BranchSweepWorker) Sweep(ctx context.Context) (BranchSweepResult, error
 // candidate list was read is left untouched.
 func (w *BranchSweepWorker) reapBranch(ctx context.Context, branchID string) (objects, relationships int, reaped bool, err error) {
 	err = w.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		var mergedAt *time.Time
-		err := tx.NewRaw(`SELECT merged_at FROM kb.branches WHERE id = ? FOR UPDATE`, branchID).Scan(ctx, &mergedAt)
+		var branch struct {
+			ProjectID uuid.UUID  `bun:"project_id"`
+			MergedAt  *time.Time `bun:"merged_at"`
+		}
+		err := tx.NewRaw(`SELECT project_id, merged_at FROM kb.branches WHERE id = ? FOR UPDATE`, branchID).Scan(ctx, &branch)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil // already gone
 			}
 			return fmt.Errorf("lock branch: %w", err)
 		}
-		if mergedAt != nil {
+		if branch.MergedAt != nil {
 			return nil // merged concurrently — do not touch it
 		}
 
@@ -250,6 +268,18 @@ func (w *BranchSweepWorker) reapBranch(ctx context.Context, branchID string) (ob
 		}
 		if n, err := relRes.RowsAffected(); err == nil {
 			relationships = int(n)
+		}
+
+		// Resolve the review-ready rows in the same transaction as the removal.
+		// A branch this sweep deletes used to keep its rows demanding action
+		// forever: merge had a resolver, deletion did not. Doing it here (rather
+		// than after the commit) means a resolve failure rolls the removal back
+		// and the next pass retries, instead of orphaning rows that name a branch
+		// no one can ever review again.
+		if w.notifications != nil {
+			if err := w.notifications.ResolveByBranchTx(ctx, tx, branch.ProjectID.String(), branchID); err != nil {
+				return fmt.Errorf("resolve branch notifications: %w", err)
+			}
 		}
 
 		if _, err := tx.NewRaw(`DELETE FROM kb.branch_lineage WHERE branch_id = ?`, branchID).Exec(ctx); err != nil {

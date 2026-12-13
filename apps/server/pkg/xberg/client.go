@@ -90,11 +90,30 @@ type ExtractedTable struct {
 	PageNumber int        `json:"page_number"`
 }
 
-// ExtractedImage represents an image extracted from a document
+// ExtractedImage represents one image extracted from a document. The field
+// names mirror Xberg 1.3.0's JSON: `data_base64` carries the bytes (present
+// only when the request sets images.include_data_base64), `format` is a bare
+// format name ("png", "jpeg", ...), and the page is `page_number`. The default
+// `data` field is an integer array and is intentionally not decoded.
+//
+// Classification fields (`image_kind`, `kind_confidence`, `cluster_id`) are
+// populated only when the request sets images.classify; they are a closed
+// vocabulary plus the grouping key for tiles that form one logical figure.
+// `caption` comes from Xberg's VLM captioning post-processor, a deployment-level
+// plugin, so it is present only where that is enabled. `description` is
+// deliberately not decoded: Xberg 1.3.0's types carry it but nothing populates
+// it — captioning writes `caption`.
 type ExtractedImage struct {
-	Page     int    `json:"page,omitempty"`
-	Data     string `json:"data"`      // Base64-encoded image data
-	MimeType string `json:"mime_type"` // e.g., 'image/png', 'image/jpeg'
+	DataBase64     string  `json:"data_base64,omitempty"`
+	Format         string  `json:"format,omitempty"`
+	ImageIndex     int     `json:"image_index,omitempty"`
+	PageNumber     int     `json:"page_number,omitempty"`
+	Width          int     `json:"width,omitempty"`
+	Height         int     `json:"height,omitempty"`
+	Caption        string  `json:"caption,omitempty"`
+	ImageKind      string  `json:"image_kind,omitempty"`
+	KindConfidence float32 `json:"kind_confidence,omitempty"`
+	ClusterID      *int    `json:"cluster_id,omitempty"`
 }
 
 // OCRConfig contains OCR-specific configuration for Xberg
@@ -108,10 +127,32 @@ type OCRConfig struct {
 	Language string `json:"language,omitempty"`
 }
 
+// ImageExtractionConfig is Xberg's `config.images` block. The block must be
+// present for any image to be returned: Xberg treats a missing `images` as
+// "image extraction disabled", and a per-request config replaces the server's
+// default config wholesale (`ExtractionConfig.images: Option<...>` in xberg
+// 1.3.0). `include_data_base64` is what makes the bytes usable from JSON —
+// `data` is serialised as an integer array.
+type ImageExtractionConfig struct {
+	ExtractImages     bool `json:"extract_images"`
+	IncludeDataBase64 bool `json:"include_data_base64"`
+	// MaxImageDimension bounds an image's long edge. Xberg downscales larger
+	// images before returning them, which caps the response and the stored bytes.
+	MaxImageDimension int `json:"max_image_dimension,omitempty"`
+	// MaxImagesPerPage stops a dense page (thousands of raster fragments) from
+	// producing an enormous response.
+	MaxImagesPerPage int `json:"max_images_per_page,omitempty"`
+	// Classify asks Xberg to classify each extracted image by kind and to group
+	// images that form one logical figure (cluster_id). It runs a local
+	// classifier per image and the default is off in Xberg.
+	Classify bool `json:"classify,omitempty"`
+}
+
 // ExtractConfig is the JSON configuration sent to Xberg's /extract endpoint
 type ExtractConfig struct {
-	OCR      *OCRConfig `json:"ocr,omitempty"`
-	ForceOCR bool       `json:"force_ocr,omitempty"`
+	OCR      *OCRConfig             `json:"ocr,omitempty"`
+	ForceOCR bool                   `json:"force_ocr,omitempty"`
+	Images   *ImageExtractionConfig `json:"images,omitempty"`
 }
 
 // ExtractOptions contains options for extraction requests
@@ -130,6 +171,10 @@ type ExtractOptions struct {
 	OCRBackend string
 	// ForceOCR forces OCR on all pages, even if text layer exists
 	ForceOCR bool
+	// ClassifyImages asks Xberg to classify each extracted image (image_kind,
+	// kind_confidence, cluster_id). It costs a local classifier run per image, so
+	// only the ingest path sets it.
+	ClassifyImages bool
 }
 
 // HealthResponse is the health check response from Xberg
@@ -230,7 +275,7 @@ func (c *Client) ExtractText(ctx context.Context, content []byte, filename, mime
 		return nil, fmt.Errorf("write file content: %w", err)
 	}
 
-	if opts != nil && (opts.OCRLanguage != "" || opts.OCRBackend != "" || opts.ForceOCR) {
+	if opts != nil && (opts.OCRLanguage != "" || opts.OCRBackend != "" || opts.ForceOCR || opts.ExtractImages) {
 		config := ExtractConfig{
 			ForceOCR: opts.ForceOCR,
 		}
@@ -246,14 +291,25 @@ func (c *Client) ExtractText(ctx context.Context, content []byte, filename, mime
 				config.OCR.Language = opts.OCRLanguage
 			}
 		}
+		if opts.ExtractImages {
+			// Xberg enables image extraction only when this block is present,
+			// and a per-request config replaces the server default entirely.
+			config.Images = &ImageExtractionConfig{
+				ExtractImages:     true,
+				IncludeDataBase64: true,
+				MaxImageDimension: 1600,
+				MaxImagesPerPage:  20,
+				Classify:          opts.ClassifyImages,
+			}
+		}
 		configJSON, err := json.Marshal(config)
 		if err != nil {
-			return nil, fmt.Errorf("marshal OCR config: %w", err)
+			return nil, fmt.Errorf("marshal extraction config: %w", err)
 		}
 		if err := writer.WriteField("config", string(configJSON)); err != nil {
 			return nil, fmt.Errorf("write config field: %w", err)
 		}
-		c.log.Debug("OCR config added to request",
+		c.log.Debug("extraction config added to request",
 			slog.String("config", string(configJSON)),
 		)
 	}
@@ -569,6 +625,109 @@ func IsAudioFile(mimeType, filename string) bool {
 		return false
 	}
 	return audioExtensions[strings.ToLower(filepath.Ext(filename))]
+}
+
+// imageExtensions are the extensions whose upload is itself a storable image. A
+// client sometimes sends application/octet-stream for a photo, so the extension
+// is the fallback, mirroring audio. SVG is absent deliberately: the bytes are
+// served back through a signed URL, and SVG is active content (see
+// IsStorableImageMIME).
+var imageExtensions = map[string]bool{
+	".png":  true,
+	".jpg":  true,
+	".jpeg": true,
+	".gif":  true,
+	".bmp":  true,
+	".tif":  true,
+	".tiff": true,
+	".webp": true,
+	".jp2":  true,
+	".jpx":  true,
+}
+
+// storableImageMIMETypes is the raster allow-list for images this server may
+// store and serve back. The stored MIME type becomes the object's Content-Type
+// and the object is served from the storage origin through a signed URL, so the
+// set is deliberately exhaustive rather than an image/* prefix: image/svg+xml is
+// active content and must never be persisted or served this way.
+var storableImageMIMETypes = map[string]bool{
+	"image/png":  true,
+	"image/jpeg": true,
+	"image/jpg":  true,
+	"image/gif":  true,
+	"image/bmp":  true,
+	"image/tiff": true,
+	"image/webp": true,
+	"image/jp2":  true,
+	"image/jpx":  true,
+	"image/heic": true,
+	"image/avif": true,
+}
+
+// StorableImageMIME returns the canonical media type when mimeType names a raster
+// image this server may store, and "" otherwise. Parameters are stripped, so
+// "image/png; charset=binary" returns "image/png".
+func StorableImageMIME(mimeType string) string {
+	normalized := normalizeMIMEType(mimeType)
+	if storableImageMIMETypes[normalized] {
+		return normalized
+	}
+	return ""
+}
+
+// IsStorableImageMIME reports whether mimeType names a raster image that may be
+// stored and served back. SVG is deliberately excluded: it is active content
+// served through a signed URL, and visual retrieval only wants rasters.
+func IsStorableImageMIME(mimeType string) bool {
+	return StorableImageMIME(mimeType) != ""
+}
+
+// IsImageFile reports whether an upload is itself a storable image. The parsing
+// worker uses it to persist the original bytes as a document image, so a photo or
+// scan is retrievable visually even when its OCR text is thin or absent. It is
+// raster-only for the same reason IsStorableImageMIME is: an upload it accepts
+// becomes an object served through a signed URL. An SVG is still a document the
+// text pipeline may read, but it is not an image upload.
+func IsImageFile(mimeType, filename string) bool {
+	if IsStorableImageMIME(mimeType) {
+		return true
+	}
+	if filename == "" {
+		return false
+	}
+	return imageExtensions[strings.ToLower(filepath.Ext(filename))]
+}
+
+// imageFormats maps Xberg's bare `format` names to MIME types. Xberg reports
+// "jpeg"/"png"/... without a media type, so the persist path needs this to set
+// the object's Content-Type. An unknown format returns "" and the caller falls
+// back to sniffing the bytes.
+var imageFormats = map[string]string{
+	"png":  "image/png",
+	"jpeg": "image/jpeg",
+	"jpg":  "image/jpeg",
+	"gif":  "image/gif",
+	"bmp":  "image/bmp",
+	"tiff": "image/tiff",
+	"tif":  "image/tiff",
+	"webp": "image/webp",
+	"jp2":  "image/jp2",
+	"jpx":  "image/jpx",
+	"heic": "image/heic",
+	"avif": "image/avif",
+}
+
+// IsStorableImageFormat reports whether a parser-reported format may be stored
+// and served back. SVG is deliberately excluded: it is active content served
+// through a signed URL, and visual retrieval only wants rasters.
+func IsStorableImageFormat(format string) bool {
+	_, ok := imageFormats[strings.ToLower(strings.TrimSpace(format))]
+	return ok
+}
+
+// ImageMIMEForFormat converts an Xberg image `format` name to a MIME type.
+func ImageMIMEForFormat(format string) string {
+	return imageFormats[strings.ToLower(strings.TrimSpace(format))]
 }
 
 // normalizeMIMEType strips media-type parameters and lowercases the result.
