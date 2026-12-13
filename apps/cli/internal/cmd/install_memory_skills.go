@@ -26,7 +26,8 @@ content has changed since they were last installed are reported as outdated —
 use --force to overwrite them with the latest version.
 
 Use --global to also install into all known global agent skill directories that
-already exist on disk (e.g. ~/.opencode/skills, ~/.claude/skills, ~/.gemini/skills).
+already exist on disk (e.g. ~/.agents/skills, ~/.opencode/skills, ~/.claude/skills,
+~/.gemini/skills).
 
 After installing, any "memory-" prefixed skill directories in the target that
 are no longer present in the catalog are considered stale. Use --prune to
@@ -45,7 +46,7 @@ func init() {
 	installMemorySkillsCmd.Flags().BoolVar(&installMemorySkillsForce, "force", false, "overwrite existing skill directories")
 	installMemorySkillsCmd.Flags().StringVar(&installMemorySkillsDir, "dir", "", "target directory (default: .agents/skills relative to cwd)")
 	installMemorySkillsCmd.Flags().BoolVar(&installMemorySkillsPrune, "prune", false, "remove stale memory-* skill directories not present in the catalog")
-	installMemorySkillsCmd.Flags().BoolVar(&installMemorySkillsGlobal, "global", false, "also install into known global agent skill dirs (e.g. ~/.opencode/skills, ~/.claude/skills)")
+	installMemorySkillsCmd.Flags().BoolVar(&installMemorySkillsGlobal, "global", false, "also install into known global agent skill dirs (e.g. ~/.agents/skills, ~/.opencode/skills, ~/.claude/skills)")
 	rootCmd.AddCommand(installMemorySkillsCmd)
 }
 
