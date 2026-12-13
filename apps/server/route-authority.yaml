@@ -2011,6 +2011,10 @@ routes:
       path: /api/schema-registry/projects/:projectId
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
+    - method: GET
+      path: /api/schema-registry/projects/:projectId/catalog/types
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
     - method: POST
       path: /api/schema-registry/projects/:projectId/merges/:mergeId/unmerge
       level: project-member
@@ -2059,6 +2063,10 @@ routes:
       path: /api/schema-registry/projects/:projectId/types/:typeName/merge
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(schema:write)
+    - method: GET
+      path: /api/schema-registry/projects/:projectId/types/:typeName/merge/candidates
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
     - method: POST
       path: /api/schema-registry/projects/:projectId/types/:typeName/retire
       level: project-member
