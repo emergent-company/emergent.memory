@@ -19,6 +19,14 @@ struct SnapshotEntry: Identifiable {
         "\(screen)-\(state)-\(colorScheme == .dark ? "dark" : "light").png"
     }
 
+    /// The golden's file name. The device/OS key is part of the name (not a
+    /// directory or a global baseline) so a runner upgrade surfaces as "no
+    /// golden for this device" instead of flapping frame by frame. See
+    /// `__Snapshots__/README.md`.
+    func goldenFileName(deviceKey: String) -> String {
+        "\(screen)-\(state)-\(colorScheme == .dark ? "dark" : "light")@\(deviceKey).png"
+    }
+
     /// The same state, rendered in `scheme`. The build closure is the app's own
     /// view; the scheme is the renderer's, so this needs no second fixture.
     func inScheme(_ scheme: ColorScheme) -> SnapshotEntry {
