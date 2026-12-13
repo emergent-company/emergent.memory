@@ -22,19 +22,20 @@ import (
 //	  "concurrency": {"maxConcurrentRuns": 1, "onOverlap": "skip"}
 //	}
 //
-// The check set is a CLOSED registry in v1 — pending_work_min and time_window
-// (RegisterTriggerCheck / RegisteredTriggerCheckNames in
-// apps/server/domain/agents/trigger_conditions.go). This form models exactly
-// those two, so rebuilding the condition from the form is not lossy for a valid
-// stored config.
+// The check set is an OPEN registry server-side — RegisterTriggerCheck /
+// RegisteredTriggerCheckNames in apps/server/domain/agents/trigger_conditions.go.
+// This form still models exactly the two v1 checks (pending_work_min and
+// time_window): a new check type needs a widget for its params, not just a
+// name, so the widget set is necessarily curated.
 //
-// The constants below are the one UI copy of the wire vocabulary. A registry
-// read endpoint (GET /api/projects/:id/agent-trigger-metadata, built from
-// RegisteredTriggerCheckNames and the work-source registry) would let the form
-// enumerate checks and work sources instead; it is a new server route + DTO +
-// client and is filed as emergent.memory#2039 (referenced from the PR that
-// added this form). Until then this list is the only place the gateway names
-// them, and it drifts only when the server registers a new check or work source.
+// The pending-work SOURCE picker, by contrast, is registry-driven: the gateway
+// reads GET /api/projects/:id/agent-trigger-metadata (a sibling of
+// /agent-queues, built from RegisteredTriggerCheckNames and the work-source
+// registry) and renders one option per registered source. A RegisterWorkSource
+// call with no gateway change therefore makes the new source selectable. When
+// that read fails (an older server, a transient blip) the form falls back to
+// the v1 list in scheduleFallbackWorkSources, which is the one UI copy of the
+// wire vocabulary left.
 const (
 	scheduleConfigTriggerConditionKey = "triggerCondition"
 	scheduleConfigConcurrencyKey      = "concurrency"
@@ -65,19 +66,67 @@ type scheduleWorkSourceOption struct {
 	Label string // what the picker shows
 }
 
-// scheduleWorkSources is the closed v1 set of pending-work counters the
-// pending_work_min check can read. Server side each is one RegisterWorkSource
-// call (apps/server/domain/agents/module.go); "consolidation_pairs" is the one
-// registered today. Keep this list in step with it — the follow-up read endpoint
-// is what removes the duplication.
-var scheduleWorkSources = []scheduleWorkSourceOption{
-	{Name: "consolidation_pairs", Label: "Consolidation pairs — proposed duplicate objects waiting for review"},
+// scheduleWorkSourceLabels holds the friendly label for each work source the
+// UI knows by name. It is presentation only: an unknown registered source still
+// appears in the picker, labelled with its registry name, so a server-side
+// RegisterWorkSource is selectable without a gateway change.
+var scheduleWorkSourceLabels = map[string]string{
+	"consolidation_pairs": "Consolidation pairs — proposed duplicate objects waiting for review",
+}
+
+// scheduleFallbackWorkSources is the v1 set the picker shows when the
+// agent-trigger-metadata read fails (an older server, a transient blip). It is
+// a fallback, not the source of truth: the endpoint's workSources list wins
+// whenever it is available.
+var scheduleFallbackWorkSources = []scheduleWorkSourceOption{
+	{Name: "consolidation_pairs", Label: scheduleWorkSourceLabels["consolidation_pairs"]},
+}
+
+// scheduleWorkSourceLabel resolves a source's display label: the known friendly
+// label when there is one, otherwise the registry name itself (honest, and it
+// still identifies the source the server will accept).
+func scheduleWorkSourceLabel(name string) string {
+	if label, ok := scheduleWorkSourceLabels[name]; ok {
+		return label
+	}
+	return name
+}
+
+// scheduleWorkSourceOptionsFromMetadata builds the picker from the server's
+// registered sources. A nil or empty metadata read (an older server, a failed
+// request) yields the v1 fallback.
+func scheduleWorkSourceOptionsFromMetadata(meta *AgentTriggerMetadata) []scheduleWorkSourceOption {
+	if meta == nil || len(meta.WorkSources) == 0 {
+		return append([]scheduleWorkSourceOption(nil), scheduleFallbackWorkSources...)
+	}
+	out := make([]scheduleWorkSourceOption, 0, len(meta.WorkSources))
+	for _, name := range meta.WorkSources {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		out = append(out, scheduleWorkSourceOption{Name: name, Label: scheduleWorkSourceLabel(name)})
+	}
+	if len(out) == 0 {
+		return append([]scheduleWorkSourceOption(nil), scheduleFallbackWorkSources...)
+	}
+	return out
 }
 
 // scheduleTriggerForm is the state of the "Run only when there is work" section:
 // either what the operator submitted, or what the agent's stored config says
 // (the edit form prefills from it).
 type scheduleTriggerForm struct {
+	// WorkSources is the pending-work picker's option list, resolved from the
+	// server's registry (scheduleWorkSourceOptionsFromMetadata) before render.
+	// Nil means the v1 fallback; see workSourcesOrDefault.
+	WorkSources []scheduleWorkSourceOption
+	// MaxConcurrentRuns is the STORED concurrency.maxConcurrentRuns. The form
+	// only toggles onOverlap, so this is carried through on save and annotated
+	// next to the toggle when > 1 — restoring it to 1 would be a silent change
+	// to how many runs memory actually allows.
+	MaxConcurrentRuns int
+
 	WorkEnabled   bool
 	WorkSource    string
 	WorkMin       int
@@ -95,7 +144,8 @@ type scheduleTriggerForm struct {
 // (the server's default for a scheduled agent), "all" mode.
 func defaultScheduleTriggerForm() scheduleTriggerForm {
 	return scheduleTriggerForm{
-		WorkSource:    scheduleWorkSources[0].Name,
+		WorkSources:   append([]scheduleWorkSourceOption(nil), scheduleFallbackWorkSources...),
+		WorkSource:    scheduleFallbackWorkSources[0].Name,
 		WorkMin:       scheduleDefaultWorkMin,
 		WorkOnError:   scheduleOnErrorProceed,
 		WindowTZ:      scheduleDefaultTZ,
@@ -160,7 +210,18 @@ func (f scheduleTriggerForm) workSourceOrDefault() string {
 	if s := strings.TrimSpace(f.WorkSource); s != "" {
 		return s
 	}
-	return scheduleWorkSources[0].Name
+	opts := f.workSourcesOrDefault()
+	return opts[0].Name
+}
+
+// workSourcesOrDefault returns the picker's options, falling back to the v1
+// list when the form carries none (a form built by hand, or one rendered before
+// the metadata read).
+func (f scheduleTriggerForm) workSourcesOrDefault() []scheduleWorkSourceOption {
+	if len(f.WorkSources) > 0 {
+		return f.WorkSources
+	}
+	return scheduleFallbackWorkSources
 }
 
 func (f scheduleTriggerForm) tzOrDefault() string {
@@ -302,8 +363,13 @@ func scheduleTriggerFromConfig(a *ScheduledAgent) scheduleTriggerForm {
 		OnOverlap         string `json:"onOverlap"`
 	}
 	if raw, err := json.Marshal(a.Config[scheduleConfigConcurrencyKey]); err == nil {
-		if json.Unmarshal(raw, &conc) == nil && conc.OnOverlap == scheduleOnOverlapParallel {
-			f.AllowOverlap = true
+		if json.Unmarshal(raw, &conc) == nil {
+			if conc.OnOverlap == scheduleOnOverlapParallel {
+				f.AllowOverlap = true
+			}
+			if conc.MaxConcurrentRuns > 0 {
+				f.MaxConcurrentRuns = conc.MaxConcurrentRuns
+			}
 		}
 	}
 	return f
@@ -312,8 +378,11 @@ func scheduleTriggerFromConfig(a *ScheduledAgent) scheduleTriggerForm {
 // scheduleTriggerFromForm parses the section's submitted fields. Values are
 // assigned before validation so a rejected submission can be re-rendered with
 // exactly what the operator typed.
-func scheduleTriggerFromForm(c echo.Context) (scheduleTriggerForm, error) {
+func scheduleTriggerFromForm(c echo.Context, workSources []scheduleWorkSourceOption) (scheduleTriggerForm, error) {
 	f := defaultScheduleTriggerForm()
+	if len(workSources) > 0 {
+		f.WorkSources = workSources
+	}
 	f.WorkEnabled = c.FormValue("workCheckEnabled") == "on"
 	if s := strings.TrimSpace(c.FormValue("workCheckSource")); s != "" {
 		f.WorkSource = s
@@ -351,7 +420,7 @@ func scheduleTriggerFromForm(c echo.Context) (scheduleTriggerForm, error) {
 	}
 	f.AllowOverlap = c.FormValue("allowOverlap") == "on"
 
-	if f.WorkEnabled && !scheduleWorkSourceKnown(f.WorkSource) {
+	if f.WorkEnabled && !f.workSourceKnown(f.WorkSource) {
 		return f, fmt.Errorf("unknown pending-work source %q", f.WorkSource)
 	}
 	if f.WindowEnabled {
@@ -368,10 +437,12 @@ func scheduleTriggerFromForm(c echo.Context) (scheduleTriggerForm, error) {
 	return f, nil
 }
 
-// scheduleWorkSourceKnown reports whether name is one of the v1 registered work
-// sources the picker offers.
-func scheduleWorkSourceKnown(name string) bool {
-	for _, s := range scheduleWorkSources {
+// workSourceKnown reports whether name is one of the pending-work sources the
+// picker offered. The picker is resolved from the server's registry, so this
+// accepts exactly what the rendered form showed; the server still re-validates
+// the name on write.
+func (f scheduleTriggerForm) workSourceKnown(name string) bool {
+	for _, s := range f.workSourcesOrDefault() {
 		if s.Name == name {
 			return true
 		}

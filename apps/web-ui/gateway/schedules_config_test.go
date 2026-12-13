@@ -197,7 +197,7 @@ func TestScheduleTriggerFromConfigDefaults(t *testing.T) {
 		if f.WorkEnabled || f.WindowEnabled || f.AllowOverlap {
 			t.Errorf("%s: unexpected enabled section: %+v", name, f)
 		}
-		if f.WorkSource != scheduleWorkSources[0].Name || f.WorkMin != scheduleDefaultWorkMin {
+		if f.WorkSource != scheduleFallbackWorkSources[0].Name || f.WorkMin != scheduleDefaultWorkMin {
 			t.Errorf("%s: defaults not applied: %+v", name, f)
 		}
 	}
@@ -240,7 +240,7 @@ func TestScheduleTriggerFromFormValidation(t *testing.T) {
 			e := echo.New()
 			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.form.Encode()))
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			_, err := scheduleTriggerFromForm(e.NewContext(req, httptest.NewRecorder()))
+			_, err := scheduleTriggerFromForm(e.NewContext(req, httptest.NewRecorder()), nil)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("err = %v, want containing %q", err, tc.wantErr)
 			}
@@ -252,7 +252,7 @@ func TestScheduleTriggerFromFormDefaults(t *testing.T) {
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(""))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	f, err := scheduleTriggerFromForm(e.NewContext(req, httptest.NewRecorder()))
+	f, err := scheduleTriggerFromForm(e.NewContext(req, httptest.NewRecorder()), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +412,7 @@ func TestScheduleCreateDraftKeepsTriggerSection(t *testing.T) {
 func TestSchedulePagesRenderTriggerFields(t *testing.T) {
 	defs := []AgentDefinitionSummary{{ID: "def-1", Name: "memory"}}
 	for name, html := range map[string]string{
-		"new":    renderHTML(t, SchedulesNewPage(defs, nil)),
+		"new":    renderHTML(t, SchedulesNewPage(defs, nil, nil)),
 		"detail": renderHTML(t, ScheduleDetailPage(scheduleDetailData{Agent: &ScheduledAgent{ID: "a1", Name: "S", CronSchedule: "0 8 * * *"}, Defs: defs})),
 	} {
 		for _, want := range []string{
@@ -576,7 +576,7 @@ func TestScheduleTriggerFromFormIgnoresDisabledCheck(t *testing.T) {
 	form := url.Values{"workCheckMin": {"lots"}, "conditionMode": {"all"}}
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	f, err := scheduleTriggerFromForm(e.NewContext(req, httptest.NewRecorder()))
+	f, err := scheduleTriggerFromForm(e.NewContext(req, httptest.NewRecorder()), nil)
 	if err != nil {
 		t.Fatalf("disabled check blocked the save: %v", err)
 	}
