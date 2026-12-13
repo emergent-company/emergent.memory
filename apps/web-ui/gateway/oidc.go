@@ -616,7 +616,8 @@ func (s *Server) refreshSessionTokens(ctx context.Context, refreshToken string) 
 // authLogout clears the session (and any leftover oauth flow) cookie and then
 // redirects to Zitadel's RP-initiated logout (end_session) when an
 // end_session_endpoint is available, terminating the SSO session too; otherwise
-// it returns to the root. Local sign-out is unconditional and happens first, so
+// it lands on the manual sign-in card (session mode) or the root (dev mode) —
+// see logoutFallbackPath. Local sign-out is unconditional and happens first, so
 // it never depends on Zitadel being reachable. It signs out only the current
 // account (design D5): other accounts remain in the registry. The install-id
 // cookie is intentionally left in place so a re-login still sees the other
@@ -640,13 +641,34 @@ func (s *Server) authLogout(c echo.Context) error {
 	if target := s.endSessionRedirectURL(c, current); target != "" {
 		return c.Redirect(http.StatusFound, target)
 	}
-	return c.Redirect(http.StatusFound, "/")
+	return c.Redirect(http.StatusFound, s.logoutFallbackPath())
+}
+
+// logoutFallbackPath is where authLogout lands when RP-initiated logout is
+// unavailable (discovery failed, the IdP has no end_session_endpoint, or no
+// client id is configured).
+//
+// Session mode returns the manual sign-in card, never "/": "/" resolves a
+// session, and with the session just cleared it sends the visitor to
+// /auth/login, which in turn redirects straight into /auth/start → the IdP. A
+// discovery outage during sign-out would then silently re-establish the
+// session whenever the IdP still has one — "sign out" re-signing you in (#2107).
+// The manual card is the deliberate escape hatch that does not re-enter the IdP
+// until the user clicks "Sign in".
+//
+// Dev/API-key mode has no session to protect (and no IdP to re-enter), so the
+// root is the right landing and skips an extra hop through /auth/login.
+func (s *Server) logoutFallbackPath() string {
+	if s.cfg.AuthMode != "session" {
+		return "/"
+	}
+	return "/auth/login?manual=1"
 }
 
 // endSessionRedirectURL builds the Zitadel RP-initiated logout URL from the
 // discovered end_session_endpoint, or "" when it is unset or discovery fails
-// (the caller then falls back to "/"). id_token_hint is sent when the session
-// retained the id token; otherwise client_id alone identifies the relying
+// (the caller then falls back via logoutFallbackPath). id_token_hint is sent
+// when the session retained the id token; otherwise client_id alone identifies the relying
 // party. post_logout_redirect_uri is only added when PUBLIC_BASE_URL is set,
 // because Zitadel rejects (or logs) an unregistered redirect URI.
 func (s *Server) endSessionRedirectURL(c echo.Context, claims *sessionClaims) string {
