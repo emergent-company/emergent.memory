@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/emergent-company/emergent.memory/apps/cli/internal/config"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -422,6 +423,102 @@ func TestRunGetAgentShowsTriggerConditionAndConcurrency(t *testing.T) {
 			t.Errorf("get output missing %q:\n%s", want, got)
 		}
 	}
+}
+
+// TestAgentConfigFlagsDoNotShadowGlobalConfigFlag is the end-to-end guard for
+// the collision between the global --config (CLI config file) and the local
+// --config (agent JSON) added to agents create/update by issue #1952.
+//
+// It executes a root command with the same shape as the real CLI, passing the
+// global config file before the subcommand and the agent JSON after it. The
+// client must use the config file (the only source of the test server URL) and
+// the request must carry the agent JSON. This only works because
+// rootCmd.TraverseChildren parses the global flag at the root; with Cobra's
+// default traversal the local flag wins the name collision, the root flag stays
+// unset, and the client silently falls back to ambient credentials.
+func TestAgentConfigFlagsDoNotShadowGlobalConfigFlag(t *testing.T) {
+	if !rootCmd.TraverseChildren {
+		t.Fatal("rootCmd.TraverseChildren must stay true so the global --config is parsed before the leaf")
+	}
+
+	srv, state := newAgentConfigServer(t)
+
+	t.Setenv("HOME", t.TempDir())
+	for _, key := range []string{
+		"MEMORY_CONFIG",
+		"MEMORY_SERVER_URL",
+		"MEMORY_API_KEY",
+		"MEMORY_ACCOUNT_API_KEY",
+		"MEMORY_PROJECT_API_KEY",
+		"MEMORY_PROJECT_TOKEN",
+		"MEMORY_PROJECT_ID",
+		"MEMORY_PROJECT",
+	} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("CI", "1")
+
+	// Only this file knows the test server URL and project, so a request that
+	// reaches the fake server proves the global --config was honoured.
+	configPath := filepath.Join(t.TempDir(), "tenant.yaml")
+	if err := config.Save(&config.Config{
+		ServerURL:    srv.URL,
+		ProjectID:    agentConfigTestProjectID,
+		ProjectToken: "emt_test-project-token-0000",
+	}, configPath); err != nil {
+		t.Fatalf("write config file: %v", err)
+	}
+
+	prevServer := viper.GetString("server")
+	prevProject := viper.GetString("project_id")
+	prevToken := viper.GetString("project_token")
+	viper.Set("server", "")
+	viper.Set("project_id", "")
+	viper.Set("project_token", "")
+	t.Cleanup(func() {
+		viper.Set("server", prevServer)
+		viper.Set("project_id", prevProject)
+		viper.Set("project_token", prevToken)
+	})
+
+	prevProjectFlag, prevName := agentProjectID, agentName
+	prevConfig, prevConfigFile := agentConfig, agentConfigFile
+	agentProjectID, agentName = "", ""
+	agentConfig, agentConfigFile = "", ""
+	t.Cleanup(func() {
+		agentProjectID, agentName = prevProjectFlag, prevName
+		agentConfig, agentConfigFile = prevConfig, prevConfigFile
+	})
+
+	root := &cobra.Command{Use: "memory", TraverseChildren: true}
+	globalConfig := root.PersistentFlags().String("config", "", "config file (default is $HOME/.memory/config.yaml)")
+	create := &cobra.Command{Use: "create", RunE: runCreateAgent}
+	create.Flags().StringVar(&agentName, "name", "", "Agent name")
+	registerAgentConfigFlags(create)
+	root.AddCommand(create)
+
+	out := &bytes.Buffer{}
+	root.SetOut(out)
+	root.SetErr(out)
+	root.SetArgs([]string{"--config", configPath, "create", "--name", "queue-drainer", "--config", agentConfigTestJSON})
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("root.Execute: %v\noutput:\n%s", err, out.String())
+	}
+
+	if got := *globalConfig; got != configPath {
+		t.Errorf("global --config = %q, want %q", got, configPath)
+	}
+	if got := create.Flags().Lookup("config").Value.String(); got != agentConfigTestJSON {
+		t.Errorf("local --config = %q, want the agent JSON", got)
+	}
+
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if len(state.createBodies) != 1 {
+		t.Fatalf("got %d create requests, want 1", len(state.createBodies))
+	}
+	assertAgentConfigJSON(t, string(state.createBodies[0]["config"]))
 }
 
 func assertAgentConfigJSON(t *testing.T, raw string) {

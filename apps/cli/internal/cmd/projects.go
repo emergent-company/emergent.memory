@@ -371,19 +371,43 @@ var (
 // configFilePath returns the CLI config file path for cmd. `agents create` and
 // `agents update` define a local --config carrying an agent config JSON object
 // (issue #1952), which shadows the global persistent --config. Those flags are
-// annotated so this helper can read the global value from the root command
-// instead; every other command, including the `config` group's own --config
-// path flag, keeps reading its local/inherited flag.
+// annotated, so this helper always reads the global value from the root
+// command for them.
+//
+// For every other command the local/inherited flag is authoritative. If it was
+// not set, the root persistent flag is consulted as well: with
+// rootCmd.TraverseChildren, a global `--config` placed before the subcommand
+// is parsed by the root and never reaches a leaf flag that shadows the name
+// (the `config` group defines just such a local --config path flag), so the
+// leaf's copy stays empty.
 func configFilePath(cmd *cobra.Command) string {
-	if f := cmd.Flags().Lookup("config"); f != nil && len(f.Annotations["memory_agent_config"]) > 0 {
-		if root := cmd.Root(); root != nil && root != cmd {
-			path, _ := root.PersistentFlags().GetString("config")
-			return path
+	local := cmd.Flags().Lookup("config")
+
+	if local != nil && len(local.Annotations["memory_agent_config"]) > 0 {
+		if root := cmd.Root(); root != nil {
+			if global := root.PersistentFlags().Lookup("config"); global != nil && global != local {
+				path, _ := root.PersistentFlags().GetString("config")
+				return path
+			}
 		}
 		return ""
 	}
-	path, _ := cmd.Flags().GetString("config")
-	return path
+
+	if local != nil && local.Changed {
+		return local.Value.String()
+	}
+
+	if root := cmd.Root(); root != nil && root != cmd {
+		if global := root.PersistentFlags().Lookup("config"); global != nil && global != local && global.Changed {
+			path, _ := root.PersistentFlags().GetString("config")
+			return path
+		}
+	}
+
+	if local != nil {
+		return local.Value.String()
+	}
+	return ""
 }
 
 func getClient(cmd *cobra.Command) (*client.Client, error) {
