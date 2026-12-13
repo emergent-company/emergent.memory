@@ -464,7 +464,7 @@ func runUpdateAgent(cmd *cobra.Command, args []string) error {
 	}
 
 	if !hasUpdate {
-		return fmt.Errorf("no update flags specified. Use --name, --enabled, --cron, --trigger-type, --config, etc.")
+		return fmt.Errorf("no update flags specified; use --name, --enabled, --cron, --trigger-type, --config, etc")
 	}
 
 	result, err := c.SDK.Agents.Update(context.Background(), agentID, updateReq)
