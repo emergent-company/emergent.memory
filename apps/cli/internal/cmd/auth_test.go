@@ -251,3 +251,57 @@ func TestLogoutRevocationFails(t *testing.T) {
 	_, err = os.Stat(credsPath)
 	assert.True(t, os.IsNotExist(err), "credentials file should be deleted")
 }
+
+func TestFetchIssuerInfoPublishesCLIClientID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/auth/issuer" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"issuer":        "https://zitadel.self-hosted.example.com",
+			"standalone":    false,
+			"cli_client_id": "self-hosted-cli-client",
+		})
+	}))
+	defer server.Close()
+
+	info, err := fetchIssuerInfo(server.URL)
+	require.NoError(t, err)
+	require.NotNil(t, info)
+	assert.Equal(t, "https://zitadel.self-hosted.example.com", info.Issuer)
+	assert.Equal(t, "self-hosted-cli-client", info.CLIClientID)
+}
+
+func TestFetchIssuerInfoWithoutCLIClientID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"issuer":     "https://zitadel.example.com",
+			"standalone": false,
+		})
+	}))
+	defer server.Close()
+
+	info, err := fetchIssuerInfo(server.URL)
+	require.NoError(t, err)
+	assert.Empty(t, info.CLIClientID)
+}
+
+func TestFetchIssuerInfoStandalone(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"standalone": true})
+	}))
+	defer server.Close()
+
+	_, err := fetchIssuerInfo(server.URL)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "standalone mode")
+}
+
+func TestOAuthClientIDHintNamesEnvVar(t *testing.T) {
+	assert.Contains(t, oauthClientIDHint(""), "MEMORY_OAUTH_CLIENT_ID")
+	assert.Contains(t, oauthClientIDHint("self-hosted-cli-client"), "MEMORY_OAUTH_CLIENT_ID")
+}

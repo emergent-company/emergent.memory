@@ -42,6 +42,11 @@ type TokenInfoResponse struct {
 type IssuerResponse struct {
 	Issuer     string `json:"issuer,omitempty"`
 	Standalone bool   `json:"standalone"`
+	// CLIClientID is the OAuth client ID of this instance's memory-cli
+	// application (ZITADEL_CLI_CLIENT_ID). Omitted when the server does not
+	// know one, in which case the CLI falls back to its hosted client ID (or
+	// MEMORY_OAUTH_CLIENT_ID).
+	CLIClientID string `json:"cli_client_id,omitempty"`
 }
 
 // Issuer handles GET /api/auth/issuer (public, no auth required)
@@ -57,13 +62,16 @@ func (h *Handler) Issuer(c *echo.Context) error {
 	}
 
 	issuer := ""
+	cliClientID := ""
 	if h.cfg != nil {
 		issuer = h.cfg.Zitadel.GetIssuer()
+		cliClientID = h.cfg.Zitadel.CLIClientID
 	}
 
 	return c.JSON(http.StatusOK, IssuerResponse{
-		Issuer:     issuer,
-		Standalone: false,
+		Issuer:      issuer,
+		Standalone:  false,
+		CLIClientID: cliClientID,
 	})
 }
 

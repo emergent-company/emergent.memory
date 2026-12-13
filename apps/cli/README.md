@@ -81,6 +81,15 @@ memory auth login       # opens browser for device flow
 memory projects list
 ```
 
+A server with its own Zitadel publishes the CLI's OAuth client id at
+`/api/auth/issuer`, so `memory login` works without extra configuration. If the
+server has not published one, export the client id of its `memory-cli`
+application:
+
+```bash
+export MEMORY_OAUTH_CLIENT_ID=<client id>
+```
+
 ## Configuration
 
 **File:** `~/.memory/config.yaml`
@@ -113,6 +122,7 @@ completion:
 |---|---|
 | `MEMORY_SERVER_URL` | Base URL of the Memory server |
 | `MEMORY_ACCOUNT_API_KEY` | API key for standalone/self-hosted mode |
+| `MEMORY_OAUTH_CLIENT_ID` | OAuth client id for `memory login` (overrides the server-published id) |
 | `MEMORY_ORG_ID` | Default organization ID |
 | `MEMORY_PROJECT_ID` | Default project ID |
 

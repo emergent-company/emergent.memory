@@ -42,6 +42,32 @@ memory status     # shows the active project, or a numbered list to pick from
 Tokens refresh automatically. Use this when you want one login to cover several
 projects without pasting keys.
 
+### OAuth on a self-hosted Zitadel
+
+The CLI authenticates to Zitadel with the client id of a `memory-cli` OAuth
+application and defaults to the one on the hosted instance. A server with its
+own Zitadel publishes the right id from its public `GET /api/auth/issuer`
+endpoint (`cli_client_id`), and `memory login` uses it automatically:
+
+```bash
+# server .env — the client id of the memory-cli app in this instance's Zitadel
+ZITADEL_CLI_CLIENT_ID=<client id>
+```
+
+The CLI then remembers the id it logged in with in
+`~/.memory/credentials.json`, so refresh, `memory status`, `memory doctor` and
+`memory logout` keep using it.
+
+If the server predates this or does not know the id, the device authorization
+step fails with an unknown-client error that names the override:
+
+```bash
+export MEMORY_OAUTH_CLIENT_ID=<client id of the memory-cli app>
+memory login
+```
+
+`MEMORY_OAUTH_CLIENT_ID` always wins over the server-published id.
+
 ## Project token vs account key
 
 Project tokens are scoped to a single project and are the right credential for
