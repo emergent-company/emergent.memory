@@ -26,9 +26,12 @@
 # command, so the hand-off is not an artifact nothing runs. Because a credential
 # that cannot push .github/workflows/** can still push .github/scripts/**, the
 # patch is untrusted input to that credentialed lane: --apply refuses a patch
-# whose only target is not $workflow_rel, applies to a scratch copy, and
-# installs the result only if it satisfies the contract. A patch that carries a
-# second hunk (e.g. a workflow permission or secret change) is never applied.
+# whose only target is not $workflow_rel, applies it to a scratch copy, and
+# installs the result only when the sole change to the workflow is the
+# xcode_path description (one hunk replacing that one line with a
+# contract-satisfying value). A patch that carries a second hunk -- in the
+# workflow itself or any other file -- is never applied, so a workflow
+# permission or secret change cannot ride along on the hand-off.
 #
 # Exit codes:
 #   0  the workflow satisfies the contract and no patch is left behind (with
@@ -38,7 +41,8 @@
 #      never PASSED)
 #   1  a violation the hand-off cannot fix: no patch, a patch that no longer
 #      applies (the workflow moved under it), a patch that touches any file
-#      other than the workflow, an input without the description, or a
+#      other than the workflow, a patch whose effect is anything more than the
+#      one-line xcode_path description, an input without the description, or a
 #      workflow that is already clean but still carries the patch
 #
 # Usage: ios-release-xcode-path.sh [--root DIR] [--apply] [--self-test]
@@ -109,11 +113,14 @@ names_absolute_app() {
 }
 
 # Every path the patch would touch, with -p1 applied, one per line. `git apply
-# --numstat` understands both git and plain unified diffs and works outside a
-# repository, so this runs against the self-test fixtures too. A patch that
-# cannot be parsed yields nothing and the caller refuses it.
+# --numstat -z` understands both git and plain unified diffs, works outside a
+# repository so it runs against the self-test fixtures, and NUL-terminates each
+# record so a path containing whitespace is not split. A patch that cannot be
+# parsed yields nothing and the caller refuses it.
 patch_targets() {
-  (cd "$root" && git apply --numstat -- "$patch_rel" 2>/dev/null) | awk 'NF >= 3 { print $3 }' || true
+  (cd "$root" && git apply --numstat -z -- "$patch_rel" 2>/dev/null) |
+    tr '\0' '\n' |
+    awk -F '\t' 'NF >= 3 { print $3 }' || true
 }
 
 # The hand-off is only ever the one-line xcode_path hunk. `.github/scripts/**`
@@ -129,8 +136,7 @@ patch_is_scoped_to_workflow() {
 }
 
 # True when a workflow file satisfies the contract. Used to validate the
-# patched candidate before it can replace the tracked workflow, and again after
-# it is installed.
+# patched candidate before it can replace the tracked workflow.
 workflow_satisfies_contract() {
   local description
   description=$(extract_description "$1")
@@ -139,13 +145,52 @@ workflow_satisfies_contract() {
   names_absolute_app "$description"
 }
 
+# True when $candidate is $orig with exactly one line changed -- the xcode_path
+# description -- and the result satisfies the contract.
+#
+# A file-scope check is not enough: `git apply --numstat` reports one record per
+# file, so a patch that keeps the shipped description hunk and adds a second
+# hunk *in the same workflow* (say `permissions: write-all`, a `pull_request_
+# target` trigger, or a step that prints a secret) still has one target and
+# would otherwise be installed. Because .github/scripts/** is pushable without
+# `workflows: write`, that patch is untrusted: compare orig with candidate and
+# require a single hunk whose only removed and added lines are exactly the two
+# description values. Anything else is refused.
+patch_is_only_description_change() {
+  local orig=$1 candidate=$2 changes orig_desc cand_desc removed added
+  orig_desc=$(extract_description "$orig")
+  cand_desc=$(extract_description "$candidate")
+  [ -n "$orig_desc" ] && [ -n "$cand_desc" ] || return 1
+
+  # The pre-state is the PENDING one, and the candidate must pass the guard that
+  # a credential will run after it commits.
+  names_versioned_bundle "$orig_desc" || return 1
+  workflow_satisfies_contract "$candidate" || return 1
+
+  changes=$(diff -u "$orig" "$candidate" || true)
+  [ "$(printf '%s\n' "$changes" | grep -c '^@@' || true)" -eq 1 ] || return 1
+  [ "$(printf '%s\n' "$changes" | grep -c '^-[^-]' || true)" -eq 1 ] || return 1
+  [ "$(printf '%s\n' "$changes" | grep -c '^+[^+]' || true)" -eq 1 ] || return 1
+
+  removed=$(printf '%s\n' "$changes" | grep '^-[^-]' |
+    sed -e 's/^-//' -e 's/^[[:space:]]*description:[[:space:]]*//' -e 's/[[:space:]]*$//')
+  added=$(printf '%s\n' "$changes" | grep '^+[^+]' |
+    sed -e 's/^+//' -e 's/^[[:space:]]*description:[[:space:]]*//' -e 's/[[:space:]]*$//')
+  [ "$removed" = "$(printf '%s' "$orig_desc" | sed 's/[[:space:]]*$//')" ] || return 1
+  [ "$added" = "$(printf '%s' "$cand_desc" | sed 's/[[:space:]]*$//')" ] || return 1
+}
+
+# Apply the patch to a scratch copy of the workflow and accept it only when the
+# sole change is the xcode_path description. Nothing outside the scratch
+# directory is touched.
 patch_applies() {
   patch_is_scoped_to_workflow || return 1
   local scratch
-  scratch=$(mktemp -d)
-  mkdir -p "$scratch/tree/$(dirname "$workflow_rel")"
-  cp "$root/$workflow_rel" "$scratch/tree/$workflow_rel"
-  if (cd "$scratch/tree" && patch -p1 --batch --forward --silent <"$root/$patch_rel" >/dev/null 2>&1); then
+  scratch=$(mktemp -d) || return 1
+  mkdir -p "$scratch/$(dirname "$workflow_rel")"
+  cp "$root/$workflow_rel" "$scratch/$workflow_rel"
+  if (cd "$scratch" && patch -p1 --batch --forward --silent <"$root/$patch_rel" >/dev/null 2>&1) &&
+    patch_is_only_description_change "$root/$workflow_rel" "$scratch/$workflow_rel"; then
     rm -rf "$scratch"
     return 0
   fi
@@ -173,21 +218,21 @@ apply_pending_patch() {
   fi
 
   local scratch
-  scratch=$(mktemp -d)
-  mkdir -p "$scratch/tree/$(dirname "$workflow_rel")"
-  cp "$root/$workflow_rel" "$scratch/tree/$workflow_rel"
-  if ! (cd "$scratch/tree" && patch -p1 --batch --forward --silent <"$root/$patch_rel" >/dev/null 2>&1); then
+  scratch=$(mktemp -d) || return 1
+  mkdir -p "$scratch/$(dirname "$workflow_rel")"
+  cp "$root/$workflow_rel" "$scratch/$workflow_rel"
+  if ! (cd "$scratch" && patch -p1 --batch --forward --silent <"$root/$patch_rel" >/dev/null 2>&1); then
     rm -rf "$scratch"
     echo "FAIL [ios-release-xcode-path]: $patch_rel does not apply to $workflow_rel -- regenerate it if the workflow moved, or delete it if the description is already fixed (#2098)" >&2
     return 1
   fi
-  if ! workflow_satisfies_contract "$scratch/tree/$workflow_rel"; then
+  if ! patch_is_only_description_change "$root/$workflow_rel" "$scratch/$workflow_rel"; then
     rm -rf "$scratch"
-    echo "FAIL [ios-release-xcode-path]: $patch_rel applies but leaves $workflow_rel failing the contract -- regenerate the hunk (#2098)" >&2
+    echo "FAIL [ios-release-xcode-path]: $patch_rel changes more than the xcode_path description of $workflow_rel, or leaves it failing the contract -- refusing to apply it (#2106)" >&2
     return 1
   fi
 
-  cp "$scratch/tree/$workflow_rel" "$root/$workflow_rel"
+  cp "$scratch/$workflow_rel" "$root/$workflow_rel"
   rm -rf "$scratch"
   if ! workflow_satisfies_contract "$root/$workflow_rel"; then
     echo "FAIL [ios-release-xcode-path]: $workflow_rel fails the contract after --apply -- restore it; $patch_rel was kept (#2098)" >&2
@@ -368,6 +413,45 @@ EOF
     exit 1
   }
 
+  # A second hunk *in the same workflow* still leaves one --numstat target, so a
+  # file-scope check alone would pass it to the credentialed lane. --apply must
+  # compare the patched candidate with the original and refuse anything beyond
+  # the one-line xcode_path description, leaving the tree untouched.
+  same=$scratch/same-file
+  mkdir -p "$same/.github/workflows" "$same/.github/scripts"
+  cp "$root/$workflow_rel" "$same/$workflow_rel"
+  {
+    head -4 "$root/$patch_rel"
+    cat <<'EOF'
+@@ -1,1 +1,2 @@
+ on:
++  permissions: write-all
+EOF
+    tail -n +5 "$root/$patch_rel"
+  } >"$same/$patch_rel"
+  run_guard_at "$same" 1 "$scratch/apply-same-file.out" --apply
+  grep -Fq 'changes more than the xcode_path description' "$scratch/apply-same-file.out" || {
+    echo "self-test FAIL: --apply did not explain the same-workflow extra hunk" >&2
+    exit 1
+  }
+  [ -f "$same/$patch_rel" ] || {
+    echo "self-test FAIL: --apply consumed a patch with a same-workflow extra hunk" >&2
+    exit 1
+  }
+  grep -Fq 'Xcode_27.1' "$same/$workflow_rel" || {
+    echo "self-test FAIL: --apply mutated the workflow before refusing a same-workflow extra hunk" >&2
+    exit 1
+  }
+  ! grep -Fq 'permissions: write-all' "$same/$workflow_rel" || {
+    echo "self-test FAIL: a same-workflow extra hunk leaked into $workflow_rel" >&2
+    exit 1
+  }
+  run_guard_at "$same" 1 "$scratch/same-file-pending.out"
+  ! grep -Fq 'PENDING' "$scratch/same-file-pending.out" || {
+    echo "self-test FAIL: a same-workflow extra hunk was reported as a PENDING hand-off" >&2
+    exit 1
+  }
+
   # A patch that applies but leaves the workflow violating the contract must be
   # refused without being installed or consumed.
   wrong=$scratch/wrong-result
@@ -375,7 +459,7 @@ EOF
   cp "$root/$workflow_rel" "$wrong/$workflow_rel"
   sed 's|/Applications/Xcode\.app|/Applications/Xcode_27.2.app|' "$root/$patch_rel" >"$wrong/$patch_rel"
   run_guard_at "$wrong" 1 "$scratch/apply-wrong-result.out" --apply
-  grep -Fq 'failing the contract' "$scratch/apply-wrong-result.out" || {
+  grep -Fq 'changes more than the xcode_path description' "$scratch/apply-wrong-result.out" || {
     echo "self-test FAIL: --apply did not explain the contract failure" >&2
     exit 1
   }
@@ -388,7 +472,7 @@ EOF
     exit 1
   }
 
-  echo "self-test: OK (pending, clean, stale patch, inapplicable patch, no patch, no .app example, missing input, apply, apply without patch, apply refusing an inapplicable patch, apply refusing an extra target, apply refusing a contract-breaking result)"
+  echo "self-test: OK (pending, clean, stale patch, inapplicable patch, no patch, no .app example, missing input, apply, apply without patch, apply refusing an inapplicable patch, apply refusing an extra target, apply refusing a same-workflow extra hunk, apply refusing a contract-breaking result)"
   exit 0
 fi
 
@@ -415,7 +499,7 @@ if names_versioned_bundle "$description"; then
     exit 1
   fi
   if ! patch_applies; then
-    echo "FAIL [ios-release-xcode-path]: $workflow_rel documents xcode_path with a versioned Xcode bundle and $patch_rel does not apply to it alone -- the workflow moved under the patch or the patch touches another file; regenerate it (#2098)" >&2
+    echo "FAIL [ios-release-xcode-path]: $workflow_rel documents xcode_path with a versioned Xcode bundle and $patch_rel does not apply to it alone, or changes more than that one description line -- the workflow moved under the patch or the patch carries another change; regenerate it (#2098)" >&2
     echo "  description: $description" >&2
     exit 1
   fi
