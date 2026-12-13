@@ -317,10 +317,13 @@ enum ChatTimelineHistory {
 extension HistoryItem {
     /// A recorded `ask_user` call as a question card, or nil for a plain tool
     /// call. A recorded call becomes a card as soon as its `tool_output` names
-    /// the agent question (`question_id`); the card is interactive while the
-    /// question is unanswered and renders the answer once the gateway injects
-    /// it at `tool_output.response`. A run parked on a question therefore keeps
-    /// its card on reload instead of collapsing to a tool chip.
+    /// the agent question (`question_id`); the card is interactive only while
+    /// the question is `pending` and renders the answer once the gateway
+    /// injects it at `tool_output.response`. The gateway also injects the
+    /// lifecycle state as `tool_output.question_status`, so a cancelled or
+    /// expired question renders as a static record instead of a live-looking
+    /// card that 409s on submit (#2097). A run parked on a question therefore
+    /// keeps its card on reload instead of collapsing to a tool chip.
     ///
     /// The card's `questionId` is the agent question id from `tool_output`, not
     /// the tool-call row id: answering posts to
@@ -334,6 +337,7 @@ extension HistoryItem {
               !question.isEmpty
         else { return nil }
         let answer = output["response"]?.stringValue
+        let lifecycleStatus = output["question_status"]?.stringValue
         let options = input["options"]?.arrayValue ?? []
         return TimelineItem(
             id: rowID,
@@ -356,7 +360,8 @@ extension HistoryItem {
                 },
                 placeholder: input["placeholder"]?.stringValue,
                 maxLength: input["max_length"]?.numberValue.map { Int($0) },
-                submittedAnswer: answer?.isEmpty == false ? answer : nil
+                submittedAnswer: answer?.isEmpty == false ? answer : nil,
+                lifecycleStatus: lifecycleStatus
             ))
         )
     }

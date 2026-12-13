@@ -6,14 +6,14 @@
 #
 #   description: 'Xcode bundle to build with (e.g. /Applications/Xcode_27.1.app). ...'
 #
-# 27.1 is not installed on mcj-mini (`ls -d /Applications/Xcode*.app` shows only
-# /Applications/Xcode.app, 27.2 / 27B52) and 27.2 was accepted by App Store
-# Connect on 2026-12-11, so the example names neither an installed bundle nor
-# the accepted toolchain. An operator copying it literally gets a `select-xcode`
-# failure for a bundle that does not exist, and the description implies the last
-# accepted toolchain is 27.1 when it is 27.2. The example must be an absolute
-# .app path the runner has (e.g. /Applications/Xcode.app), or any other wording
-# that does not pin a version that can go stale.
+# 27.1 is not installed on the Mac build host (`ls -d /Applications/Xcode*.app`
+# shows only /Applications/Xcode.app, 27.2 / 27B52) and 27.2 was accepted by App
+# Store Connect on 2026-12-11, so the example names neither an installed bundle
+# nor the accepted toolchain. An operator copying it literally gets a `select-
+# xcode` failure for a bundle that does not exist, and the description implies
+# the last accepted toolchain is 27.1 when it is 27.2. The example must be an
+# absolute .app path the runner has (e.g. /Applications/Xcode.app), or any other
+# wording that does not pin a version that can go stale.
 #
 # WHERE IT RUNS. scripts/preflight/all.sh, i.e. the branch-protection-required
 # `ci` job. This lane's GitHub App installation token has no `workflows`

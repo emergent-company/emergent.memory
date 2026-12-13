@@ -279,15 +279,15 @@ case "$promotion_dev_suite_status" in
 esac
 # ios-release-xcode-path.sh is #2098: .github/workflows/ios-release.yml
 # documented the workflow_dispatch `xcode_path` override with
-# /Applications/Xcode_27.1.app -- a bundle mcj-mini does not have, and no longer
-# the accepted toolchain (27.2 is accepted as of 2026-12-11), so a copied
-# example fails `select-xcode` for a bundle that does not exist. The workflow
-# hunk is .github/scripts/ios-release-xcode-path.patch because this lane's
-# token has no `workflows` permission, so the guard exits 3 while the patch is
-# waiting; 3 is NOT a pass, and this block reports PENDING, never PASSED. Once a
-# credential that can push .github/workflows/** applies the hunk, the guard
-# enforces the wording -- the versioned example cannot come back -- and fails
-# while the applied patch is still present, so the hand-off cannot be left
+# /Applications/Xcode_27.1.app -- a bundle the Mac build host does not have, and
+# no longer the accepted toolchain (27.2 is accepted as of 2026-12-11), so a
+# copied example fails `select-xcode` for a bundle that does not exist. The
+# workflow hunk is .github/scripts/ios-release-xcode-path.patch because this
+# lane's token has no `workflows` permission, so the guard exits 3 while the
+# patch is waiting; 3 is NOT a pass, and this block reports PENDING, never
+# PASSED. Once a credential that can push .github/workflows/** applies the hunk,
+# the guard enforces the wording -- the versioned example cannot come back -- and
+# fails while the applied patch is still present, so the hand-off cannot be left
 # behind. Its fixture suite (--self-test) drives every exit path hermetically.
 ios_release_xcode_path_pending=0
 echo "==> .github/scripts/ios-release-xcode-path.sh --self-test"
@@ -348,6 +348,55 @@ else
   status=1
 fi
 
+# check-environment-policy.py is #2062: check-secret-environments.py keeps the
+# tree half of #1232 (a job reading a signing/App secret must declare the
+# environment that owns it), but the platform half is a repository setting. The
+# `signing` environment's deployment_branch_policy was found UNSET, so any
+# branch's workflow could declare it and read the App Store Connect key and
+# distribution certificate -- the comment in ios-release.yml claimed a `main`/
+# `v*` policy that GitHub was not enforcing. The guard's hermetic suite pins the
+# judgement (unset, protected-only, missing ref, extra ref, unprotected `dev`,
+# and the shipped comment patch) and is what runs here: the live check needs a
+# repository admin token, because GITHUB_TOKEN has no Environments permission,
+# so it stays a runbook step documented in
+# SECURITY.md rather than a red required check. The suite is wired here because
+# this file is what the required `ci` job executes, so the guard needs no
+# workflow-file change (the lane token has no `workflows` permission).
+echo "==> .github/scripts/check-environment-policy.test.sh"
+if bash "$root/.github/scripts/check-environment-policy.test.sh"; then
+  echo "==> .github/scripts/check-environment-policy.test.sh PASSED"
+else
+  echo "==> .github/scripts/check-environment-policy.test.sh FAILED"
+  status=1
+fi
+
+# The --tree half of the same guard: the signing workflows' comments must state
+# the policy the live check enforces. This lane's token has no `workflows`
+# permission, so the comment hunk is .github/scripts/signing-environment-policy.patch
+# and exit 3 is a PENDING hand-off, never a pass. PENDING is intentionally
+# non-blocking in this job until the privileged hand-off runs: this lane cannot
+# change `.github/workflows/**`, and failing every PR for that would pressure
+# maintainers to drop the check. Every other exit code fails the job.
+environment_policy_pending=0
+echo "==> .github/scripts/check-environment-policy.py --tree"
+set +e
+python3 "$root/.github/scripts/check-environment-policy.py" --tree
+environment_policy_status=$?
+set -e
+case "$environment_policy_status" in
+  0)
+    echo "==> .github/scripts/check-environment-policy.py --tree PASSED"
+    ;;
+  3)
+    echo "==> .github/scripts/check-environment-policy.py --tree PENDING -- NOT a pass: the signing workflow comments still claim the old policy; apply .github/scripts/signing-environment-policy.patch from a lane with workflows: write (#2062)"
+    environment_policy_pending=1
+    ;;
+  *)
+    echo "==> .github/scripts/check-environment-policy.py --tree FAILED"
+    status=1
+    ;;
+esac
+
 # The connector dev channel must not resolve a tag named like a branch (#956).
 # install.test.sh stubs curl/tar, so it runs offline.
 echo "==> apps/connector.linux/install.test.sh"
@@ -373,6 +422,10 @@ if [ "$promotion_gate_baselined" -eq 1 ] || [ "$promotion_dev_suite_baselined" -
   fi
 else
   echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, cli architectural-debt ratchet, golangci new-from-rev helper and its wiring guard, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness, package-scoped PR server unit tests, promotion draft gate, promotion dev dry run)"
+fi
+
+if [ "$environment_policy_pending" -eq 1 ]; then
+  echo "preflight: WARN: check-environment-policy.py --tree is PENDING (intentionally non-blocking until the privileged hand-off runs), so this run did NOT fix the signing workflow comments -- .github/workflows/{ios-release,mac-release,mac-dev}.yml still claim the old \`main\`/\`v*\` policy; apply .github/scripts/signing-environment-policy.patch from a lane with workflows: write (#2062)"
 fi
 
 if [ "$ios_release_xcode_path_pending" -eq 1 ]; then

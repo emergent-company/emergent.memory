@@ -61,7 +61,7 @@ type ShareRepo interface {
 	FailRunWithSteps(ctx context.Context, runID, errorMessage string, stepCount int) error
 	CountSessionToolApprovals(ctx context.Context, shareLinkID, sessionID string) (int, error)
 	ReserveAndDecideShareApproval(ctx context.Context, shareLinkID, sessionID, questionID, decision, message, decidedBy string, maxApprovals int) (bool, error)
-	ListAnsweredQuestionsForSession(ctx context.Context, sessionID string) ([]*AgentQuestion, error)
+	ListQuestionsForSession(ctx context.Context, sessionID string) ([]*AgentQuestion, error)
 	ListPendingToolApprovalsForSession(ctx context.Context, sessionID string) ([]*AgentToolApproval, error)
 	// end users
 	UpsertShareEndUser(ctx context.Context, u *AgentShareEndUser) error
@@ -694,13 +694,14 @@ func (s *ShareService) GetSession(ctx context.Context, binding *ShareLinkBinding
 	// (+ skills appendix) as a role:"system" message, which the authenticated
 	// chat renders as a prompt card and which must never leak to an end user.
 	items = stripSystemMessages(items)
-	// Annotate answered ask_user tool calls with the end user's response so the
-	// shared transcript renders each question card in its answered state instead
-	// of re-offering the options (same contract as the authenticated history
-	// path's injectQuestionAnswers). Non-fatal: on failure the transcript still
-	// renders, just without the answer highlight.
-	if answered, aerr := s.repo.ListAnsweredQuestionsForSession(ctx, sess.SessionID); aerr == nil {
-		injectQuestionResponses(items, answered)
+	// Annotate ask_user tool calls with the question's lifecycle state and, when
+	// answered, the end user's response, so the shared transcript renders a
+	// pending question as a card, a settled one as a static record, and an
+	// answered one with its choice (same contract as the authenticated history
+	// path's injectQuestionState). Non-fatal: on failure the transcript still
+	// renders.
+	if questions, aerr := s.repo.ListQuestionsForSession(ctx, sess.SessionID); aerr == nil {
+		injectQuestionStates(items, questions)
 	}
 	pending, err := s.pendingApprovals(ctx, sess.SessionID)
 	if err != nil {
@@ -731,23 +732,26 @@ func stripSystemMessages(items []*ConversationHistoryItem) []*ConversationHistor
 	return out
 }
 
-// injectQuestionResponses writes each answered question's response onto the
-// matching ask_user tool call's tool_output, keyed by question_id. It is the
-// server-side counterpart of the gateway's injectQuestionAnswers: the answer
-// lives on kb.agent_questions.response, not on the persisted tool call, so
-// without it the client cannot tell an answered question from a pending one.
-func injectQuestionResponses(items []*ConversationHistoryItem, answered []*AgentQuestion) {
-	if len(answered) == 0 {
+// injectQuestionStates writes each question's lifecycle state, and its answer
+// when answered, onto the matching ask_user tool call's tool_output, keyed by
+// question_id. It is the server-side counterpart of the gateway's
+// injectQuestionState: the state and answer live on kb.agent_questions, not on
+// the persisted tool call, so without them the client cannot tell a cancelled
+// question (no response, unanswerable) from a pending one.
+//
+// The state goes under `question_status`: an ask_user tool output already
+// carries its own `status` ("pausing"), which describes the tool call.
+func injectQuestionStates(items []*ConversationHistoryItem, questions []*AgentQuestion) {
+	if len(questions) == 0 {
 		return
 	}
-	responses := make(map[string]string, len(answered))
-	for _, q := range answered {
-		if q == nil || q.Response == nil || *q.Response == "" {
-			continue
+	states := make(map[string]*AgentQuestion, len(questions))
+	for _, q := range questions {
+		if q != nil {
+			states[q.ID] = q
 		}
-		responses[q.ID] = *q.Response
 	}
-	if len(responses) == 0 {
+	if len(states) == 0 {
 		return
 	}
 	for _, it := range items {
@@ -755,11 +759,14 @@ func injectQuestionResponses(items []*ConversationHistoryItem, answered []*Agent
 			continue
 		}
 		qid, _ := it.ToolOutput["question_id"].(string)
-		answer, ok := responses[qid]
+		q, ok := states[qid]
 		if qid == "" || !ok {
 			continue
 		}
-		it.ToolOutput["response"] = answer
+		it.ToolOutput["question_status"] = string(q.Status)
+		if q.Response != nil && *q.Response != "" {
+			it.ToolOutput["response"] = *q.Response
+		}
 	}
 }
 

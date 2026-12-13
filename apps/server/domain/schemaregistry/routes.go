@@ -56,6 +56,10 @@ func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware) {
 	// scope for API tokens)
 	g.POST("/projects/:projectId/edge-types/:typeName/merge", h.MergeEdgeType, authMiddleware.RequireAPITokenScopes("schema:write"))
 
+	// Undo an applied merge from its ledger, restoring the objects and the
+	// retired row (requires schema:write scope for API tokens)
+	g.POST("/projects/:projectId/merges/:mergeId/unmerge", h.UnmergeType, authMiddleware.RequireAPITokenScopes("schema:write"))
+
 	// Relationship type CRUD (requires schema:write scope for API tokens)
 	g.GET("/projects/:projectId/relationship-types", h.ListRelationshipTypes)
 	g.POST("/projects/:projectId/relationship-types", h.CreateRelationshipType, authMiddleware.RequireAPITokenScopes("schema:write"))

@@ -754,8 +754,8 @@ func TestAuthLogoutClearsSession(t *testing.T) {
 	addSessionCookie(t, req, "test-secret", testSessionClaims())
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/" {
-		t.Fatalf("logout = %d (Location %q), want 302 /", rec.Code, rec.Header().Get("Location"))
+	if got, want := rec.Header().Get("Location"), "/auth/login?manual=1"; rec.Code != http.StatusFound || got != want {
+		t.Fatalf("logout = %d (Location %q), want 302 %s (#2107: no bounce back into the IdP)", rec.Code, got, want)
 	}
 	if ck := findCookie(rec, sessionCookieName); ck == nil || ck.MaxAge >= 0 {
 		t.Errorf("session cookie should be cleared on logout, got %+v", ck)
