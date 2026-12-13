@@ -135,6 +135,13 @@ Install the built-in Memory skills from the embedded catalog into `.agents/skill
 
 Memory skills are instruction files that teach AI agents (Claude, GPT-4, etc.) how to use the Memory CLI and platform. By default, only skills with the `memory-` prefix are installed.
 
+This is not the only install path. The same eleven skills are published through
+the Memory host (`npx skills add api.memory.emergent-company.ai --skill 'memory-*' -g`)
+and the Claude Code plugin marketplace
+(`/plugin marketplace add emergent-company/emergent.memory`); both avoid cloning
+the monorepo. See [Install skills in your agent](/user-guide/agent-skills/) for
+the full comparison and the global/project scope rules.
+
 **Flags**
 
 | Flag | Description |
