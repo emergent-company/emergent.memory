@@ -16,6 +16,7 @@ const (
 	EventTypeRelated  = "related"
 	EventTypeBatch    = "batch"
 	EventTypeMerge    = "merge"
+	EventTypeUnmerge  = "unmerge"
 	EventTypeNote     = "note"
 	EventTypeMoved    = "moved"
 )
