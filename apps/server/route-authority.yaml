@@ -2012,6 +2012,10 @@ routes:
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
     - method: POST
+      path: /api/schema-registry/projects/:projectId/edge-types/:typeName/merge
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(schema:write)
+    - method: POST
       path: /api/schema-registry/projects/:projectId/merges/:mergeId/unmerge
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(schema:write)

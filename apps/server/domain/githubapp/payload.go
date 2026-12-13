@@ -112,6 +112,15 @@ type WebhookPayload struct {
 	Installation struct {
 		ID int64 `json:"id"`
 	} `json:"installation"`
+	// Push fields. A move of a pull request's base branch (a normal push or a
+	// force-push/history rewrite) arrives as a push delivery and no
+	// pull_request delivery, so the review gate has to be invalidated here
+	// (#1929). Before and After are the branch tip either side of the push.
+	Ref         string             `json:"ref"`
+	Before      string             `json:"before"`
+	After       string             `json:"after"`
+	Forced      bool               `json:"forced"`
+	Deleted     bool               `json:"deleted"`
 	Repository  WebhookRepo        `json:"repository"`
 	PullRequest WebhookPullRequest `json:"pull_request"`
 	Issue       WebhookIssue       `json:"issue"`
@@ -140,6 +149,24 @@ func (p *WebhookPayload) PullNumber() int {
 		return p.PullRequest.Number
 	}
 	return p.Number
+}
+
+// PushedBranch returns the branch a push delivery targets. It is ok only for a
+// branch ref (refs/heads/…), never for a tag, and never for a branch deletion:
+// a deleted branch has no pull request left to re-check.
+func (p *WebhookPayload) PushedBranch() (string, bool) {
+	if p == nil || p.Deleted {
+		return "", false
+	}
+	const prefix = "refs/heads/"
+	if !strings.HasPrefix(p.Ref, prefix) {
+		return "", false
+	}
+	branch := strings.TrimSpace(strings.TrimPrefix(p.Ref, prefix))
+	if branch == "" {
+		return "", false
+	}
+	return branch, true
 }
 
 // IsRelevantIssueAction reports the issue actions that may auto-start work.

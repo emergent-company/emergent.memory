@@ -339,6 +339,7 @@ func (s *Service) executeGetSchema(ctx context.Context, projectID string, args m
 			JOIN kb.project_schemas ps ON per.schema_id = ps.schema_id AND ps.project_id = per.project_id
 			JOIN kb.graph_schemas gs ON per.schema_id = gs.id
 			WHERE per.schema_id = ? AND ps.removed_at IS NULL
+			  AND per.superseded_at IS NULL
 			ORDER BY per.type_name
 		`, schemaID).Scan(ctx, &relRows)
 	})
@@ -1354,6 +1355,7 @@ func (s *Service) executeSchemaCompiledTypes(ctx context.Context, projectID stri
 			JOIN kb.project_schemas ps ON per.schema_id = ps.schema_id AND ps.project_id = per.project_id
 			JOIN kb.graph_schemas gs ON per.schema_id = gs.id
 			WHERE per.project_id = ? AND ps.removed_at IS NULL
+			  AND per.superseded_at IS NULL
 			ORDER BY per.type_name
 		`, projectUUID).Scan(ctx, &relRows)
 	})

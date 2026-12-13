@@ -511,6 +511,84 @@ func (c *Client) MergeType(ctx context.Context, projectID, typeName string, req 
 	return &result, nil
 }
 
+// MergeEdgePairConflict is one live (source, target) endpoint pair held on the
+// same branch by both the source and the target relationship type.
+type MergeEdgePairConflict struct {
+	SrcID    string  `json:"src_id"`
+	DstID    string  `json:"dst_id"`
+	BranchID *string `json:"branch_id,omitempty"`
+}
+
+// MergeRelationshipValueConflict is one relationship that already holds a
+// different value under a destination property.
+type MergeRelationshipValueConflict struct {
+	RelationshipID string `json:"relationship_id"`
+	From           string `json:"from"`
+	To             string `json:"to"`
+}
+
+// MergeEdgeTypeResult reports a relationship-type merge, applied or planned.
+type MergeEdgeTypeResult struct {
+	DryRun                   bool                             `json:"dry_run"`
+	Source                   string                           `json:"source"`
+	Target                   string                           `json:"target"`
+	SourceRegistryIDs        []string                         `json:"source_registry_ids"`
+	TargetRegistryIDs        []string                         `json:"target_registry_ids"`
+	Mapping                  []MergePropertyMapping           `json:"mapping"`
+	SourceProperties         []string                         `json:"source_properties,omitempty"`
+	UnmappedSourceProperties []string                         `json:"unmapped_source_properties,omitempty"`
+	UnknownSourceProperties  []string                         `json:"unknown_source_properties,omitempty"`
+	UndeclaredOnTarget       []string                         `json:"undeclared_on_target,omitempty"`
+	RelationshipCount        int                              `json:"relationship_count"`
+	HistoryRowCount          int                              `json:"history_row_count"`
+	PairConflicts            []MergeEdgePairConflict          `json:"pair_conflicts,omitempty"`
+	ValueConflicts           []MergeRelationshipValueConflict `json:"value_conflicts,omitempty"`
+	ValueConflictCount       int                              `json:"value_conflict_count,omitempty"`
+	ArchivedTypeNames        []string                         `json:"archived_type_names,omitempty"`
+	SupersededAt             *time.Time                       `json:"superseded_at,omitempty"`
+	MergeID                  string                           `json:"merge_id,omitempty"`
+	Reembedded               int                              `json:"reembedded,omitempty"`
+	Warnings                 []string                         `json:"warnings,omitempty"`
+}
+
+// MergeEdgeType folds a relationship type into another type the project
+// declares, retyping its edges through an explicit property map and retiring the
+// source type. It takes the same request body as MergeType.
+// POST /api/schema-registry/projects/:projectId/edge-types/:typeName/merge
+func (c *Client) MergeEdgeType(ctx context.Context, projectID, typeName string, req *MergeTypeRequest) (*MergeEdgeTypeResult, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal request: %w", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.base+"/api/schema-registry/projects/"+url.PathEscape(projectID)+"/edge-types/"+url.PathEscape(typeName)+"/merge", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	if err := c.setHeaders(httpReq); err != nil {
+		return nil, err
+	}
+
+	resp, err := c.http.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		return nil, sdkerrors.ParseErrorResponse(resp)
+	}
+
+	var result MergeEdgeTypeResult
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %w", err)
+	}
+
+	return &result, nil
+}
+
 // CreateRelationshipTypeRequest is the request to create or update a relationship type.
 type CreateRelationshipTypeRequest struct {
 	Name         string `json:"name"`

@@ -138,3 +138,65 @@ func TestWorkRuleTableHasNoReviewBadge(t *testing.T) {
 		t.Error("the rule row must still show its object type")
 	}
 }
+
+// TestWorkRuleTableRendersConditions pins the summary column: a rule's match
+// predicates are visible in the table, so a gated rule and an open one read
+// differently without opening the form.
+func TestWorkRuleTableRendersConditions(t *testing.T) {
+	rule := AgentObjectRule{
+		ObjectType: "GitHubPullRequest",
+		Fields:     []string{"title"},
+		Triggers:   []AgentWorkTrigger{{Status: "ready"}},
+		Match: []ReactionPropertyMatch{
+			{Path: "/labels", Operator: "contains", Value: "review:ui"},
+			{Path: "/assignee", Operator: "exists"},
+		},
+	}
+	row := renderHTML(t, workRuleTableRow(workRuleRow{AgentID: "a1", AgentName: "reviewer", ObjectType: "GitHubPullRequest", Rule: rule}))
+	for _, want := range []string{
+		`data-testid="rule-conditions-a1-GitHubPullRequest"`,
+		"/labels contains review:ui",
+		"/assignee exists",
+	} {
+		if !strings.Contains(row, want) {
+			t.Errorf("rule row missing %q", want)
+		}
+	}
+}
+
+// TestWorkRuleTableMarksUnconditionedRule pins the empty state: a rule with no
+// conditions says "all", so "unconditioned" is visibly different from "gated".
+func TestWorkRuleTableMarksUnconditionedRule(t *testing.T) {
+	rule := AgentObjectRule{ObjectType: "GitHubPullRequest", Fields: []string{"title"}}
+	row := renderHTML(t, workRuleTableRow(workRuleRow{AgentID: "a1", AgentName: "reviewer", ObjectType: "GitHubPullRequest", Rule: rule}))
+	if !strings.Contains(row, `data-testid="rule-conditions-a1-GitHubPullRequest"`) {
+		t.Fatal("rule row missing the conditions cell")
+	}
+	if !strings.Contains(row, "all") {
+		t.Error("an unconditioned rule must render the all empty state")
+	}
+	if strings.Contains(row, "contains") || strings.Contains(row, "exists") {
+		t.Error("an unconditioned rule must not render a predicate")
+	}
+}
+
+// TestWorkRulesTableHasConditionsHeader pins the column itself.
+func TestWorkRulesTableHasConditionsHeader(t *testing.T) {
+	html := renderHTML(t, workRulesTable(nil))
+	if !strings.Contains(html, "Conditions") {
+		t.Error("rules table missing the Conditions header")
+	}
+}
+
+// TestWorkRuleMobileCardRendersConditions pins that the narrow-screen card
+// carries the same selection policy as the desktop table.
+func TestWorkRuleMobileCardRendersConditions(t *testing.T) {
+	rule := AgentObjectRule{
+		ObjectType: "GitHubPullRequest",
+		Match:      []ReactionPropertyMatch{{Path: "labels", Operator: "contains", Value: "review:ui"}},
+	}
+	card := renderHTML(t, workRuleMobileCard(workRuleRow{AgentID: "a1", AgentName: "reviewer", ObjectType: "GitHubPullRequest", Rule: rule}))
+	if !strings.Contains(card, "labels contains review:ui") {
+		t.Error("mobile rule card missing its conditions")
+	}
+}
