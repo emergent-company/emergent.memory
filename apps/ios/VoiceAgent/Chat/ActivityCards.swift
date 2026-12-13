@@ -256,6 +256,8 @@ struct QuestionCardView: View {
 
             if let answer = request.submittedAnswer {
                 answeredState(answer)
+            } else if request.isInactive {
+                inactiveState
             } else {
                 inputControls
             }
@@ -369,6 +371,19 @@ struct QuestionCardView: View {
         let ordered = request.options.map(\.value).filter { selectedValues.contains($0) }
         guard !ordered.isEmpty else { return }
         onAnswer(ordered.joined(separator: ", "))
+    }
+
+    /// A cancelled/expired question is a settled record: no option rows and no
+    /// submit, because the server answers 409 to any submission (#2097).
+    private var inactiveState: some View {
+        HStack(alignment: .top, spacing: 2 * .grid) {
+            Image(systemName: "xmark.circle.fill")
+                .font(.footnote)
+                .foregroundStyle(.fg3)
+            Text(request.lifecycleStatus == "expired" ? "chat.question.expired" : "chat.question.cancelled")
+                .font(MemoryFont.metaEmphasis)
+                .foregroundStyle(.fg2)
+        }
     }
 
     private func answeredState(_ answer: String) -> some View {

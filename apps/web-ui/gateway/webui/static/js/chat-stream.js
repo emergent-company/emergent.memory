@@ -814,6 +814,12 @@
       var isMulti = type === "multi_select";
       var answered = !!evt.answered;
       var answer = evt.answer;
+      // A question that left `pending` without an answer (cancelled/expired)
+      // is a settled record, not an invitation: the server answers 409 to any
+      // submission. Gate interactivity on the lifecycle state, never on "no
+      // response yet" — a cancelled question has no response either (#2097).
+      var status = typeof evt.status === "string" ? evt.status : "";
+      var inactive = !answered && (status === "cancelled" || status === "expired");
       var hint = isMulti
         ? "Select all answers that apply"
         : isText ? "" : "Select one answer";
@@ -822,7 +828,7 @@
       // allow_end_user_approvals). The server then 403s every decision, so the
       // card renders read-only rather than offering controls that always fail.
       // Hosts that omit the hook (the authenticated chat) keep deciding.
-      var canDecide = !ctx.approvalsEnabled || ctx.approvalsEnabled();
+      var canDecide = !inactive && (!ctx.approvalsEnabled || ctx.approvalsEnabled());
 
       ctx.hideEmpty();
 
@@ -843,11 +849,15 @@
         '<div class="memory-question__body q-body memory-md text-base leading-snug break-words">' + (evt.questionHtml || escapeHTML(q)) + '</div>' +
         (hint ? '<p class="memory-question__hint mt-0.5 text-xs text-muted">' + escapeHTML(hint) + '</p>' : "") +
         (evt.proposalHtml || "") +
-        (canDecide || answered ? '<div class="memory-question__options q-options flex flex-col gap-2"></div>' : "") +
+        (canDecide || answered || inactive ? '<div class="memory-question__options q-options flex flex-col gap-2"></div>' : "") +
         (answered
           ? '<div class="memory-question__footer flex items-center justify-end gap-2 pt-1">' +
             '<span class="badge badge-success badge-sm gap-1">' +
             '<span class="iconify lucide--check size-3" aria-hidden="true"></span> Answered</span></div>'
+          : inactive
+            ? '<div class="memory-question__footer flex items-center justify-end gap-2 pt-1">' +
+              '<span class="badge badge-ghost badge-sm gap-1">' +
+              '<span class="iconify lucide--ban size-3" aria-hidden="true"></span> ' + (status === "expired" ? "Expired" : "Cancelled") + '</span></div>'
           : canDecide
             ? '<div class="memory-question__footer flex items-center justify-between gap-3 pt-1">' +
               '<span class="text-xs text-muted-faint">Esc to dismiss</span>' +
@@ -859,7 +869,7 @@
       wrap.appendChild(card);
       ctx.messages.appendChild(wrap);
 
-      if (!canDecide && !answered) {
+      if (!canDecide && !answered && !inactive) {
         // Read-only: no option rows, no submit. The card still shows the
         // question body/proposal so the transcript reads correctly.
         ctx.scrollToBottom();
@@ -955,19 +965,24 @@
         }
       }
 
-      if (answered) {
-        // Static "answered" state: pre-select the chosen option(s), disable the
-        // controls, and skip the submit/keydown wiring entirely.
+      if (answered || inactive) {
+        // Static record state: pre-select the chosen option(s) when answered,
+        // disable every control, and skip the submit/keydown wiring entirely.
+        // A cancelled/expired question shows its options as an inert record
+        // instead of offering an answer the server would reject.
         if (isText) {
-          textInput.value = answer || "";
+          textInput.value = answered ? (answer || "") : "";
           textInput.readOnly = true;
+          textInput.disabled = true;
         } else {
-          if (isMulti) {
-            var arr = [];
-            try { arr = JSON.parse(answer || "[]"); } catch (e) {}
-            for (var i = 0; i < arr.length; i++) selectedMap[arr[i]] = true;
-          } else {
-            selectedValue = answer;
+          if (answered) {
+            if (isMulti) {
+              var arr = [];
+              try { arr = JSON.parse(answer || "[]"); } catch (e) {}
+              for (var i = 0; i < arr.length; i++) selectedMap[arr[i]] = true;
+            } else {
+              selectedValue = answer;
+            }
           }
           for (var i = 0; i < rows.length; i++) rows[i].disabled = true;
         }
@@ -1057,8 +1072,10 @@
 
     // renderHistoryQuestion maps a history ask_user tool_call (snake_case input)
     // onto the camelCase shape renderQuestion expects, so a paused run shows the
-    // same interactive card as a live `question` SSE event.
-    function renderHistoryQuestion(input, questionId, answer) {
+    // same interactive card as a live `question` SSE event. `status` is the
+    // question's lifecycle state the gateway injects (question_status): only a
+    // pending one is interactive, while cancelled/expired render static.
+    function renderHistoryQuestion(input, questionId, answer, status) {
       var opts = Array.isArray(input.options)
         ? input.options.map(function (o) {
             if (typeof o === "string") return { label: o, value: o };
@@ -1074,8 +1091,9 @@
         options: opts,
         placeholder: input.placeholder,
         maxLength: input.max_length,
-        answered: answer !== undefined && answer !== null,
+        answered: (answer !== undefined && answer !== null) || status === "answered",
         answer: answer,
+        status: status,
       });
     }
 

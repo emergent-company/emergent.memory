@@ -85,8 +85,8 @@ type fakeShareRepo struct {
 	// pending tool approvals (ListPendingToolApprovalsForSession).
 	pendingApprovals []*AgentToolApproval
 
-	// answered questions (ListAnsweredQuestionsForSession).
-	answeredQuestions []*AgentQuestion
+	// questions (ListQuestionsForSession).
+	questions []*AgentQuestion
 
 	// tool calls (FindToolCallsByRunID).
 	toolCalls []*AgentRunToolCall
@@ -267,8 +267,8 @@ func (f *fakeShareRepo) ReserveAndDecideShareApproval(_ context.Context, _, _, _
 	f.approvals++
 	return true, nil
 }
-func (f *fakeShareRepo) ListAnsweredQuestionsForSession(_ context.Context, _ string) ([]*AgentQuestion, error) {
-	return f.answeredQuestions, nil
+func (f *fakeShareRepo) ListQuestionsForSession(_ context.Context, _ string) ([]*AgentQuestion, error) {
+	return f.questions, nil
 }
 func (f *fakeShareRepo) ListPendingToolApprovalsForSession(_ context.Context, _ string) ([]*AgentToolApproval, error) {
 	return f.pendingApprovals, nil
@@ -1036,11 +1036,12 @@ func TestGetSession_FullTimelineAndPendingApprovals(t *testing.T) {
 	assert.Equal(t, "X", dto.PendingApprovals[0].Input["name"])
 }
 
-// 1.1 — GetSession must annotate an answered ask_user tool call with the end
-// user's response (from kb.agent_questions.response), so the shared transcript
-// renders the question card answered instead of re-offering the options; a
-// pending question (no response) is left unannotated.
-func TestGetSession_AnnotatesAnsweredQuestions(t *testing.T) {
+// 1.1 — GetSession must annotate every ask_user tool call with its question's
+// lifecycle state and, when answered, the end user's response (both from
+// kb.agent_questions). The shared transcript then renders an answered card with
+// the choice and a cancelled/expired question as a static record, instead of
+// re-offering controls the server would reject (#2097).
+func TestGetSession_AnnotatesQuestionStateAndAnswer(t *testing.T) {
 	repo := newFakeShareRepo()
 	link := testLink("link-a", "proj-a", "def-a", "token-a")
 	binding := testBinding(link, testDefinition("def-a", "proj-a", "Agent A"))
@@ -1051,12 +1052,12 @@ func TestGetSession_AnnotatesAnsweredQuestions(t *testing.T) {
 	answered := "yes"
 	repo.historyItems = []*ConversationHistoryItem{
 		{Kind: "tool_call", RunID: "run-1", ToolName: "ask_user", ToolInput: map[string]any{"question": "Deploy?"}, ToolOutput: map[string]any{"question_id": "q-answered"}},
-		{Kind: "tool_call", RunID: "run-1", ToolName: "ask_user", ToolInput: map[string]any{"question": "Continue?"}, ToolOutput: map[string]any{"question_id": "q-pending"}},
+		{Kind: "tool_call", RunID: "run-1", ToolName: "ask_user", ToolInput: map[string]any{"question": "Continue?"}, ToolOutput: map[string]any{"question_id": "q-cancelled"}},
 		{Kind: "tool_call", RunID: "run-1", ToolName: "search", ToolOutput: map[string]any{"question_id": "q-answered"}},
 	}
-	repo.answeredQuestions = []*AgentQuestion{
-		{ID: "q-answered", Response: &answered},
-		{ID: "q-pending", Response: nil},
+	repo.questions = []*AgentQuestion{
+		{ID: "q-answered", Status: QuestionStatusAnswered, Response: &answered},
+		{ID: "q-cancelled", Status: QuestionStatusCancelled, Response: nil},
 	}
 
 	svc := NewShareService(repo, nil, nil, nil, "", nil)
@@ -1065,10 +1066,14 @@ func TestGetSession_AnnotatesAnsweredQuestions(t *testing.T) {
 	require.Len(t, dto.Items, 3)
 
 	assert.Equal(t, "yes", dto.Items[0].ToolOutput["response"], "answered ask_user must carry the response")
-	_, pendingHasResponse := dto.Items[1].ToolOutput["response"]
-	assert.False(t, pendingHasResponse, "a pending question must not be annotated")
+	assert.Equal(t, "answered", dto.Items[0].ToolOutput["question_status"], "answered ask_user must carry its status")
+	_, cancelledHasResponse := dto.Items[1].ToolOutput["response"]
+	assert.False(t, cancelledHasResponse, "a cancelled question has no response")
+	assert.Equal(t, "cancelled", dto.Items[1].ToolOutput["question_status"], "cancelled ask_user must carry its status so the client renders it static")
 	_, otherHasResponse := dto.Items[2].ToolOutput["response"]
 	assert.False(t, otherHasResponse, "only ask_user tool calls are annotated")
+	_, otherHasStatus := dto.Items[2].ToolOutput["question_status"]
+	assert.False(t, otherHasStatus, "only ask_user tool calls are annotated")
 }
 
 // 1.1 — GetSession must never return the composed system instruction to the

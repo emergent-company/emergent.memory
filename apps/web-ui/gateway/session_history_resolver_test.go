@@ -365,3 +365,70 @@ func TestSessionTimelineCanCompose(t *testing.T) {
 		t.Errorf("a recorded run must not accept a new turn")
 	}
 }
+
+// TestSessionHistoryInjectsQuestionStatus is the #2097 regression: a recorded
+// ask_user question carries its lifecycle state, so the client can tell a
+// cancelled/expired question (no response, but unanswerable) from a pending one
+// and render it as a static record instead of a live card that 409s.
+func TestSessionHistoryInjectsQuestionStatus(t *testing.T) {
+	f := &fakeMemory{
+		histories: map[string]*ConversationHistory{
+			"conv-q": {
+				ConversationID: "conv-q",
+				Items: []json.RawMessage{
+					json.RawMessage(`{"kind":"tool_call","id":"t-1","run_id":"r1","tool_name":"ask_user","tool_input":{"question":"Ship it?"},"tool_output":{"question_id":"q-pending","status":"pausing"}}`),
+					json.RawMessage(`{"kind":"tool_call","id":"t-2","run_id":"r1","tool_name":"ask_user","tool_input":{"question":"Ship it?"},"tool_output":{"question_id":"q-cancelled","status":"pausing"}}`),
+					json.RawMessage(`{"kind":"tool_call","id":"t-3","run_id":"r1","tool_name":"ask_user","tool_input":{"question":"Ship it?"},"tool_output":{"question_id":"q-answered","status":"pausing"}}`),
+				},
+			},
+		},
+		questions: []AgentQuestionItem{
+			{ID: "q-pending", Status: "pending"},
+			{ID: "q-cancelled", Status: "cancelled"},
+			{ID: "q-answered", Status: "answered", Response: strPtr("yes")},
+		},
+	}
+	e := newSessionHistoryServer(f)
+	rec := serveHistory(t, e, "/api/sessions/conv-q/history")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Items []struct {
+			ToolOutput map[string]any `json:"tool_output"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("unmarshal: %v (body %s)", err, rec.Body.String())
+	}
+	byQuestion := map[string]map[string]any{}
+	for _, it := range out.Items {
+		if qid, _ := it.ToolOutput["question_id"].(string); qid != "" {
+			byQuestion[qid] = it.ToolOutput
+		}
+	}
+	if len(byQuestion) != 3 {
+		t.Fatalf("want three ask_user items with question ids, got %v", byQuestion)
+	}
+	for qid, want := range map[string]string{
+		"q-pending":   "pending",
+		"q-cancelled": "cancelled",
+		"q-answered":  "answered",
+	} {
+		got, _ := byQuestion[qid]["question_status"].(string)
+		if got != want {
+			t.Errorf("%s question_status = %q, want %q", qid, got, want)
+		}
+		// The ask_user tool's own output status must survive: it describes the
+		// tool call ("pausing"), not the question's lifecycle.
+		if status, _ := byQuestion[qid]["status"].(string); status != "pausing" {
+			t.Errorf("%s tool status = %q, want the untouched tool-call status", qid, status)
+		}
+	}
+	if _, ok := byQuestion["q-cancelled"]["response"]; ok {
+		t.Errorf("cancelled question must not carry a response: %v", byQuestion["q-cancelled"])
+	}
+	if got, _ := byQuestion["q-answered"]["response"].(string); got != "yes" {
+		t.Errorf("answered question response = %q, want yes", got)
+	}
+}
