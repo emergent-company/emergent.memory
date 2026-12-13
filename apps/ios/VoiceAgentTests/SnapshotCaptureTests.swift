@@ -3,12 +3,14 @@ import SwiftUI
 import Testing
 import UIKit
 
-/// Captures the snapshot catalogue into PNGs under the app's data container.
+/// Captures the snapshot catalogue into PNGs under the app's data container,
+/// and compares every frame with its committed golden.
 ///
-/// The render is deterministic and cheap, so this runs as part of the normal
-/// `ios-test` suite (each entry self-checks that dark mode resolved), while a
-/// dedicated `ios-snapshots.yml` workflow copies the written PNGs off the
-/// simulator and uploads them as an artifact.
+/// The render is deterministic and cheap, so both halves run as part of the
+/// normal `ios-test` suite (each entry self-checks that dark mode resolved and
+/// that the frame still matches its baseline), while a dedicated
+/// `ios-snapshots.yml` workflow copies the written PNGs — and any failure
+/// diffs — off the simulator and uploads them as artifacts.
 struct SnapshotCaptureTests {
     /// The catalogue is addressed by `id` everywhere (the mockups, the review
     /// sheet, the diff baselines), so a duplicate or a mismatched
@@ -43,6 +45,9 @@ struct SnapshotCaptureTests {
         let outDir = URL(fileURLWithPath: NSHomeDirectory())
             .appendingPathComponent("snapshots", isDirectory: true)
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        // Printed so a run on a new simulator runtime reports the key its
+        // baselines must be recorded under.
+        print("SNAPSHOT device key \(SnapshotGolden.deviceKey) goldens \(SnapshotGolden.directory.path)")
 
         for entry in entries {
             let image = try SnapshotRenderer.render(entry.build(), colorScheme: entry.colorScheme)
@@ -73,6 +78,31 @@ struct SnapshotCaptureTests {
             let url = outDir.appendingPathComponent(entry.fileName)
             try data.write(to: url)
             print("SNAPSHOT wrote \(url.path)")
+        }
+    }
+
+    /// Compares every catalogued frame with its committed golden.
+    ///
+    /// A golden is recorded, not generated: `SNAPSHOT_RECORD=1` rewrites the
+    /// files on the pinned simulator (see `__Snapshots__/README.md`), and CI
+    /// refuses that mode. Until the first baseline for the running device/OS is
+    /// committed the test is skipped (visible in the report) instead of failing
+    /// every iOS PR; once any baseline exists, a missing one fails and names the
+    /// keys that are recorded, so a runtime is never compared across
+    /// rasterisers. The brightness assertions above stay: they catch "rendered
+    /// black", which a pixel comparison against a black baseline would happily
+    /// accept.
+    @MainActor
+    @Test(.enabled(if: SnapshotGolden.goldenTestEnabled, "No golden baseline for this simulator yet; record one with SNAPSHOT_RECORD=1 — see __Snapshots__/README.md"))
+    func goldenBaselines() throws {
+        let deviceKey = SnapshotGolden.deviceKey
+        print("SNAPSHOT device key \(deviceKey) goldens \(SnapshotGolden.directory.path)")
+
+        for entry in snapshotCatalogAllSchemes() {
+            let image = try SnapshotRenderer.render(entry.build(), colorScheme: entry.colorScheme)
+            let verdict = try SnapshotGolden.check(actual: image, for: entry, deviceKey: deviceKey)
+            print("SNAPSHOT golden \(entry.goldenFileName(deviceKey: deviceKey)) \(verdict.message)")
+            #expect(verdict.passed, "\(entry.id): \(verdict.message)")
         }
     }
 
