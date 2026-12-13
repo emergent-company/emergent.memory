@@ -277,6 +277,45 @@ case "$promotion_dev_suite_status" in
     status=1
     ;;
 esac
+# ios-release-xcode-path.sh is #2098: .github/workflows/ios-release.yml
+# documented the workflow_dispatch `xcode_path` override with
+# /Applications/Xcode_27.1.app -- a bundle mcj-mini does not have, and no longer
+# the accepted toolchain (27.2 is accepted as of 2026-12-11), so a copied
+# example fails `select-xcode` for a bundle that does not exist. The workflow
+# hunk is .github/scripts/ios-release-xcode-path.patch because this lane's
+# token has no `workflows` permission, so the guard exits 3 while the patch is
+# waiting; 3 is NOT a pass, and this block reports PENDING, never PASSED. Once a
+# credential that can push .github/workflows/** applies the hunk, the guard
+# enforces the wording -- the versioned example cannot come back -- and fails
+# while the applied patch is still present, so the hand-off cannot be left
+# behind. Its fixture suite (--self-test) drives every exit path hermetically.
+ios_release_xcode_path_pending=0
+echo "==> .github/scripts/ios-release-xcode-path.sh --self-test"
+if bash "$root/.github/scripts/ios-release-xcode-path.sh" --self-test; then
+  echo "==> .github/scripts/ios-release-xcode-path.sh --self-test PASSED"
+else
+  echo "==> .github/scripts/ios-release-xcode-path.sh --self-test FAILED"
+  status=1
+fi
+echo "==> .github/scripts/ios-release-xcode-path.sh"
+set +e
+bash "$root/.github/scripts/ios-release-xcode-path.sh"
+ios_release_xcode_path_status=$?
+set -e
+case "$ios_release_xcode_path_status" in
+  0)
+    echo "==> .github/scripts/ios-release-xcode-path.sh PASSED"
+    ;;
+  3)
+    echo "==> .github/scripts/ios-release-xcode-path.sh PENDING -- NOT a pass: .github/workflows/ios-release.yml still documents the stale Xcode 27.1 example; apply .github/scripts/ios-release-xcode-path.patch from a lane with workflows: write (#2098)"
+    ios_release_xcode_path_pending=1
+    ;;
+  *)
+    echo "==> .github/scripts/ios-release-xcode-path.sh FAILED"
+    status=1
+    ;;
+esac
+
 for suite in reconcile-release-tag.test.sh dispatch-release-tag.test.sh review-gate.test.sh check-secret-environments.test.sh ensure-release.test.sh sandbox-runtime.test.sh promotion-gate.test.sh promotion-dev-suite.test.sh; do
   echo "==> .github/scripts/$suite"
   if bash "$root/.github/scripts/$suite"; then
@@ -334,4 +373,8 @@ if [ "$promotion_gate_baselined" -eq 1 ] || [ "$promotion_dev_suite_baselined" -
   fi
 else
   echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, cli architectural-debt ratchet, golangci new-from-rev helper and its wiring guard, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness, package-scoped PR server unit tests, promotion draft gate, promotion dev dry run)"
+fi
+
+if [ "$ios_release_xcode_path_pending" -eq 1 ]; then
+  echo "preflight: WARN: ios-release-xcode-path.sh is PENDING, so this run did NOT fix the ios-release xcode_path example -- .github/workflows/ios-release.yml still names Xcode 27.1; apply .github/scripts/ios-release-xcode-path.patch from a lane with workflows: write (#2098)"
 fi
