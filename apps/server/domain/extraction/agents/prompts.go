@@ -13,6 +13,29 @@ import (
 // prompt must not also list them as property slots.
 var topLevelObjectFields = map[string]bool{"name": true, "description": true, "type": true}
 
+// DecisionScopeGuidance is the qualifier-preservation rule shared by the
+// extraction prompts. A description that drops who/when/which case/why turns a
+// scoped one-off decision into a standing rule (#2030): the original said one
+// contractor, one client and one repository were off-limits because the
+// repository held the client's method, but the object became "Contractors get
+// no access to the repository". The rule is appended to the entity extractor
+// and restated where the two-phase pipeline turns facts into a description.
+const DecisionScopeGuidance = `
+
+## Preserve scope and qualifiers
+
+A description is not a summary. When the document states a rule, decision, instruction, permission or prohibition, carry every qualifier that limits it into the description:
+  - who or what it applies to, and who or what it does not apply to
+  - which case, project, repository, or object it is about
+  - when it applies — the date or period the decision was made or takes effect
+  - conditions, exceptions, limits, and explicit non-grants of authority ("this does not authorise ...")
+  - who decided or stated it
+  - why it was decided, when the text gives a reason
+
+Write the scoped claim, not a generic one: "On <date>, <decider> decided that <who> must not <what> for <which case>, because <reason>" is right; "Contractors get no access to the repository" is wrong when the text names one contractor, one client and one repository. Never widen a statement about one person, one project, or one repository into a rule about a whole class of people or things.
+
+Never invent a qualifier the text does not state, and never drop one it does. If the text gives no date, decider, or reason, leave it out rather than guessing.`
+
 // EntityExtractorSystemPrompt is the base system prompt for entity extraction.
 //
 // It deliberately names no concrete type. The same static text is prepended to
@@ -64,7 +87,7 @@ RIGHT — extracting the real objects the text is about:
 
 Attach times/dates as properties on the entity they describe — never create a separate entity for a date:
   - "date": ISO date when exact (e.g. "1994-09-22")
-  - "date_raw": original text when approximate (e.g. "yesterday", "three years ago")`
+  - "date_raw": original text when approximate (e.g. "yesterday", "three years ago")` + DecisionScopeGuidance
 
 // RelationshipBuilderSystemPrompt is the base system prompt for relationship
 // extraction.
@@ -598,7 +621,7 @@ CONTEXT-AWARE EXTRACTION RULES:
 - Below is a list of existing entities already in the knowledge graph
 - When you find an entity that MATCHES an existing one, use the SAME NAME and set action="enrich"
 - Treat spelling variants, transliterations and abbreviations as the same entity when they name the same real-world object: reuse the existing name and provide its existing_entity_id
-- When you find NEW information about an existing entity, include it in the description
+- When you find NEW information about an existing entity, include it in the description with its qualifiers; never merge a scoped claim from this document into a broader claim already in the description
 - Only extract entities that are mentioned or referenced in THIS document
 - Do NOT simply copy existing entities - only include them if the document mentions them
 - For each entity, specify an "action":
@@ -615,7 +638,7 @@ Return a JSON object with an "entities" key containing an array of entities.
 Each entity must have:
 - name (string): Entity name
 - type (string): One of the allowed types above
-- description (string, optional): Brief description
+- description (string, optional): What the document says about the entity, keeping scope and qualifiers: who it applies to and does not, when, which case, conditions/exceptions, who decided it, and why
 - properties (object, optional): Type-specific attributes found in the document
 
 Example:
@@ -624,7 +647,7 @@ Example:
     {
       "name": "<the object's name in the document>",
       "type": "<one of the allowed types above>",
-      "description": "<what the document says about it>",
+      "description": "<what the document says, including scope and qualifiers>",
       "properties": {
         "<declared property>": "<value from the document>"
       }
@@ -642,7 +665,7 @@ Return a JSON object with an "entities" key containing an array of entities.
 Each entity must have:
 - name (string): Entity name (use exact names from existing entities when matching)
 - type (string): One of the allowed types above
-- description (string, optional): Brief description
+- description (string, optional): What the document says about the entity, keeping scope and qualifiers: who it applies to and does not, when, which case, conditions/exceptions, who decided it, and why
 - properties (object, optional): Type-specific attributes found in the document
 - action (string, optional): "create" (new entity), "enrich" (update existing), or "reference" (just a reference)
 - existing_entity_id (string, optional): UUID of existing entity when action is "enrich" or "reference"
@@ -653,7 +676,7 @@ Example:
     {
       "name": "<exact name from the existing entities when matching>",
       "type": "<one of the allowed types above>",
-      "description": "<what the document says about it>",
+      "description": "<what the document says, including scope and qualifiers>",
       "properties": {"<declared property>": "<value from the document>"},
       "action": "enrich",
       "existing_entity_id": "<uuid of the matched existing entity>"
@@ -778,7 +801,8 @@ Rules:
 - Choose the BEST matching schema type for each raw entity.
 - If no schema type fits, skip that entity — do not force a match.
 - Fill every property slot you can from the entity's facts. Do NOT invent values.
-- Facts may contain more information than the schema has slots for — fill what fits, ignore the rest.
+- Facts may contain more information than the schema has slots for — fill what fits. If a fact is a scoped claim (who it applies to, when, which case, why), keep those qualifiers in the description instead of shortening it into a general rule.
+- Never widen a scoped fact into a standing rule about a whole class of people or things.
 - Multiple raw entities may map to the same schema type.
 - Preserve exact names from the raw entities.
 
@@ -831,11 +855,11 @@ Rules:
 Return JSON with an "entities" key. Each entity:
 - name (string): exact name from raw item
 - type (string): one of the schema types above
-- description (string, optional): brief description
+- description (string, optional): what the document says, keeping scope and qualifiers (who it applies to and does not, when, which case, conditions/exceptions, who decided it, why)
 - properties (object): schema property slots filled from facts
 
 Example:
-{"entities": [{"name": "<exact name from the raw item>", "type": "<one of the schema types above>", "description": "<brief description>", "properties": {"<declared property>": "<value from the facts>"}}]}
+{"entities": [{"name": "<exact name from the raw item>", "type": "<one of the schema types above>", "description": "<what the document says, including scope and qualifiers>", "properties": {"<declared property>": "<value from the facts>"}}]}
 
 Normalise all matching items now.`)
 
