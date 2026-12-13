@@ -14,6 +14,13 @@ struct SessionThread: Identifiable, Equatable {
     var childCount: Int {
         children.count
     }
+
+    /// The 1-based position of `child` under this parent, in the parent's
+    /// order — the numeral a nested row's badge draws. Nil for a summary that
+    /// is not one of this thread's children.
+    func subChatIndex(of child: SessionSummary) -> Int? {
+        children.firstIndex { $0.id == child.id }.map { $0 + 1 }
+    }
 }
 
 /// Groups the flat `GET /api/sessions` list into parent rows and their
