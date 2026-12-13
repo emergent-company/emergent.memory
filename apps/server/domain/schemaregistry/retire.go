@@ -29,6 +29,7 @@ package schemaregistry
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -115,6 +116,22 @@ func (r *Repository) RetireType(ctx context.Context, projectID, typeName string)
 			return fmt.Errorf("type not found: %s", typeName)
 		}
 
+		// Take the row lock before deciding anything, so a create under this
+		// spelling serialises against the retirement instead of committing in
+		// the window between this read and the archive. The graph_objects
+		// insert trigger (migration 00358) takes FOR SHARE on this same row;
+		// the type-tree lock above serialises registry writers, and this row
+		// lock serialises object creators, which do not take that lock.
+		if err := lockRegistryRowForUpdate(ctx, tx, projectID, target.ID); err != nil {
+			if errors.Is(err, errTypeRowAlreadyRetired) {
+				return apperror.NewConflict(fmt.Sprintf(
+					"type %q was retired by another request while the retirement ran; retry to see its current state",
+					typeName,
+				))
+			}
+			return err
+		}
+
 		children := liveChildrenOf(*target, rows, live, r.catalogue.Spelling)
 		if len(children) > 0 {
 			return retireRefusal(target.TypeName, children)
@@ -146,6 +163,42 @@ func (r *Repository) RetireType(ctx context.Context, projectID, typeName string)
 // per-project type-tree lock should have made impossible. Callers turn it into
 // the race it is instead of reporting a missing type.
 var errTypeRowAlreadyRetired = errors.New("type row is no longer live")
+
+// lockRegistryRowForUpdate takes the registry row a retirement is about to
+// archive, before it decides anything, so an object creation racing the
+// retirement serialises against it.
+//
+// A new object takes FOR SHARE on the same row in the
+// kb.guard_graph_object_type_not_retired trigger (migration 00358). Both take
+// the registry row before any object row, so a create that starts first commits
+// before this lock is granted and the retirement then works on an object that
+// already existed (the case every retirement has: it never retypes objects),
+// while a create that starts after this lock is granted waits for the archive
+// and is refused when its locking read follows the row to the archived spelling.
+// Without the lock a create could commit after the retirement read the row but
+// before it archived it, and be stranded under the spelling the retirement just
+// took out of the registry (issue #2086).
+//
+// The caller must hold the per-project type-tree lock: that serialises registry
+// writers, and this row lock is what serialises object creators, which do not
+// take the tree lock. Returns errTypeRowAlreadyRetired when the row is no
+// longer live.
+func lockRegistryRowForUpdate(ctx context.Context, q bun.IDB, projectID, id string) error {
+	var lockedID string
+	err := q.NewRaw(`
+		SELECT id::text
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND id = ?::uuid AND superseded_at IS NULL
+		FOR UPDATE
+	`, projectID, id).Scan(ctx, &lockedID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errTypeRowAlreadyRetired
+	}
+	if err != nil {
+		return fmt.Errorf("lock the type row: %w", err)
+	}
+	return nil
+}
 
 // archiveTypeRow takes a live row out of the registry: it renames it to the
 // archived spelling a retirement stores, stamps superseded_at and superseded_by,

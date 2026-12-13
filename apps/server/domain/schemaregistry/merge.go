@@ -310,6 +310,25 @@ func (r *Repository) MergeType(ctx context.Context, projectID, userID, typeName 
 			return retireRefusal(source.TypeName, children)
 		}
 
+		// Serialise with object creation before reading the rows the merge will
+		// rewrite. A create under the source spelling takes FOR SHARE on this
+		// same registry row in the kb.guard_graph_object_type_not_retired trigger
+		// (migration 00358): a create that commits first makes this lock wait and
+		// is then part of the retype pass, and a create that starts after this
+		// lock blocks until the source is archived and is refused instead of
+		// being stranded. The type-tree lock serialises registry writers; this
+		// row lock serialises object creators, which do not take that lock
+		// (issue #2086).
+		if err := lockRegistryRowForUpdate(ctx, tx, projectID, source.ID); err != nil {
+			if errors.Is(err, errTypeRowAlreadyRetired) {
+				return apperror.NewConflict(fmt.Sprintf(
+					"type %q was retired by another request while the merge ran; the merge has been rolled back, retry to see its current state",
+					source.TypeName,
+				))
+			}
+			return err
+		}
+
 		resolver, err := r.mergeResolver(rows)
 		if err != nil {
 			return err

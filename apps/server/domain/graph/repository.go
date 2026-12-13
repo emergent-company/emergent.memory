@@ -1255,6 +1255,16 @@ func (r *Repository) insertGraphObject(ctx context.Context, db bun.IDB, obj *Gra
 				"Graph object with type '%s' and key '%s' already exists",
 				obj.Type, keyStr))
 		}
+		// A new object's type is checked against the project's retirement record
+		// by the kb.graph_objects insert trigger (migration 00358) so a create
+		// cannot race a merge or retirement and land under the spelling it just
+		// archived. That refusal is a conflict with the registry's current state,
+		// not a database failure.
+		if pgutils.IsCheckViolation(err) && strings.Contains(err.Error(), "graph_object_type_retired") {
+			return apperror.NewConflict(fmt.Sprintf(
+				"type %q has been retired in this project; a new object cannot be created under it",
+				obj.Type))
+		}
 		r.log.Error("failed to create graph object", logger.Error(err))
 		return apperror.ErrDatabase.WithInternal(err)
 	}
