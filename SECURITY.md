@@ -67,11 +67,13 @@ branches are still refused, so a contributor cannot read the signing material
 from their own branch.
 
 That is only as narrow as who can write `dev` itself: `dev` must be
-branch-protected (no direct pushes, maintainer-only merge), or an agent or
-contributor who can push `dev` can read the signing material. Verify with
-`gh api repos/emergent-company/emergent.memory/branches/dev/protection`. The
-guard checks the environment policy, not branch protection, so this precondition
-is part of the runbook.
+branch-protected and must refuse direct pushes, or an agent or contributor who
+can push `dev` can add a workflow that declares `signing` and read the signing
+material. `check-environment-policy.py --live` therefore reads
+`GET /repos/{owner}/{repo}/branches/dev/protection` and reports a finding when
+`dev` is unprotected, or when its protection neither requires a pull request nor
+restricts who can push. The branch-protection setting is repository state, not a
+file, so a passing live run is the record that it was verified.
 
 ### Verify the deployment branch policy
 
@@ -89,11 +91,10 @@ gh api repos/emergent-company/emergent.memory/environments/dev-dispatch \
 
 `"deployment_branch_policy": null` (or `protected_branches: false` with
 `custom_branch_policies: false`) means **any branch** whose workflow declares the
-environment can read its secrets. That is the state of both environments as of
-2026-12-13, and a maintainer must apply the two rows above: a
+environment can read its secrets. That was the state behind #2062: a
 `workflow_dispatch` of `ios-release.yml` at `--ref dev` was admitted and
 uploaded a build, while the workflow comment claimed a `main`/`v*` policy GitHub
-was not enforcing (#2062).
+was not enforcing. A maintainer must apply the two rows above.
 
 `protected_branches: true` is **not** an alternative spelling of the two rows:
 GitHub ORs the settings, so it admits *every* protected branch in addition to any
@@ -102,12 +103,14 @@ signing material, so the guard reports it as a finding even when the custom list
 names exactly `main`, `dev` and `v*`.
 
 `.github/scripts/check-environment-policy.py --live --repo OWNER/NAME` checks the
-live policy against the two rows above and prints the exact `gh api` calls that
-create a missing policy. It needs a repository admin token: `GITHUB_TOKEN` has no
+live policy against the two rows above, checks the `dev` branch protection that
+makes admitting `dev` safe, and prints the exact `gh api` calls that create a
+missing policy. It needs a repository admin token: `GITHUB_TOKEN` has no
 `Environments` permission, so the required `ci` job runs the guard's fixture
 suite (`check-environment-policy.test.sh`) instead, and the live half stays a
-maintainer runbook step. Exit code 2 means the credential could not read the
-setting and is **not** a pass.
+maintainer runbook step. Exit code 1 means a policy, environment or `dev`
+protection is wrong; exit code 2 means the credential could not read the setting
+and is **not** a pass.
 
 The live check is not scheduled, so a policy can silently regress to `null`
 between runs: run it after any environment change and before each release.
@@ -119,7 +122,11 @@ The signing workflows' own comments are kept in step by the same guard's
 `--tree` mode. This repository's lane token has no `workflows` permission, so
 the comment hunk ships as `.github/scripts/signing-environment-policy.patch`;
 preflight reports that hand-off as PENDING (never as a pass) until a credential
-with `workflows: write` applies the patch and deletes it.
+with `workflows: write` applies the patch and deletes it. Preflight treats that
+PENDING state as intentionally non-blocking — this lane cannot change
+`.github/workflows/**`, and failing every PR for the hand-off would pressure
+maintainers to drop the guard — but it prints a warning on every run, and every
+other exit code fails the required job.
 
 The jobs that read them declare the environment: `ios-release.yml` `build`,
 `mac-release.yml` `build` and `mac-dev.yml` `build` (`signing`), and

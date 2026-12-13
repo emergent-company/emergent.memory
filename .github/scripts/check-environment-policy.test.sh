@@ -9,9 +9,11 @@
 # get it strict and a correct environment is reported, so maintainers stop
 # running it.
 #
-# No network and no credentials: a fake `gh` on PATH answers the two API
-# endpoints from fixture files. The last cases keep the guard wired into
-# scripts/preflight/all.sh (a guard nobody wires is a guard nobody runs).
+# No network and no credentials: a fake `gh` on PATH answers the API endpoints
+# from fixture files. The last cases keep the guard wired into
+# scripts/preflight/all.sh (a guard nobody wires is a guard nobody runs) and
+# apply the *shipped* comment patch to the real workflows, so a patch that does
+# not satisfy `--tree` cannot slip through.
 #
 # Usage:
 #   .github/scripts/check-environment-policy.test.sh
@@ -97,6 +99,14 @@ case "$path" in
   repos/o/r/environments/signing/deployment-branch-policies) emit "$(cat "$FAKE_FIXTURES/signing-policies.json")" ;;
   repos/o/r/environments/dev-dispatch) emit "$(cat "$FAKE_FIXTURES/dev-dispatch.json")" ;;
   repos/o/r/environments/dev-dispatch/deployment-branch-policies) emit "$(cat "$FAKE_FIXTURES/dev-dispatch-policies.json")" ;;
+  repos/o/r/branches/dev/protection)
+    if [[ -f "$FAKE_FIXTURES/dev-protection.json" ]]; then
+      emit "$(cat "$FAKE_FIXTURES/dev-protection.json")"
+    else
+      echo "gh: Not Found (HTTP 404)" >&2
+      exit 1
+    fi
+    ;;
   *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
 esac
 FAKE
@@ -105,17 +115,19 @@ chmod +x "$tmp/bin/gh"
 export PATH="$tmp/bin:$PATH"
 export FAKE_FIXTURES="$tmp/fixtures"
 
+custom_env='{"name":"signing","deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
+dev_env='{"name":"dev-dispatch","deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
+good_signing='{"total_count":3,"branch_policies":[{"name":"main","type":"branch"},{"name":"dev","type":"branch"},{"name":"v*","type":"tag"}]}'
+good_dev='{"total_count":1,"branch_policies":[{"name":"dev","type":"branch"}]}'
+good_protection='{"required_pull_request_reviews":{"required_approving_review_count":1},"enforce_admins":{"enabled":true},"restrictions":null}'
+
 write_fixtures() { # write_fixtures <signing env> <signing policies> <dev env> <dev policies>
   printf '%s\n' "$1" > "$tmp/fixtures/signing.json"
   printf '%s\n' "$2" > "$tmp/fixtures/signing-policies.json"
   printf '%s\n' "$3" > "$tmp/fixtures/dev-dispatch.json"
   printf '%s\n' "$4" > "$tmp/fixtures/dev-dispatch-policies.json"
+  printf '%s\n' "$good_protection" > "$tmp/fixtures/dev-protection.json"
 }
-
-custom_env='{"name":"signing","deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
-dev_env='{"name":"dev-dispatch","deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
-good_signing='{"total_count":3,"branch_policies":[{"name":"main","type":"branch"},{"name":"dev","type":"branch"},{"name":"v*","type":"tag"}]}'
-good_dev='{"total_count":1,"branch_policies":[{"name":"dev","type":"branch"}]}'
 
 run_guard() {
   out=$(python3 "$guard" "$@" 2>&1)
@@ -190,6 +202,31 @@ expect_out "protected_branches: true" "the finding names the over-admitting sett
 expect_out "every protected branch" "the finding explains the protected-branch OR"
 
 # ---------------------------------------------------------------------------
+# `signing` admits branch `dev` (#2065), so `dev` must itself be protected from
+# direct pushes or an agent that can write it can read the signing material.
+# ---------------------------------------------------------------------------
+write_fixtures "$custom_env" "$good_signing" "$dev_env" "$good_dev"
+rm -f "$tmp/fixtures/dev-protection.json"
+run_guard --live --repo o/r
+expect_status 1 "an unprotected dev branch fails"
+expect_out 'branch `dev` is not protected' "the finding names the unprotected branch"
+expect_out "no direct pushes" "the finding states the intended protection"
+
+write_fixtures "$custom_env" "$good_signing" "$dev_env" "$good_dev"
+printf '%s\n' '{"required_pull_request_reviews":null,"restrictions":null}' \
+  > "$tmp/fixtures/dev-protection.json"
+run_guard --live --repo o/r
+expect_status 1 "dev protection that still allows direct pushes fails"
+expect_out "neither requires a pull request" "the finding explains the direct-push hole"
+expect_out 'push `dev` directly' "the finding names the branch an agent could push"
+
+write_fixtures "$custom_env" "$good_signing" "$dev_env" "$good_dev"
+printf '%s\n' '{"required_pull_request_reviews":null,"restrictions":{"users":[],"teams":[],"apps":[]}}' \
+  > "$tmp/fixtures/dev-protection.json"
+run_guard --live --repo o/r
+expect_status 0 "push restrictions alone are enough to protect dev"
+
+# ---------------------------------------------------------------------------
 # A credential that cannot read environments is NOT a pass.
 # ---------------------------------------------------------------------------
 write_fixtures "$custom_env" "$good_signing" "$dev_env" "$good_dev"
@@ -239,6 +276,17 @@ out=$(python3 "$guard" --tree --root "$tmp/tree-root" --patch "$tmp/no.patch" 2>
 status=$?
 expect_status 1 "stale comments with no pending patch fail"
 
+# A file that carries both the policy note and the stale claim is still wrong:
+# the old sentence is what readers believe, and the hand-off is what removes it.
+for name in ios-release.yml mac-release.yml mac-dev.yml; do
+  printf '# %s\n# branch policy admits only `main` and `v*` tags (#1232)\n' \
+    'must admit exactly branch `main`, branch `dev` and tag `v*`' \
+    > "$tmp/tree-root/.github/workflows/$name"
+done
+out=$(python3 "$guard" --tree --root "$tmp/tree-root" --patch "$tmp/no.patch" 2>&1)
+status=$?
+expect_status 1 "the policy note beside the stale claim fails"
+
 # The repository's own state is whatever the hand-off left behind: PENDING (3)
 # before a credential with `workflows: write` applies the patch, and OK (0) once
 # it has applied the patch and deleted it. Asserting only 3 would fail the
@@ -259,6 +307,46 @@ case "$status" in
     no "the real tree --tree exited $status, want 0 (applied) or 3 (pending)"
     ;;
 esac
+
+# ---------------------------------------------------------------------------
+# The shipped hand-off must itself satisfy --tree. Build a tree from the real
+# workflows, check the patch applies (3), apply it, delete it, and require 0.
+# This is the self-test that a comment wrapping POLICY_NOTE across lines fails:
+# a patch that applies but never installs the literal note would break the
+# required job exactly when a maintainer completed the documented remediation.
+# ---------------------------------------------------------------------------
+patch_file="$real_root/.github/scripts/signing-environment-policy.patch"
+if [[ -f "$patch_file" ]]; then
+  mkdir -p "$tmp/patch-tree"
+  cp -R "$real_root/.github" "$tmp/patch-tree/.github"
+  out=$(python3 "$guard" --tree --root "$tmp/patch-tree" 2>&1)
+  status=$?
+  expect_status 3 "the shipped patch applies to the real workflows (PENDING)"
+
+  if (cd "$tmp/patch-tree" && git apply .github/scripts/signing-environment-policy.patch); then
+    ok "the shipped patch applies cleanly to the real workflows"
+  else
+    out=""
+    no "the shipped patch does not apply to the real workflows"
+  fi
+  rm -f "$tmp/patch-tree/.github/scripts/signing-environment-policy.patch"
+  out=$(python3 "$guard" --tree --root "$tmp/patch-tree" 2>&1)
+  status=$?
+  expect_status 0 "applying the shipped patch satisfies --tree (hand-off completes CI)"
+  for name in ios-release.yml mac-release.yml mac-dev.yml; do
+    if grep -Fq 'must admit exactly branch `main`, branch `dev` and tag `v*`' \
+      "$tmp/patch-tree/.github/workflows/$name"; then
+      ok "$name carries the policy note literally after the shipped patch"
+    else
+      out=""
+      no "$name does not carry the policy note literally after the shipped patch"
+    fi
+  done
+else
+  out=$(cd "$real_root" && python3 "$guard" --tree 2>&1)
+  status=$?
+  expect_status 0 "the shipped patch is gone and the real workflows pass"
+fi
 
 # ---------------------------------------------------------------------------
 # Wiring: a guard nobody runs is a guard nobody wires.

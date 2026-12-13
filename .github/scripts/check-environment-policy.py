@@ -19,8 +19,9 @@ Intended policies:
 `dev` is deliberate: it is the integration branch that feature PRs merge into,
 and an internal TestFlight build has to be cut from it (#2065). Arbitrary feature
 branches are still refused. That is only true while `dev` itself is protected
-and cannot be pushed by a contributor, which is a repository setting this guard
-does not read; SECURITY.md documents the precondition.
+and cannot be pushed by a contributor, which is a repository setting, so `--live`
+reads `GET /repos/{owner}/{repo}/branches/dev/protection` and reports it as a
+finding when protection is absent or still allows direct pushes.
 
 `protected_branches: true` is not an alternative spelling of the policy: GitHub
 ORs the two settings, so it admits *every* protected branch in addition to the
@@ -30,15 +31,18 @@ the custom list names exactly the deploying refs.
 
 `--self-test` checks the judgement against fixtures and needs no credentials.
 `--live` asks the GitHub API and needs a credential that can read environment
-settings (a repository admin token; `GITHUB_TOKEN` cannot, it has no
-`Environments` permission). `scripts/preflight/all.sh` runs the self-test in the
-required `ci` job; the live half is a maintainer runbook step, because failing
-every PR when the CI token is refused would make the gate noise.
+settings and branch protection (a repository admin token; `GITHUB_TOKEN` cannot,
+it has no `Environments` permission). `scripts/preflight/all.sh` runs the
+self-test in the required `ci` job; the live half is a maintainer runbook step,
+because failing every PR when the CI token is refused would make the gate noise.
 
 `--tree` keeps the workflow comments honest. `ios-release.yml`, `mac-release.yml`
 and `mac-dev.yml` each state the policy in a comment, and those comments claimed
-the old `main`/`v*` policy the API was not enforcing. This lane's GitHub App
-token has no `workflows` permission, so the comment hunk ships as
+the old `main`/`v*` policy the API was not enforcing. Comment lines are joined
+before matching, so a note wrapped over several comment lines still counts, but
+the stale claim must be gone: a file that carries both the note and the old
+`admits only` sentence is a finding. This lane's GitHub App token has no
+`workflows` permission, so the comment hunk ships as
 `signing-environment-policy.patch` for a credential that can push
 `.github/workflows/**`; `--tree` reports that hand-off as PENDING (exit 3), never
 as a pass, and fails once the workflow no longer matches the patch.
@@ -47,8 +51,9 @@ as a pass, and fails once the workflow no longer matches the patch.
       --live --repo emergent-company/emergent.memory
 
 Exit codes (--live):
-  0  every environment matches its intended policy
-  1  a policy is unset, narrower/wider than intended, or an environment is absent
+  0  every environment matches its intended policy and `dev` is protected
+  1  a policy is unset, narrower/wider than intended, an environment is absent,
+     or `dev` is unprotected / still allows direct pushes
   2  the policy could not be read (missing gh/token, 403, network); NOT a pass
 
 Exit codes (--tree):
@@ -81,6 +86,11 @@ WORKFLOW_DIR = ".github/workflows"
 # same policy --live enforces.
 SIGNING_WORKFLOWS = ("ios-release.yml", "mac-release.yml", "mac-dev.yml")
 POLICY_NOTE = "must admit exactly branch `main`, branch `dev` and tag `v*`"
+# The sentence the note replaced. A workflow that still states it contradicts the
+# policy --live enforces, so tree_check rejects it even when the note is present.
+STALE_CLAIM = "admits only `main` and `v*`"
+# `signing` admits this branch (#2065); --live verifies it is protected.
+DEV_BRANCH = "dev"
 DEFAULT_PATCH = ".github/scripts/signing-environment-policy.patch"
 
 
@@ -194,9 +204,19 @@ def findings_for(name, environment, policies, repo="OWNER/REPO"):
     return findings
 
 
+def _comment_text(text):
+    """Join a file's comment lines so a note wrapped over lines still matches."""
+    comments = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            comments.append(stripped.lstrip("#").strip())
+    return " ".join(comments)
+
+
 def tree_check(root, patch):
     """Return ``(exit_code, message)`` for the workflow comments at ``root``."""
-    missing = []
+    drifted = []
     for name in SIGNING_WORKFLOWS:
         path = os.path.join(root, WORKFLOW_DIR, name)
         try:
@@ -204,9 +224,10 @@ def tree_check(root, patch):
                 text = handle.read()
         except OSError as exc:
             return 1, f"{name}: cannot read: {exc}"
-        if POLICY_NOTE not in text:
-            missing.append(name)
-    if not missing:
+        comments = _comment_text(text)
+        if POLICY_NOTE not in comments or STALE_CLAIM in comments:
+            drifted.append(name)
+    if not drifted:
         if os.path.exists(patch):
             return 1, (
                 "the signing workflows already carry the policy note, but "
@@ -215,8 +236,9 @@ def tree_check(root, patch):
         return 0, "OK (signing workflows carry the policy note; no patch pending)"
     if not os.path.exists(patch):
         return 1, (
-            f"{', '.join(missing)} lack the policy note and {patch} is absent; "
-            "document the intended `main`/`dev`/`v*` policy in the workflow"
+            f"{', '.join(drifted)} lack the policy note or still claim the old "
+            f"`main`/`v*` policy and {patch} is absent; document the intended "
+            "`main`/`dev`/`v*` policy in the workflow"
         )
     proc = subprocess.run(
         ["git", "apply", "--check", patch],
@@ -232,8 +254,8 @@ def tree_check(root, patch):
         )
     detail = (proc.stderr or proc.stdout).strip()
     return 1, (
-        "the signing workflows lack the policy note and the shipped patch no "
-        f"longer applies: {detail}"
+        "the signing workflows lack the policy note or still claim the old "
+        f"policy, and the shipped patch no longer applies: {detail}"
     )
 
 
@@ -242,8 +264,8 @@ def gh_api(path, paginate=False, allow_missing=False):
 
     ``paginate`` follows the Link header and slurps every page into a list (each
     element is that page's body). ``allow_missing`` returns ``None`` for a 404
-    instead of raising, so a missing environment can be reported as a finding
-    rather than as a credential problem.
+    instead of raising, so a missing environment or unprotected branch can be
+    reported as a finding rather than as a credential problem.
     """
     args = ["gh", "api"]
     if paginate:
@@ -276,6 +298,60 @@ def gh_api(path, paginate=False, allow_missing=False):
     return data
 
 
+def protection_remediation(repo):
+    """The exact branch-protection calls that make admitting `dev` safe."""
+    return [
+        f"  protect branch `{DEV_BRANCH}` in Settings -> Branches (require a "
+        "pull request before merging, so direct pushes are refused),",
+        "  or with the API:",
+        f"    gh api -X PUT repos/{repo}/branches/{DEV_BRANCH}/protection \\",
+        "      -F 'required_status_checks=null' \\",
+        "      -F 'enforce_admins=true' \\",
+        "      -F 'required_pull_request_reviews[required_approving_review_count]=1' \\",
+        "      -F 'restrictions=null'",
+    ]
+
+
+def protection_findings(repo):
+    """Findings for the branch protection that makes admitting `dev` safe.
+
+    An unprotected `dev` defeats the policy: an agent that can push it can add a
+    workflow that declares `signing` and read the distribution certificate and
+    App Store Connect key. Protection that neither requires a pull request nor
+    restricts who can push still leaves direct pushes open, so it is a finding
+    too.
+    """
+    protection = gh_api(
+        f"/repos/{repo}/branches/{DEV_BRANCH}/protection", allow_missing=True
+    )
+    if protection is None:
+        findings = [
+            f"branch `{DEV_BRANCH}` is not protected, so anyone who can push it "
+            "can add a workflow that declares the `signing` environment and "
+            "read the signing material; intended: `dev` protected (no direct "
+            "pushes)"
+        ]
+        findings.extend(protection_remediation(repo))
+        return findings
+    if not isinstance(protection, dict):
+        raise CannotVerify(
+            f"unexpected branch protection body for `{DEV_BRANCH}`: "
+            f"{protection!r}"
+        )
+    findings = []
+    reviews = protection.get("required_pull_request_reviews")
+    restrictions = protection.get("restrictions")
+    if not reviews and not restrictions:
+        findings = [
+            f"branch `{DEV_BRANCH}` is protected but neither requires a pull "
+            "request nor restricts who can push, so a contributor with write "
+            "access can still push `dev` directly and read the signing "
+            "material; intended: `dev` protected against direct pushes"
+        ]
+        findings.extend(protection_remediation(repo))
+    return findings
+
+
 def check_live(repo):
     findings = []
     for name in EXPECTED:
@@ -301,6 +377,8 @@ def check_live(repo):
                 if isinstance(page, dict):
                     policies.extend(page.get("branch_policies") or [])
         findings.extend(findings_for(name, environment, policies, repo=repo))
+    if "dev" in EXPECTED["signing"][0]:
+        findings.extend(protection_findings(repo))
     if findings:
         print("check-environment-policy: FAILED", file=sys.stderr)
         for finding in findings:
@@ -309,7 +387,7 @@ def check_live(repo):
     print(
         "check-environment-policy: OK ("
         + "; ".join(f"{name}: {expected_summary(name)}" for name in EXPECTED)
-        + ")"
+        + f"; branch `{DEV_BRANCH}` protected)"
     )
     return 0
 
@@ -439,13 +517,15 @@ def _tree_self_test():
         return "".join(chunks)
 
     def make_tree(state):
-        # state: "stale" or "fixed" for every workflow, or "partial".
+        # state: "stale", "fixed" or "both" for every workflow, or "partial".
         root = tempfile.mkdtemp()
         directory = os.path.join(root, WORKFLOW_DIR)
         os.makedirs(directory)
         for index, name in enumerate(SIGNING_WORKFLOWS):
             if state == "fixed" or (state == "partial" and index == 0):
                 text = fixed
+            elif state == "both":
+                text = fixed + stale
             else:
                 text = stale
             with open(os.path.join(directory, name), "w", encoding="utf-8") as handle:
@@ -458,6 +538,7 @@ def _tree_self_test():
         ("fixed comments, no patch", "fixed", False, 0),
         ("fixed comments, patch left behind", "fixed", True, 1),
         ("stale comments, patch missing", "stale", False, 1),
+        ("stale claim left beside the note", "both", False, 1),
         ("partially fixed, patch present", "partial", True, 1),
     ]
     failures = []
@@ -495,9 +576,10 @@ def self_test():
             print("self-test FAILED:", failure, file=sys.stderr)
         return 1
     print(
-        f"self-test OK: {len(_FIXTURES)} live fixtures and 5 tree fixtures passed "
+        f"self-test OK: {len(_FIXTURES)} live fixtures and 6 tree fixtures passed "
         "(unset policy, protected-only, protected-plus-custom, missing ref, "
-        "extra ref, per-environment table, pending/completed patch hand-off)"
+        "extra ref, per-environment table, stale claim, pending/completed patch "
+        "hand-off)"
     )
     return 0
 
