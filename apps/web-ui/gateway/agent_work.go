@@ -468,17 +468,22 @@ func ruleMatchText(r AgentObjectRule) string {
 func matchLinesText(matches []ReactionPropertyMatch) string {
 	var lines []string
 	for _, m := range matches {
-		op := strings.TrimSpace(m.Operator)
-		if op == "" {
-			op = "equals"
-		}
-		if strings.EqualFold(op, "exists") || m.Value == nil {
-			lines = append(lines, strings.TrimSpace(m.Path+" "+op))
-			continue
-		}
-		lines = append(lines, strings.TrimSpace(m.Path+" "+op+" "+fmt.Sprint(m.Value)))
+		lines = append(lines, matchPredicateText(m))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// matchPredicateText renders one value predicate as "path operator [value]".
+// `exists` (and any operator with no value) takes no trailing value.
+func matchPredicateText(m ReactionPropertyMatch) string {
+	op := strings.TrimSpace(m.Operator)
+	if op == "" {
+		op = "equals"
+	}
+	if strings.EqualFold(op, "exists") || m.Value == nil {
+		return strings.TrimSpace(m.Path + " " + op)
+	}
+	return strings.TrimSpace(m.Path + " " + op + " " + fmt.Sprint(m.Value))
 }
 
 // parseMatchLines reads one predicate per line: "path [operator] value".
