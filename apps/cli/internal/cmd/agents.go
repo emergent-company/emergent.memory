@@ -572,7 +572,7 @@ func indentJSON(v any) string {
 // per line. Sorting keeps output stable; each value stays on one line so
 // triggerCondition and concurrency are readable.
 func printAgentConfig(w io.Writer, cfg map[string]any) {
-	fmt.Fprintln(w, "  Config:")
+	_, _ = fmt.Fprintln(w, "  Config:")
 	keys := make([]string, 0, len(cfg))
 	for k := range cfg {
 		keys = append(keys, k)
@@ -581,10 +581,10 @@ func printAgentConfig(w io.Writer, cfg map[string]any) {
 	for _, k := range keys {
 		val, err := json.Marshal(cfg[k])
 		if err != nil {
-			fmt.Fprintf(w, "    %s: %v\n", k, cfg[k])
+			_, _ = fmt.Fprintf(w, "    %s: %v\n", k, cfg[k])
 			continue
 		}
-		fmt.Fprintf(w, "    %s: %s\n", k, val)
+		_, _ = fmt.Fprintf(w, "    %s: %s\n", k, val)
 	}
 }
 

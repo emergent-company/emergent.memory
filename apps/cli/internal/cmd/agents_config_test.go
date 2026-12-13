@@ -118,7 +118,7 @@ func newAgentConfigServer(t *testing.T) (*httptest.Server, *agentConfigServer) {
 
 func decodeBody(t *testing.T, r *http.Request) map[string]json.RawMessage {
 	t.Helper()
-	defer r.Body.Close()
+	defer func() { _ = r.Body.Close() }()
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
 		t.Fatalf("read request body: %v", err)
