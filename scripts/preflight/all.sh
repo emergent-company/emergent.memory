@@ -348,6 +348,51 @@ else
   status=1
 fi
 
+# check-environment-policy.py is #2062: check-secret-environments.py keeps the
+# tree half of #1232 (a job reading a signing/App secret must declare the
+# environment that owns it), but the platform half is a repository setting. The
+# `signing` environment's deployment_branch_policy was found UNSET, so any
+# branch's workflow could declare it and read the App Store Connect key and
+# distribution certificate -- the comment in ios-release.yml claimed a `main`/
+# `v*` policy that GitHub was not enforcing. The guard's hermetic suite pins the
+# judgement (unset, protected-only, missing ref, extra ref) and is what runs
+# here: the live check needs a repository admin token, because GITHUB_TOKEN has
+# no Environments permission, so it stays a runbook step documented in
+# SECURITY.md rather than a red required check. The suite is wired here because
+# this file is what the required `ci` job executes, so the guard needs no
+# workflow-file change (the lane token has no `workflows` permission).
+echo "==> .github/scripts/check-environment-policy.test.sh"
+if bash "$root/.github/scripts/check-environment-policy.test.sh"; then
+  echo "==> .github/scripts/check-environment-policy.test.sh PASSED"
+else
+  echo "==> .github/scripts/check-environment-policy.test.sh FAILED"
+  status=1
+fi
+
+# The --tree half of the same guard: the signing workflows' comments must state
+# the policy the live check enforces. This lane's token has no `workflows`
+# permission, so the comment hunk is .github/scripts/signing-environment-policy.patch
+# and exit 3 is a PENDING hand-off, never a pass.
+environment_policy_pending=0
+echo "==> .github/scripts/check-environment-policy.py --tree"
+set +e
+python3 "$root/.github/scripts/check-environment-policy.py" --tree
+environment_policy_status=$?
+set -e
+case "$environment_policy_status" in
+  0)
+    echo "==> .github/scripts/check-environment-policy.py --tree PASSED"
+    ;;
+  3)
+    echo "==> .github/scripts/check-environment-policy.py --tree PENDING -- NOT a pass: the signing workflow comments still claim the old policy; apply .github/scripts/signing-environment-policy.patch from a lane with workflows: write (#2062)"
+    environment_policy_pending=1
+    ;;
+  *)
+    echo "==> .github/scripts/check-environment-policy.py --tree FAILED"
+    status=1
+    ;;
+esac
+
 # The connector dev channel must not resolve a tag named like a branch (#956).
 # install.test.sh stubs curl/tar, so it runs offline.
 echo "==> apps/connector.linux/install.test.sh"
@@ -373,6 +418,10 @@ if [ "$promotion_gate_baselined" -eq 1 ] || [ "$promotion_dev_suite_baselined" -
   fi
 else
   echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, cli architectural-debt ratchet, golangci new-from-rev helper and its wiring guard, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness, package-scoped PR server unit tests, promotion draft gate, promotion dev dry run)"
+fi
+
+if [ "$environment_policy_pending" -eq 1 ]; then
+  echo "preflight: WARN: check-environment-policy.py --tree is PENDING, so this run did NOT fix the signing workflow comments -- .github/workflows/{ios-release,mac-release,mac-dev}.yml still claim the old \`main\`/\`v*\` policy; apply .github/scripts/signing-environment-policy.patch from a lane with workflows: write (#2062)"
 fi
 
 if [ "$ios_release_xcode_path_pending" -eq 1 ]; then

@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+# Hermetic regression suite for check-environment-policy.py (#2062).
+#
+# WHY. The guard exists to catch the one platform setting a repository file
+# cannot carry: the deployment branch policy of the `signing` / `dev-dispatch`
+# environments. If the policy is unset, every branch whose workflow declares the
+# environment can read its secrets and the `environment:` line in the workflow
+# buys nothing. Get the judgement permissive and an unset policy passes silently;
+# get it strict and a correct environment is reported, so maintainers stop
+# running it.
+#
+# No network and no credentials: a fake `gh` on PATH answers the two API
+# endpoints from fixture files. The last cases keep the guard wired into
+# scripts/preflight/all.sh (a guard nobody wires is a guard nobody runs).
+#
+# Usage:
+#   .github/scripts/check-environment-policy.test.sh
+set -uo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+guard="$here/check-environment-policy.py"
+real_root=$(cd "$here/../.." && pwd)
+all_sh="$real_root/scripts/preflight/all.sh"
+
+command -v python3 >/dev/null 2>&1 || {
+  printf 'FAIL [environment-policy]: python3 is required\n' >&2
+  exit 2
+}
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+out=""
+status=0
+failures=0
+checks=0
+
+ok() {
+  checks=$((checks + 1))
+  printf 'ok   [environment-policy]: %s\n' "$1"
+}
+no() {
+  checks=$((checks + 1))
+  failures=$((failures + 1))
+  printf 'FAIL [environment-policy]: %s\n' "$1" >&2
+  printf '%s\n' "$out" | sed 's/^/    /' >&2
+}
+expect_status() { # expect_status <want> <label>
+  if [[ "$status" == "$1" ]]; then ok "$2"; else no "$2: exit $status, want $1"; fi
+}
+expect_out() { # expect_out <literal> <label>
+  if printf '%s' "$out" | grep -Fq -- "$1"; then ok "$2"; else no "$2: output lacks '$1'"; fi
+}
+
+# ---------------------------------------------------------------------------
+# Fake `gh`: serve fixtures for owner/repo "o/r", or fail with 403 when
+# FAKE_GH_403 is set (the GITHUB_TOKEN case the runbook warns about).
+# ---------------------------------------------------------------------------
+mkdir -p "$tmp/bin" "$tmp/fixtures"
+cat > "$tmp/bin/gh" <<'FAKE'
+#!/usr/bin/env bash
+set -u
+if [[ "${FAKE_GH_403:-0}" == "1" ]]; then
+  echo "gh: Resource not accessible by integration (HTTP 403)" >&2
+  exit 1
+fi
+if [[ "${1:-}" != "api" || -z "${2:-}" ]]; then
+  echo "fake gh: unsupported arguments: $*" >&2
+  exit 1
+fi
+path=${2#/}
+case "$path" in
+  repos/o/r/environments/signing) cat "$FAKE_FIXTURES/signing.json" ;;
+  repos/o/r/environments/signing/deployment-branch-policies) cat "$FAKE_FIXTURES/signing-policies.json" ;;
+  repos/o/r/environments/dev-dispatch) cat "$FAKE_FIXTURES/dev-dispatch.json" ;;
+  repos/o/r/environments/dev-dispatch/deployment-branch-policies) cat "$FAKE_FIXTURES/dev-dispatch-policies.json" ;;
+  *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+esac
+FAKE
+chmod +x "$tmp/bin/gh"
+
+export PATH="$tmp/bin:$PATH"
+export FAKE_FIXTURES="$tmp/fixtures"
+
+write_fixtures() { # write_fixtures <signing env> <signing policies> <dev env> <dev policies>
+  printf '%s\n' "$1" > "$tmp/fixtures/signing.json"
+  printf '%s\n' "$2" > "$tmp/fixtures/signing-policies.json"
+  printf '%s\n' "$3" > "$tmp/fixtures/dev-dispatch.json"
+  printf '%s\n' "$4" > "$tmp/fixtures/dev-dispatch-policies.json"
+}
+
+custom_env='{"name":"signing","deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
+dev_env='{"name":"dev-dispatch","deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
+good_signing='{"total_count":3,"branch_policies":[{"name":"main","type":"branch"},{"name":"dev","type":"branch"},{"name":"v*","type":"tag"}]}'
+good_dev='{"total_count":1,"branch_policies":[{"name":"dev","type":"branch"}]}'
+
+run_guard() {
+  out=$(python3 "$guard" "$@" 2>&1)
+  status=$?
+}
+
+# ---------------------------------------------------------------------------
+# The guard's own fixture table.
+# ---------------------------------------------------------------------------
+run_guard --self-test
+expect_status 0 "the self-test passes"
+expect_out "self-test OK" "the self-test reports success"
+
+# ---------------------------------------------------------------------------
+# A matching policy passes.
+# ---------------------------------------------------------------------------
+write_fixtures "$custom_env" "$good_signing" "$dev_env" "$good_dev"
+run_guard --live --repo o/r
+expect_status 0 "an environment set that names exactly the deploying refs passes"
+expect_out "check-environment-policy: OK" "the pass line says OK"
+
+# ---------------------------------------------------------------------------
+# The #2062 failure: deployment_branch_policy is null.
+# ---------------------------------------------------------------------------
+unset_env='{"name":"signing","deployment_branch_policy":null}'
+write_fixtures "$unset_env" '{"total_count":0,"branch_policies":[]}' "$dev_env" "$good_dev"
+run_guard --live --repo o/r
+expect_status 1 "an unset signing policy fails"
+expect_out "deployment_branch_policy is unset" "the finding names the unset policy"
+expect_out "ANY branch" "the finding says any branch can read the secrets"
+expect_out "repos/o/r/environments/signing" "the remedy names the exact API path"
+
+# ---------------------------------------------------------------------------
+# A policy that is set but admits a feature branch, or misses dev / v*.
+# ---------------------------------------------------------------------------
+write_fixtures "$custom_env" \
+  '{"total_count":3,"branch_policies":[{"name":"main","type":"branch"},{"name":"dev","type":"branch"},{"name":"feature/x","type":"branch"}]}' \
+  "$dev_env" "$good_dev"
+run_guard --live --repo o/r
+expect_status 1 "a policy that admits a feature branch fails"
+expect_out 'admits branch `feature/x`' "the finding names the over-admitted branch"
+expect_out 'does not admit tag `v*`' "the finding names the missing tag"
+
+write_fixtures "$custom_env" \
+  '{"total_count":2,"branch_policies":[{"name":"main","type":"branch"},{"name":"v*","type":"tag"}]}' \
+  "$dev_env" "$good_dev"
+run_guard --live --repo o/r
+expect_status 1 "a policy that omits dev fails"
+expect_out 'does not admit branch `dev`' "the finding names the missing integration branch"
+
+# ---------------------------------------------------------------------------
+# protected_branches alone is not the intended policy: it never covers a tag.
+# ---------------------------------------------------------------------------
+write_fixtures \
+  '{"name":"signing","deployment_branch_policy":{"protected_branches":true,"custom_branch_policies":false}}' \
+  '{"total_count":0,"branch_policies":[]}' "$dev_env" "$good_dev"
+run_guard --live --repo o/r
+expect_status 1 "protected_branches: true alone fails"
+expect_out "protected branches" "the finding explains the protected-only limitation"
+
+# ---------------------------------------------------------------------------
+# A credential that cannot read environments is NOT a pass.
+# ---------------------------------------------------------------------------
+write_fixtures "$custom_env" "$good_signing" "$dev_env" "$good_dev"
+export FAKE_GH_403=1
+run_guard --live --repo o/r
+unset FAKE_GH_403
+expect_status 2 "a 403 is reported as cannot-verify, not a pass"
+expect_out "CANNOT VERIFY" "the cannot-verify line is explicit"
+expect_out "Environments permission" "the message names the missing permission"
+
+# ---------------------------------------------------------------------------
+# Malformed API output and argument errors fail closed.
+# ---------------------------------------------------------------------------
+write_fixtures 'not json' '{"total_count":0,"branch_policies":[]}' "$dev_env" "$good_dev"
+run_guard --live --repo o/r
+expect_status 2 "invalid JSON is cannot-verify"
+
+run_guard --nonsense
+expect_status 2 "an unknown argument is a usage error"
+
+# ---------------------------------------------------------------------------
+# --tree keeps the workflow comments honest while the hunk waits for a
+# credential with `workflows` permission.
+# ---------------------------------------------------------------------------
+mkdir -p "$tmp/tree-root/.github/workflows"
+for name in ios-release.yml mac-release.yml mac-dev.yml; do
+  printf '# %s\n' 'must admit exactly branch `main`, branch `dev` and tag `v*`' \
+    > "$tmp/tree-root/.github/workflows/$name"
+done
+out=$(python3 "$guard" --tree --root "$tmp/tree-root" --patch "$tmp/no.patch" 2>&1)
+status=$?
+expect_status 0 "a tree whose comments carry the policy note passes"
+
+for name in ios-release.yml mac-release.yml mac-dev.yml; do
+  printf '# branch policy admits only `main` and `v*` tags (#1232)\n' \
+    > "$tmp/tree-root/.github/workflows/$name"
+done
+out=$(python3 "$guard" --tree --root "$tmp/tree-root" --patch "$tmp/no.patch" 2>&1)
+status=$?
+expect_status 1 "stale comments with no pending patch fail"
+
+out=$(cd "$real_root" && python3 "$guard" --tree 2>&1)
+status=$?
+expect_status 3 "the real tree reports the workflow-comment hand-off as PENDING"
+expect_out "PENDING" "the tree report says PENDING, not PASSED"
+expect_out "signing-environment-policy.patch" "the PENDING report names the patch"
+
+# ---------------------------------------------------------------------------
+# Wiring: a guard nobody runs is a guard nobody wires.
+# ---------------------------------------------------------------------------
+if grep -Fq "check-environment-policy.py" "$all_sh"; then
+  ok "the guard is wired into scripts/preflight/all.sh"
+else
+  out=""
+  no "the guard is not wired into scripts/preflight/all.sh"
+fi
+
+if (( failures > 0 )); then
+  printf 'check-environment-policy.test: %d/%d checks failed\n' "$failures" "$checks" >&2
+  exit 1
+fi
+printf 'check-environment-policy.test: passed (%d checks)\n' "$checks"
