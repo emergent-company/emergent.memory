@@ -53,7 +53,7 @@ struct SnapshotFramebuffer {
     /// The largest absolute difference over one pixel's RGB channels.
     static func channelDelta(_ first: [UInt8], _ second: [UInt8], offset: Int) -> Int {
         var delta = 0
-        for channel in 0..<3 {
+        for channel in 0 ..< 3 {
             delta = max(delta, abs(Int(first[offset + channel]) - Int(second[offset + channel])))
         }
         return delta
@@ -310,11 +310,10 @@ extension SnapshotGolden {
         }
         let total = actualFrame.width * actualFrame.height
         let passed = differing <= tolerance.differingPixels
-        let message: String
-        if passed {
-            message = "matches golden (largest channel delta \(largestDelta), tolerance \(tolerance.channel))"
+        let message = if passed {
+            "matches golden (largest channel delta \(largestDelta), tolerance \(tolerance.channel))"
         } else {
-            message = "\(differing) of \(total) pixels differ (largest channel delta \(largestDelta), tolerance \(tolerance.channel))"
+            "\(differing) of \(total) pixels differ (largest channel delta \(largestDelta), tolerance \(tolerance.channel))"
         }
         return SnapshotComparison(
             passed: passed,
