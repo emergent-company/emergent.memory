@@ -60,14 +60,22 @@ type embedCall struct {
 	text      string
 	taskType  string
 	outputDim int32
+	mimeType  string
+	dataLen   int
 }
 
 func (r *recordingEmbedCaller) EmbedContent(_ context.Context, model string, contents []*genai.Content, cfg *genai.EmbedContentConfig) (*genai.EmbedContentResponse, error) {
 	text := ""
+	call := embedCall{model: model}
 	if len(contents) > 0 && len(contents[0].Parts) > 0 {
-		text = contents[0].Parts[0].Text
+		part := contents[0].Parts[0]
+		text = part.Text
+		if part.InlineData != nil {
+			call.mimeType = part.InlineData.MIMEType
+			call.dataLen = len(part.InlineData.Data)
+		}
 	}
-	call := embedCall{model: model, text: text}
+	call.text = text
 	if cfg != nil {
 		call.taskType = cfg.TaskType
 		if cfg.OutputDimensionality != nil {
@@ -182,5 +190,51 @@ func TestEmbedDocumentsWithUsage_Empty(t *testing.T) {
 	}
 	if result.Model != DefaultModel {
 		t.Errorf("Model = %q, want %q", result.Model, DefaultModel)
+	}
+}
+
+// TestEmbedImageWithUsageSendsInlineData pins the image request shape: the bytes
+// travel as an inlineData part with the caller's MIME type, there is no text part
+// and therefore no task prefix, and the output is pinned to the 768 dimensions
+// the vector columns declare (#2002).
+func TestEmbedImageWithUsageSendsInlineData(t *testing.T) {
+	ctx := context.Background()
+	c, err := NewClient(ctx, Config{APIKey: "test-key", Model: "gemini-embedding-2"})
+	if err != nil {
+		t.Fatalf("NewClient() error = %v", err)
+	}
+	rec := &recordingEmbedCaller{}
+	c.models = rec
+
+	data := []byte("\x89PNG\r\n\x1a\npixels")
+	result, err := c.EmbedImageWithUsage(ctx, data, "image/png")
+	if err != nil {
+		t.Fatalf("EmbedImageWithUsage() error = %v", err)
+	}
+	if len(rec.calls) != 1 {
+		t.Fatalf("requests = %d, want 1", len(rec.calls))
+	}
+
+	call := rec.calls[0]
+	if call.text != "" {
+		t.Errorf("text = %q, want empty: a task prefix in front of pixels would move the vector out of the text space", call.text)
+	}
+	if call.taskType != "" {
+		t.Errorf("task_type = %q, want empty for an image part", call.taskType)
+	}
+	if call.mimeType != "image/png" {
+		t.Errorf("mimeType = %q, want image/png", call.mimeType)
+	}
+	if call.dataLen != len(data) {
+		t.Errorf("inline data length = %d, want %d", call.dataLen, len(data))
+	}
+	if call.outputDim != DefaultDimension {
+		t.Errorf("output dimensionality = %d, want %d (kb vector(768) columns)", call.outputDim, DefaultDimension)
+	}
+	if result.Model != "gemini-embedding-2" || result.Provider != "googleai" {
+		t.Errorf("result = (%q, %q), want (gemini-embedding-2, googleai)", result.Model, result.Provider)
+	}
+	if result.Usage != nil {
+		t.Errorf("Usage = %+v, want nil: the image API reports no token counts and none must be invented", result.Usage)
 	}
 }

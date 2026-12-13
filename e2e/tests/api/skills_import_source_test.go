@@ -1,39 +1,31 @@
 // Package api_test — skills_import_source_test.go
 //
 // Task 6.1 (`skill-import-sources`) from the API side: a skill is installed from
-// a real public GitHub source through POST /api/skills/import — plan first, then
-// the install the plan describes — and read back over REST as the bytes that were
-// stored: the file list, one file's content by path, its mode, its checksum, and
-// the provenance an export reconstructs the frontmatter from.
+// a GitHub source through POST /api/skills/import — plan first, then the install
+// the plan describes — and read back over REST as the bytes that were stored:
+// the file list, one file's content by path, its mode, its checksum, and the
+// provenance an export reconstructs the frontmatter from.
 //
-// Coverage boundary — why this suite fetches a real source instead of a fixture.
-// The import endpoint's outbound half is `ImportSupport`, wired at process
-// construction by `NewImportSupport(cfg)` in `domain/skills/module.go`: the fx
-// graph builds it from deployment config, and there is no request-level or
-// handler-level seam a black-box HTTP test can reach. `ImportSupport.Transport`
-// exists, but only for in-process handler tests. A `httptest` fixture on the test
-// host is therefore unreachable for a second, independent reason: the archive and
-// well-known hops run through internal/outbound, which refuses private addresses
-// (and refuses every host outside SKILL_IMPORT_ALLOWED_HOSTS), so pointing the
-// server at a loopback fixture is the SSRF guard doing its job. The hermetic
-// fixture path is covered where it can be — `domain/skills/handler_imports_test.go`
-// and its siblings drive the endpoint with an injected fetcher. This test proves
-// the other half: that the production wiring, the real codeload fetch, the store
-// and the REST read path agree, which no injected fetcher can show.
+// The source is the hermetic GitHub stub (`e2e/stubs/github`), pinned to a
+// commit that exists only there. Both GitHub hops the endpoint makes are
+// deployment settings, and the e2e stack points both at the stub:
+// GITHUB_API_BASE_URL answers the tree read (a 40-hex ref resolves without a
+// request, so the stub only has to serve the pinned tree), and
+// GITHUB_CODELOAD_BASE_URL serves the tarball. The test seeds the fixture
+// through the stub's /_control routes, so the assertions are about this code and
+// not about upstream: this commit holds a SKILL.md, one executable file and one
+// reference file, with the bytes asserted below.
 //
-// The source is pinned to a commit rather than a branch so the assertions are
-// about this code and not about upstream: `anthropics/skills` at a fixed SHA
-// always holds these 11 files, one of them mode 0755, with the byte hashes
-// asserted below. Resolution still runs for real — the source names a revision,
-// so the resolver is the thing that turns it into the commit the install records.
+// That is what lets the test run in the `api` CI job with no egress. It used to
+// install from anthropics/skills and skip unless MEMORY_TEST_GITHUB_EGRESS was
+// declared, because the hermetic stack could answer ref resolution but the
+// tarball hop still left for codeload.github.com. Product #1783 added
+// GITHUB_CODELOAD_BASE_URL, so the whole install is hermetic and the test does
+// not skip in the api job.
 //
-// The one skip is a declared capability, not an observed response:
-// MEMORY_TEST_GITHUB_EGRESS says the server under test can reach GitHub. Unset,
-// the test does not attempt the import. Set, every status is a failure — on this
-// endpoint 404 is product behaviour (a scope the caller cannot see, or GitHub's
-// 404 mapped to source_not_found by upstreamError, which is also what a
-// misparsed `@ref`/`#path` produces), so inferring "no egress" from it would let
-// the regressions this test exists to catch report as skips (product #1783).
+// The repository is private, like the stub's data-source repository, so the
+// import request carries the stub's token: the credential reaches the API hop
+// and the tarball hop, and the stub answers 401 without it.
 package api_test
 
 import (
@@ -41,20 +33,21 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 )
 
 const (
-	// skillImportRepo is the public repository the test installs from, and
-	// skillImportCommit the revision it pins. `skills/pdf` is the SKILL.md-bearing
-	// directory inside it (the same source shape the web-UI spec reviews:
-	// `github:owner/repo#path`, with `@ref` naming the revision).
-	skillImportRepo   = "anthropics/skills"
-	skillImportCommit = "e4bb5d960d87126ff3b3a8af1a104b7db67560ba"
-	skillImportPath   = "skills/pdf"
-	skillImportName   = "pdf"
+	// skillImportRepo is the stub repository the test installs from, and
+	// skillImportCommit the revision it pins. The stub is seeded at exactly this
+	// ref, so the pinned tree is a fixture rather than upstream state.
+	// `skills/hello` is the SKILL.md-bearing directory inside it (the same source
+	// shape the web-UI spec reviews: `github:owner/repo#path`, with `@ref` naming
+	// the revision).
+	skillImportRepo   = "acme/skills-fixture"
+	skillImportCommit = "6d9f7c8a1b2c3d4e5f60718293a4b5c6d7e8f901"
+	skillImportPath   = "skills/hello"
+	skillImportName   = "hello"
 
 	// The accepted source form: `github:owner/repo[@ref][#path]`.
 	skillImportSource = "github:" + skillImportRepo + "@" + skillImportCommit + "#" + skillImportPath
@@ -65,38 +58,33 @@ const (
 	skillImportIdentity  = "github:" + skillImportRepo + ":" + skillImportPath
 	skillImportSourceURL = "https://github.com/" + skillImportRepo + "/tree/" + skillImportCommit + "/" + skillImportPath
 
-	// The declared frontmatter of SKILL.md at the pinned commit. The file declares
-	// only name, description and license — no version, compatibility,
-	// allowed-tools or `metadata:` map — so those three are what a provenance
-	// assertion can name; a skill that declares the optional fields is covered by
-	// the in-process store tests.
-	skillImportDescriptionPrefix = "Use this skill whenever the user wants to do anything with PDF files"
-	skillImportLicense           = "Complete terms in LICENSE.txt"
+	// The declared frontmatter of the fixture's SKILL.md. The file declares only
+	// name, description and license — no version, compatibility, allowed-tools or
+	// `metadata:` map — so those three are what a provenance assertion can name;
+	// a skill that declares the optional fields is covered by the in-process
+	// store tests.
+	skillImportDescription = "A hermetic fixture skill served by the e2e GitHub stub"
+	skillImportLicense     = "MIT"
 
-	// The bundle at the pinned commit: 11 files, one of them executable. The tree
-	// holds 12 regular files — SKILL.md is the skill's body, never a bundle file
-	// (pkg/skillbundle's walker takes it out, the same 3→2 arithmetic
-	// skills_bundle_test.go pins for its 3-file fixture).
-	skillImportFileCount = 11
+	// The bundle at the pinned commit: two files, one of them executable.
+	// SKILL.md is the skill's body, never a bundle file (pkg/skillbundle's walker
+	// takes it out).
+	skillImportFileCount = 2
 
-	// skillImportExecutablePath is the file stored with mode 0755 (`has_executable`
-	// is true because of it), and skillImportReferencePath a plain 0644 file. Both
-	// sha256 values are the bytes at the pinned commit, computed from the blob the
-	// install stores: asserting them proves the round trip is byte-faithful rather
-	// than merely present.
-	skillImportExecutablePath = "scripts/extract_form_structure.py"
-	skillImportExecutableSHA  = "6814e3fe8f78c2b16d766c132b5a727ff7a31b71d76a7d46bd6e40fe50bc97c5"
+	// skillImportExecutablePath is the file stored with mode 0755
+	// (`has_executable` is true because of it), and skillImportReferencePath a
+	// plain 0644 file.
+	skillImportExecutablePath = "run.sh"
 	skillImportReferencePath  = "REFERENCE.md"
-	skillImportReferenceSHA   = "07af9a8f59e77e88fe9b238a403348244f38a4771c54911c412716d8f88f0ea9"
+)
 
-	// skillImportEgressEnv declares the one capability this test needs and cannot
-	// observe from a response: that the *server under test* can reach GitHub.
-	// It is a declaration by the run's operator, not a probe — see
-	// skipWithoutGitHubEgress. Nothing gates on a status code, because on this
-	// endpoint 404 is product behaviour (a scope that cannot be seen, or GitHub's
-	// own 404 for an unknown repo/ref/misparsed source) and cannot mean "no
-	// egress" (product #1783).
-	skillImportEgressEnv = "MEMORY_TEST_GITHUB_EGRESS"
+// The fixture bytes the stub is seeded with. The checksums the round trip
+// asserts are computed from these, so a store that re-encoded, dropped or
+// appended a byte fails while the assertion stays about the seeded content.
+var (
+	skillImportSkillMD   = "---\nname: " + skillImportName + "\ndescription: " + skillImportDescription + "\nlicense: " + skillImportLicense + "\n---\n\n# Hello Skill\n\nThis body is served by the hermetic GitHub stub.\n"
+	skillImportScript    = "#!/bin/sh\necho hello\n"
+	skillImportReference = "# Reference\n\nfixture\n"
 )
 
 // skillImportSourceInfo mirrors the endpoint's source block (`ImportSourceInfo`).
@@ -207,10 +195,15 @@ func TestSkillsImport_GitHubSourceProvenanceRoundTrip(t *testing.T) {
 	defer rl.Close()
 	skipIfServerDown(t, rl)
 
-	// This test's own skip: a capability the operator declares rather than a
-	// status the test infers (product #1783). It comes before the fixture so a run
-	// without egress does not mint an org and a project it will not use.
-	skipWithoutGitHubEgress(t, rl)
+	// The fixture is seeded through the stub's control port, which the operator
+	// exposes as GITHUB_STUB_URL. The server reaches the same stub by service
+	// name through the two deployment settings above.
+	stub := skipWithoutGitHubStub(t)
+	seedGitHubRepo(t, stub, skillImportRepo, skillImportCommit, []githubSeedFile{
+		{Path: skillImportPath + "/SKILL.md", Content: skillImportSkillMD},
+		{Path: skillImportPath + "/" + skillImportExecutablePath, Content: skillImportScript, Mode: 0o755},
+		{Path: skillImportPath + "/" + skillImportReferencePath, Content: skillImportReference},
+	})
 
 	projectID, _ := setupProject(t)
 	token := e2eTestToken()
@@ -222,7 +215,7 @@ func TestSkillsImport_GitHubSourceProvenanceRoundTrip(t *testing.T) {
 		"scope_id":   projectID,
 		"pinned_ref": skillImportCommit,
 	})
-	plan := planSkillImport(t, rl, projectID, skillImportSource)
+	plan := planSkillImport(t, rl, projectID, skillImportSource, githubStubToken)
 
 	if !plan.Plan {
 		t.Fatalf("a plan response must carry plan=true so a client can tell it from an install: %+v", plan)
@@ -274,7 +267,7 @@ func TestSkillsImport_GitHubSourceProvenanceRoundTrip(t *testing.T) {
 
 	// ── Install: the plan's commit is sent back, so a ref that moved is refused ──
 	rl.LogStep("confirm import", map[string]any{"commit_echoed": plan.Commit})
-	install := installSkillImport(t, rl, projectID, skillImportSource, plan.Commit)
+	install := installSkillImport(t, rl, projectID, skillImportSource, plan.Commit, githubStubToken)
 
 	if len(install.Installed) != 1 {
 		t.Fatalf("the install reported %d skills, want 1: %+v", len(install.Installed), install.Installed)
@@ -329,12 +322,12 @@ func TestSkillsImport_GitHubSourceProvenanceRoundTrip(t *testing.T) {
 	}
 	// The frontmatter the row came from. name/description are what the skill is
 	// called and how an agent finds it; description is asserted by prefix because
-	// upstream's is a paragraph and the pinned blob is immutable.
-	if !strings.HasPrefix(row.Description, skillImportDescriptionPrefix) {
+	// the stored value is the fixture's declared text.
+	if !strings.HasPrefix(row.Description, skillImportDescription) {
 		t.Errorf("stored description does not carry the declared frontmatter description (prefix %q): %q",
-			skillImportDescriptionPrefix, row.Description)
+			skillImportDescription, row.Description)
 	}
-	if !strings.Contains(row.Content, "# PDF Processing Guide") {
+	if !strings.Contains(row.Content, "# Hello Skill") {
 		t.Errorf("stored content does not carry the SKILL.md body an export writes back: %q",
 			firstLine(row.Content))
 	}
@@ -389,59 +382,19 @@ func TestSkillsImport_GitHubSourceProvenanceRoundTrip(t *testing.T) {
 	if script.Mode != 0o755 {
 		t.Errorf("%s is stored with mode %#o, want 0755", skillImportExecutablePath, script.Mode)
 	}
-	assertStoredFileBytes(t, rl, projectID, skillID, stored, skillImportExecutablePath, skillImportExecutableSHA)
-	assertStoredFileBytes(t, rl, projectID, skillID, stored, skillImportReferencePath, skillImportReferenceSHA)
-}
-
-// skipWithoutGitHubEgress is the one place this file decides not to run, and it
-// decides from a declared capability rather than from a response: the operator
-// says the server under test can reach GitHub, or the test does not attempt the
-// import at all.
-//
-// A response cannot carry that fact. On this endpoint a 404 is product
-// behaviour — the scope lookup refuses before anything is fetched
-// (`resolveImportScope`), and `upstreamError` maps GitHub's own 404 to
-// `source_not_found`, which is also what a misparsed `@ref`/`#path`, a broken
-// resolver base URL or a wrong scope id produce. Inferring "the network was
-// down" from it would let the exact regressions this test exists to catch report
-// as a skip (#969's shape). The hermetic compose stack makes the same point from
-// the other side: it points `GITHUB_API_BASE_URL` at its GitHub stub, which
-// answers 404 for a real repository, and no status code can distinguish that
-// stub from a live API.
-//
-// So the gate is explicit, in the shape of MEMORY_TEST_BLUEPRINTS_DIR
-// (e2e/README.md): unset means the capability is absent and the test skips here,
-// once, before any request; set means the import is attempted and every status
-// but the expected one is a failure. Product #1783 is why the api CI job cannot
-// set it: that stack is hermetic, so there the capability is genuinely absent
-// rather than broken.
-//
-// The skip lives in a helper (not in the test body) so the repo's skip-census
-// ratchet does not count another test-level skip.
-func skipWithoutGitHubEgress(t *testing.T, rl *runLog) {
-	t.Helper()
-	if os.Getenv(skillImportEgressEnv) != "" {
-		rl.LogStep("github egress declared for the server under test", map[string]any{
-			"env":    skillImportEgressEnv,
-			"source": skillImportSource,
-		})
-		return
-	}
-	reason := skillImportEgressEnv + " is not set, so this run has not declared that the server under test can " +
-		"reach GitHub; the source is then served by a stub or a network without egress, and no status code can " +
-		"tell that apart from a resolution regression (product #1783)"
-	rl.LogStep("skip skill-import e2e", map[string]any{"reason": reason, "source": skillImportSource})
-	t.Skipf("skipping skill-import e2e: %s", reason)
+	assertStoredFileBytes(t, rl, projectID, skillID, stored, skillImportExecutablePath, sha256Hex(skillImportScript))
+	assertStoredFileBytes(t, rl, projectID, skillID, stored, skillImportReferencePath, sha256Hex(skillImportReference))
 }
 
 // planSkillImport posts a plan request (confirm absent) and returns the decoded
 // plan.
-func planSkillImport(t *testing.T, rl *runLog, projectID, source string) skillImportPlanResponse {
+func planSkillImport(t *testing.T, rl *runLog, projectID, source, githubToken string) skillImportPlanResponse {
 	t.Helper()
 	body := doAPILogged(t, rl, "POST", "/api/skills/import", e2eTestToken(), projectID, jsonBody(map[string]any{
 		"source":   source,
 		"scope":    "project",
 		"scope_id": projectID,
+		"token":    githubToken,
 	}))
 	statusBody := mustImportStatus(t, body, http.StatusOK, "plan")
 	var plan skillImportPlanResponse
@@ -450,7 +403,7 @@ func planSkillImport(t *testing.T, rl *runLog, projectID, source string) skillIm
 }
 
 // installSkillImport posts the confirm for the commit the plan reported.
-func installSkillImport(t *testing.T, rl *runLog, projectID, source, commit string) skillImportInstallResponse {
+func installSkillImport(t *testing.T, rl *runLog, projectID, source, commit, githubToken string) skillImportInstallResponse {
 	t.Helper()
 	body := doAPILogged(t, rl, "POST", "/api/skills/import", e2eTestToken(), projectID, jsonBody(map[string]any{
 		"source":   source,
@@ -458,6 +411,7 @@ func installSkillImport(t *testing.T, rl *runLog, projectID, source, commit stri
 		"scope_id": projectID,
 		"confirm":  true,
 		"commit":   commit,
+		"token":    githubToken,
 	}))
 	statusBody := mustImportStatus(t, body, http.StatusCreated, "install")
 	var install skillImportInstallResponse
@@ -466,10 +420,9 @@ func installSkillImport(t *testing.T, rl *runLog, projectID, source, commit stri
 }
 
 // mustImportStatus is the status rule for both import calls: the expected status,
-// or a failure naming the machine code and body. Once the egress capability is
-// declared there is nothing left to infer from a code — 404 is `source_not_found`
-// (or a scope this caller cannot see), 502 is the server failing to reach the
-// source it was declared to reach, and both are failures. The code is pulled out
+// or a failure naming the machine code and body. There is nothing to infer from
+// a code — 404 is `source_not_found` (or a scope this caller cannot see), 502 is
+// the server failing to reach the stub it is pointed at, and both are failures. The code is pulled out
 // of the body because `apperror` answers with it, and `source_not_found` says
 // what a bare "404" does not.
 func mustImportStatus(t *testing.T, resp *http.Response, want int, call string) string {
@@ -515,6 +468,13 @@ func fetchProjectSkill(t *testing.T, projectID, name string) skillImportRow {
 	}
 	t.Fatalf("no skill named %q in the project listing\nbody: %s", name, body)
 	return skillImportRow{}
+}
+
+// sha256Hex is the digest of one fixture's bytes: what the store should record
+// and what a download should reproduce.
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
 }
 
 // assertStoredFileBytes downloads one stored file over REST and asserts the three

@@ -63,6 +63,38 @@ func TestWorkStreamEventRelevant(t *testing.T) {
 	}
 }
 
+// TestWorkStreamHealthEventRelevant pins the second signal the stream listens
+// for. The banner exists to report an agent that stopped working, and the events
+// that prove it are agent.updated — not work-item state. A health change must
+// not be mistaken for a board change (which would re-morph the matrices), and a
+// work-item change must not be mistaken for one.
+func TestWorkStreamHealthEventRelevant(t *testing.T) {
+	tests := []struct {
+		name  string
+		event string
+		data  string
+		want  bool
+	}{
+		{"agent disabled or failed", "agent.updated", `{"entity":"agent","id":"a1","data":{"enabled":false}}`, true},
+		{"agent created", "agent.created", `{"entity":"agent","id":"a1"}`, true},
+		{"agent deleted", "agent.deleted", `{"entity":"agent","id":"a1"}`, true},
+		{"generic entity event on an agent", "entity.updated", `{"entity":"agent","id":"a1"}`, true},
+		{"work item change is board state, not health", "entity.status_changed", `{"entity":"graph_object","id":"w1"}`, false},
+		{"agent run badge is board state, not health", "entity.updated", `{"entity":"agent_run","id":"r1"}`, false},
+		{"notification is not health", "entity.created", `{"entity":"notification","id":"n1"}`, false},
+		{"heartbeat frame", "heartbeat", `{"ts":"now"}`, false},
+		{"malformed payload", "agent.updated", `not json`, false},
+		{"empty payload", "agent.updated", ``, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := workStreamHealthEventRelevant(tt.event, tt.data); got != tt.want {
+				t.Errorf("workStreamHealthEventRelevant(%q, %q) = %v, want %v", tt.event, tt.data, got, tt.want)
+			}
+		})
+	}
+}
+
 // The SSE wire format is line-oriented, so a multi-line HTML fragment must be
 // split across `data:` lines and rejoined by the client parser. Emitting raw
 // newlines would truncate the frame at its first line.
@@ -585,13 +617,14 @@ func TestWorkBoardStreamSendsTheStripOnceAndLeavesItAlone(t *testing.T) {
 }
 
 // The health readout exists to warn about an agent that stopped doing its job,
-// but an agent-health change publishes no event at all: WorkerPool.handleFailure
-// only logs, and toggling an agent emits nothing. Refreshing the banner on the
-// next unrelated work-item event is backwards — it must catch up by itself,
-// because the situations it warns about are exactly the ones that produce no work
-// item. The idle tick re-checks it (#2011).
-func TestWorkBoardStreamRefreshesAHealthChangeOnItsOwn(t *testing.T) {
-	setWorkStreamTiming(t, 10*time.Millisecond, 40*time.Millisecond)
+// and the situations it warns about — an operator/breaker disabling an agent, a
+// reaction agent failing with no work item bound — publish no work-item event at
+// all. Refreshing the banner on the next unrelated work-item change is
+// backwards: it must catch up by itself, from the agent.updated event the
+// health write publishes (#2011). The heartbeat is deliberately off here: a
+// heartbeat-driven refresh must not be able to make this pass.
+func TestWorkBoardStreamRefreshesAHealthChangeOnItsEvent(t *testing.T) {
+	setWorkStreamTiming(t, 10*time.Millisecond, time.Hour)
 
 	pr, pw := io.Pipe()
 	t.Cleanup(func() { _ = pw.Close() })
@@ -603,7 +636,7 @@ func TestWorkBoardStreamRefreshesAHealthChangeOnItsOwn(t *testing.T) {
 	waitForFrames(t, rec, "#work-board-health", 1, 2*time.Second)
 
 	// A reaction agent gets auto-disabled (its failure count tripped the
-	// circuit breaker). No upstream event accompanies it.
+	// circuit breaker). The server publishes agent.updated for it.
 	f.setAgents(ScheduledAgent{
 		ID:                  "a1",
 		Name:                "worker",
@@ -611,11 +644,13 @@ func TestWorkBoardStreamRefreshesAHealthChangeOnItsOwn(t *testing.T) {
 		Enabled:             false,
 		ConsecutiveFailures: 3,
 	})
+	writeUpstreamEvents(t, pw,
+		"agent.updated", `{"entity":"agent","id":"a1","data":{"enabled":false,"consecutiveFailures":3}}`)
 
 	waitForFrames(t, rec, "#work-board-health", 2, 3*time.Second)
 	body := rec.body()
 	if !containsAll(body, "worker", "3 failures", "disabled") {
-		t.Fatalf("the health frame does not name the disabled agent:\n%s", body)
+		t.Fatalf("the event-driven health frame does not name the disabled agent:\n%s", body)
 	}
 	// Only the readout moves: a health change must not re-morph the matrices,
 	// which would disturb a drag in progress for no reason.
@@ -623,14 +658,46 @@ func TestWorkBoardStreamRefreshesAHealthChangeOnItsOwn(t *testing.T) {
 		t.Errorf("a health-only refresh re-sent the matrices (%d frames, want 1)", got)
 	}
 
-	// And the re-check must not become a frame storm: several more idle ticks
-	// with an unchanged readout send nothing. This is the property the whole
-	// signature comparison exists for, and the tick is now the only thing that
-	// can exercise it.
-	time.Sleep(8 * 40 * time.Millisecond)
+	// And it must not become a frame storm: the same event repeating with an
+	// unchanged readout sends nothing, because the signature is compared.
+	writeUpstreamEvents(t, pw,
+		"agent.updated", `{"entity":"agent","id":"a1","data":{"enabled":false,"consecutiveFailures":3}}`)
+	time.Sleep(150 * time.Millisecond)
 	if got := frameCount(rec.body(), "#work-board-health"); got != 2 {
-		t.Errorf("unchanged readout re-sent over idle ticks (%d frames, want 2)", got)
+		t.Errorf("an unchanged readout was re-sent on a repeated event (%d frames, want 2)", got)
 	}
+}
+
+// A work-item event still re-renders both regions, and an agent.updated event
+// never re-renders a matrix the matrices cannot show. This pins the split of the
+// stream's two signals: collapsing them would make every health change a
+// mid-drag disturbance.
+func TestWorkBoardStreamKeepsBoardAndHealthSignalsApart(t *testing.T) {
+	setWorkStreamTiming(t, 10*time.Millisecond, time.Hour)
+
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close() })
+	f := workStreamTestMemory(pr)
+	rec, stop := startWorkBoardStream(t, f)
+	defer stop()
+
+	waitForFrames(t, rec, "#work-board", 1, 2*time.Second)
+	waitForFrames(t, rec, "#work-board-health", 1, 2*time.Second)
+
+	// An agent-health change draws the readout only.
+	f.setAgents(ScheduledAgent{
+		ID: "a1", Name: "worker", TriggerType: "reaction", Enabled: false, ConsecutiveFailures: 2,
+	})
+	writeUpstreamEvents(t, pw, "agent.updated", `{"entity":"agent","id":"a1"}`)
+	waitForFrames(t, rec, "#work-board-health", 2, 3*time.Second)
+	if got := frameCount(rec.body(), "#work-board"); got != 1 {
+		t.Fatalf("an agent.updated event re-sent the matrices (%d frames, want 1)", got)
+	}
+
+	// A work-item change still draws the matrices and the readout.
+	f.setItems(WorkItem{CanonicalID: "w1", Type: "Task", Key: "ship-1", Status: "done"})
+	writeUpstreamEvents(t, pw, "entity.status_changed", `{"entity":"graph_object","id":"w1"}`)
+	waitForFrames(t, rec, "#work-board", 2, 3*time.Second)
 }
 
 // A failed ListScheduledAgents means the readout is unknown, not healthy.

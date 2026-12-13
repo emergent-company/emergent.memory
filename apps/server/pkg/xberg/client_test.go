@@ -399,7 +399,10 @@ func TestIsImageFile(t *testing.T) {
 	}{
 		{"image by mime", "image/png", "figure.bin", true},
 		{"image by mime with parameter", "image/jpeg; charset=binary", "figure.bin", true},
-		{"svg is an image", "image/svg+xml", "diagram.svg", true},
+		// SVG is active content served back through a signed URL, so it is not
+		// a storable image even though it is a visual document.
+		{"svg is not a storable image", "image/svg+xml", "diagram.svg", false},
+		{"svg extension alone is not enough", "application/octet-stream", "diagram.svg", false},
 		// A client that sends a photo as a generic type still names the extension.
 		{"photo on a generic sniff", "application/octet-stream", "scan.JPG", true},
 		{"tiff extension", "application/octet-stream", "page.tif", true},
@@ -411,6 +414,30 @@ func TestIsImageFile(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := IsImageFile(tt.mimeType, tt.filename); got != tt.want {
 				t.Errorf("IsImageFile(%q, %q) = %v, want %v", tt.mimeType, tt.filename, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestStorableImageMIME(t *testing.T) {
+	tests := []struct {
+		name     string
+		mimeType string
+		want     string
+	}{
+		{"png", "image/png", "image/png"},
+		{"jpeg with parameters", "image/jpeg; charset=binary", "image/jpeg"},
+		{"canonicalises case", "IMAGE/PNG", "image/png"},
+		{"generic type is not an image", "application/octet-stream", ""},
+		// SVG is active content and never storable, whatever names it.
+		{"svg", "image/svg+xml", ""},
+		{"other image type", "image/x-icon", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := StorableImageMIME(tt.mimeType); got != tt.want {
+				t.Errorf("StorableImageMIME(%q) = %q, want %q", tt.mimeType, got, tt.want)
 			}
 		})
 	}

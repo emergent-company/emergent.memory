@@ -21,6 +21,7 @@ import (
 	"github.com/emergent-company/emergent.memory/internal/storage"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
+	"github.com/emergent-company/emergent.memory/pkg/xberg"
 )
 
 // DocumentImage is one image extracted from an ingested document. The bytes
@@ -42,7 +43,20 @@ type DocumentImage struct {
 	SHA256         string         `bun:"sha256,notnull" json:"sha256"`
 	BBox           map[string]any `bun:"bbox,type:jsonb" json:"bbox,omitempty"`
 	Metadata       map[string]any `bun:"metadata,type:jsonb,notnull,default:'{}'" json:"metadata,omitempty"`
-	CreatedAt      time.Time      `bun:"created_at,notnull,default:current_timestamp" json:"createdAt"`
+	// Parser classification (migration 00355). Caption is populated only where
+	// the Xberg deployment runs its VLM captioning plugin; the kind fields only
+	// where the request asked Xberg to classify.
+	Caption        string     `bun:"caption,nullzero" json:"caption,omitempty"`
+	ImageKind      string     `bun:"image_kind,nullzero" json:"imageKind,omitempty"`
+	KindConfidence *float32   `bun:"kind_confidence" json:"kindConfidence,omitempty"`
+	ClusterID      *int       `bun:"cluster_id" json:"clusterId,omitempty"`
+	EmbeddingModel string     `bun:"embedding_model,nullzero" json:"embeddingModel,omitempty"`
+	EmbeddedAt     *time.Time `bun:"embedded_at" json:"embeddingAt,omitempty"`
+	CreatedAt      time.Time  `bun:"created_at,notnull,default:current_timestamp" json:"createdAt"`
+	// The pgvector `embedding` column is deliberately absent from this model:
+	// no handler returns a vector, and a 768-float column in every list response
+	// would be pure payload weight. The embedding writers and readers use raw
+	// SQL (domain/extraction image sweep).
 }
 
 // Image kinds.
@@ -51,6 +65,37 @@ const (
 	ImageKindPageRender = "page_render"
 	ImageKindUpload     = "upload"
 )
+
+// parserImageKinds is Xberg's closed ImageKind vocabulary in its snake_case JSON
+// form. It mirrors the document_images_image_kind_check constraint from
+// migration 00355: a value outside the set would fail the insert, so a value
+// this build does not know is dropped rather than allowed to cost the document
+// its image. A parser upgrade that adds a kind must update this set and the
+// constraint together.
+var parserImageKinds = map[string]struct{}{
+	"photograph":    {},
+	"diagram":       {},
+	"chart":         {},
+	"drawing":       {},
+	"text_block":    {},
+	"decoration":    {},
+	"logo":          {},
+	"icon":          {},
+	"tile_fragment": {},
+	"mask":          {},
+	"page_raster":   {},
+	"unknown":       {},
+}
+
+// sanitizeParserImageKind returns the kind when it is part of the closed
+// vocabulary, and "" otherwise.
+func sanitizeParserImageKind(kind string) string {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if _, ok := parserImageKinds[k]; ok {
+		return k
+	}
+	return ""
+}
 
 const (
 	// maxImageBytes caps a single persisted image. Scanned page renders can be
@@ -71,11 +116,19 @@ const (
 // ImageInput is one image handed to the persist path. Data is the decoded
 // bytes, never base64; Page is 1-based and may be 0 when the extractor did not
 // report one. Kind defaults to ImageKindFigure.
+//
+// The classification fields are all optional and all empty when the parser ran
+// without images.classify: Caption needs Xberg's captioning plugin, and
+// ImageKind/KindConfidence/ClusterID come from its per-image classifier.
 type ImageInput struct {
-	Page     int
-	MIMEType string
-	Data     []byte
-	Kind     string
+	Page           int
+	MIMEType       string
+	Data           []byte
+	Kind           string
+	Caption        string
+	ImageKind      string
+	KindConfidence float32
+	ClusterID      *int
 }
 
 // ImageStorage is the subset of the object-store service used here. Defined as
@@ -227,9 +280,23 @@ func (s *ImageService) PersistExtracted(ctx context.Context, orgID, projectID, d
 			continue
 		}
 
-		mimeType := strings.TrimSpace(in.MIMEType)
+		// This is the single choke point for image bytes, uploaded or parser
+		// supplied. The stored MIME type becomes the object's Content-Type and
+		// the object is served back through a signed URL, so only a raster the
+		// allow-list names may pass — never SVG or another active content type,
+		// whatever the caller claims. Sniffing the bytes as well catches markup
+		// declared as an image.
+		declaredMIME := strings.TrimSpace(in.MIMEType)
+		if declaredMIME == "" {
+			declaredMIME = http.DetectContentType(in.Data)
+		}
+		mimeType := storableImageMIME(declaredMIME, in.Data)
 		if mimeType == "" {
-			mimeType = http.DetectContentType(in.Data)
+			s.log.Warn("skipping image with non-raster or active content type",
+				slog.String("document_id", documentID),
+				slog.String("mime_type", declaredMIME),
+				slog.String("sniffed", http.DetectContentType(in.Data)))
+			continue
 		}
 		sum := sha256.Sum256(in.Data)
 		sha := hex.EncodeToString(sum[:])
@@ -278,6 +345,15 @@ func (s *ImageService) PersistExtracted(ctx context.Context, orgID, projectID, d
 			ByteSize:       int64(len(in.Data)),
 			SHA256:         sha,
 			Metadata:       map[string]any{},
+			Caption:        strings.TrimSpace(in.Caption),
+			ImageKind:      sanitizeParserImageKind(in.ImageKind),
+		}
+		// Confidence without a kind is meaningless, and a zero float would read
+		// as "0% sure" rather than "not classified"; store NULL in both cases.
+		if img.ImageKind != "" {
+			confidence := in.KindConfidence
+			img.KindConfidence = &confidence
+			img.ClusterID = in.ClusterID
 		}
 		inserted, err := s.repo.Insert(ctx, img)
 		if err != nil {
@@ -344,9 +420,57 @@ func (s *ImageService) DeleteObjects(ctx context.Context, keys []string) {
 	}
 }
 
+// markupMIMETypes are the sniffed media types that mean the bytes are markup or
+// script rather than an image. A raster declared type carrying such bytes is
+// refused: the object is served from the storage origin, and a browser that
+// sniffs it would run active content.
+var markupMIMETypes = map[string]bool{
+	"text/html":              true,
+	"text/xml":               true,
+	"application/xhtml+xml":  true,
+	"application/xml":        true,
+	"application/javascript": true,
+	"text/javascript":        true,
+}
+
+// looksLikeMarkup reports whether the bytes begin with a markup delimiter. Real
+// raster formats start with binary magic bytes, so this catches SVG (which
+// net/http sniffs as text/plain) and other markup a raster declaration might
+// smuggle through.
+func looksLikeMarkup(data []byte) bool {
+	data = bytes.TrimLeft(data, " \t\r\n")
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	data = bytes.TrimLeft(data, " \t\r\n")
+	return bytes.HasPrefix(data, []byte("<"))
+}
+
+// storableImageMIME returns the canonical MIME type when the bytes may be stored
+// as a document image, and "" otherwise. Only raster formats from xberg's
+// allow-list pass; SVG and anything unknown are active content or unrenderable,
+// and content that sniffs as markup/script is refused even when the caller
+// declares a raster type.
+func storableImageMIME(mimeType string, data []byte) string {
+	canonical := xberg.StorableImageMIME(mimeType)
+	if canonical == "" {
+		return ""
+	}
+	if looksLikeMarkup(data) {
+		return ""
+	}
+	sniffed, _, err := mime.ParseMediaType(http.DetectContentType(data))
+	if err != nil {
+		return ""
+	}
+	if markupMIMETypes[strings.ToLower(sniffed)] {
+		return ""
+	}
+	return canonical
+}
+
 // extensionForMIME maps the common image types to a storage suffix. The suffix
 // is cosmetic (Content-Type is stored on the object); a stable one keeps keys
-// readable and lets a browser preview by extension.
+// readable and lets a browser preview by extension. SVG has no case because
+// PersistExtracted refuses to store it.
 func extensionForMIME(mimeType string) string {
 	switch strings.ToLower(strings.TrimSpace(mimeType)) {
 	case "image/png":
@@ -361,8 +485,6 @@ func extensionForMIME(mimeType string) string {
 		return ".tiff"
 	case "image/bmp":
 		return ".bmp"
-	case "image/svg+xml":
-		return ".svg"
 	}
 	if exts, err := mime.ExtensionsByType(mimeType); err == nil && len(exts) > 0 {
 		return exts[0]

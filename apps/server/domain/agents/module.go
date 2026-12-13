@@ -71,6 +71,7 @@ var Module = fx.Module("agents",
 		RegisterShareRoutes,
 		RegisterA2ARoutes,
 		registerAgentTriggers,
+		registerAgentHealthEvents,
 		registerReactionMarkerBackfill,
 		configureAgentRunRecovery,
 		registerOrphanRecovery,
@@ -453,6 +454,19 @@ func registerReactionMarkerBackfill(lc fx.Lifecycle, repo *Repository, log *slog
 			return nil
 		},
 	})
+}
+
+// registerAgentHealthEvents publishes agent.updated on every write that changes
+// an agent's health facts (enabled, consecutive_failures, disabled_reason), so
+// the work board's live stream can re-render its health readout on the event
+// instead of waiting for its idle heartbeat or an unrelated work-item change
+// (#2011). The repository owns the fan-out; this is the one place it is wired
+// to the event bus, so no mutation path can silently skip it.
+func registerAgentHealthEvents(repo *Repository, eventsSvc *events.Service, log *slog.Logger) {
+	if repo == nil {
+		return
+	}
+	repo.AddAgentHealthListener(NewAgentHealthEventPublisher(repo, eventsSvc, log))
 }
 
 // registerAgentTriggers syncs all agent triggers on startup.

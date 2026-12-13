@@ -16,14 +16,13 @@
 //	repair-relationship-endpoints -project <uuid>            # apply it
 //
 // The run is scoped to one project and reports four counts: rows scanned,
-// rows repointed, rows skipped because the repoint would collide with an
-// existing live head for the same (type, src, dst), and rows touching an endpoint
-// with no live head and no ledger target (unrepairable from the ledger). A
-// collision is not repointed: uq_graph_relationships_head_main does not exempt
-// deleted rows, so the duplicate cannot be retired by versioning a tombstone, and
-// the unique index would reject a second head on that key. Read paths that load
-// labels with include_merged resolve those rows through the ledger until a
-// follow-up folds them (#2038).
+// rows repointed, duplicate heads folded, and rows touching an endpoint with no
+// live head and no ledger target (unrepairable from the ledger). A repoint that
+// would land on a key another live head already holds is a duplicate of that
+// edge; it is folded rather than skipped: the head on the destination key is
+// retired with a tombstone version and the dangling row is repointed onto it, so
+// the pair becomes one live edge. That is the fold 00354's tombstone-exempt head
+// index exists for (#2038).
 //
 // -dry-run reads and plans everything and writes nothing, so its counts match a
 // real run. Re-running a real run is safe: rows it already repointed resolve to
@@ -145,10 +144,10 @@ func run(args []string, getenv func(string) string) int {
 		return exitError
 	}
 
-	fmt.Printf("scanned=%d repointed=%d collisions=%d unresolved=%d dry_run=%t\n",
-		report.Scanned, report.Repointed, report.Collisions, report.Unresolved, report.DryRun)
-	if report.Collisions > 0 {
-		fmt.Printf("note: %d row(s) were left as-is because repointing them would duplicate a live edge; read paths resolve them through the merge ledger\n", report.Collisions)
+	fmt.Printf("scanned=%d repointed=%d folded=%d unresolved=%d dry_run=%t\n",
+		report.Scanned, report.Repointed, report.Folded, report.Unresolved, report.DryRun)
+	if report.Folded > 0 {
+		fmt.Printf("note: %d duplicate edge(s) were folded: the head already on the destination key was retired with a tombstone and the dangling edge was repointed onto it\n", report.Folded)
 	}
 	if report.Unresolved > 0 {
 		fmt.Printf("note: %d row(s) touch an endpoint with no live object and no merge-ledger target\n", report.Unresolved)

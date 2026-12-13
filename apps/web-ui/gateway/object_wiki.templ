@@ -132,7 +132,17 @@ templ objectWikiObjectPage(data objectWikiPageData) {
 							folded := unset && len(valuedFacts) > 0 }}
 							@components.PropertyTableRow(r.Label, components.PropertyTableRowOpts{Empty: unset, Hidden: folded}) {
 								if !unset {
-									{ value }
+									if href, ok := objectPropertyRowURL(r); ok {
+										// A url property is a link here too: the
+										// reader is looking the value up, so it
+										// should open the page it names (#2043).
+										<a href={ templ.URL(href) } target="_blank" rel="noopener noreferrer" class="link link-hover inline-flex min-w-0 items-center gap-1 align-baseline" data-preview-url-link>
+											@ui.IconSpan("lucide--link", "size-3.5 shrink-0")
+											<span class="min-w-0 break-all">{ value }</span>
+										</a>
+									} else {
+										{ value }
+									}
 								}
 							}
 						}

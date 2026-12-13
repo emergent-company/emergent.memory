@@ -37,10 +37,11 @@ func TestListGraphObjectsIncludingMergedAliasesAbsorbedID(t *testing.T) {
 	defer srv.Close()
 
 	m := NewMemoryClient(srv.URL, "proj-1")
-	objects, err := m.ListGraphObjectsIncludingMerged(context.Background(), "", []string{absorbed})
+	lookup, err := m.ListGraphObjectsIncludingMerged(context.Background(), "", []string{absorbed})
 	if err != nil {
 		t.Fatalf("ListGraphObjectsIncludingMerged: %v", err)
 	}
+	objects := lookup.Objects
 	if !strings.Contains(gotQuery, "include_merged=true") {
 		t.Errorf("query = %q, want include_merged=true", gotQuery)
 	}
@@ -71,6 +72,9 @@ func TestListGraphObjectsIncludingMergedAliasesAbsorbedID(t *testing.T) {
 	}
 	if len(objects) != 2 {
 		t.Errorf("got %d objects, want the survivor plus one alias", len(objects))
+	}
+	if len(lookup.Unrenderable) != 0 {
+		t.Errorf("unrenderable = %v, want none: an absorbed id resolves to the live survivor", lookup.Unrenderable)
 	}
 
 	// Opt-in: a plain object lookup must not grow alias rows a caller did not ask

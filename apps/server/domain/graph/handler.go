@@ -253,7 +253,7 @@ func parseWriteStampFilters(c *echo.Context, allowDataClass bool) (WriteStampFil
 // @Param        order_by query string false "Order by JSONB property path with optional direction (e.g. 'ds_score:desc'; default direction 'desc')"
 // @Param        related_to_id query string false "Filter objects related to this ID"
 // @Param        ids query string false "Comma-separated object IDs"
-// @Param        include_merged query boolean false "With ids: also return the canonical an absorbed id resolves to, and report the mapping in merged_from (label resolution)"
+// @Param        include_merged query boolean false "With ids: also return the canonical an absorbed id resolves to, report the mapping in merged_from, and report ids that exist but have no live HEAD in unrenderable_ids (label resolution)"
 // @Param        extraction_job_id query string false "Filter by extraction job"
 // @Param        branch_id query string false "Branch ID (use 'null' for main branch)"
 // @Param        include_deleted query boolean false "Include soft-deleted objects"

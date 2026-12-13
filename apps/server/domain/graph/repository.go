@@ -1142,6 +1142,77 @@ func (r *Repository) ResolveCanonicalIDs(ctx context.Context, projectID uuid.UUI
 	return r.ResolveCanonicalIDsOnBranch(ctx, r.db, projectID, branchID, ids)
 }
 
+// ObjectIDExistence classifies the requested ids by the object rows that carry
+// them: AnyRow names the ids with at least one row in the project — any branch,
+// any version, deleted or not — and LiveHead names the ids a live HEAD on
+// branchID carries.
+//
+// It is the existence half of an include_merged ids lookup (#2050). That lookup
+// is HEAD-only and branch-scoped, so a requested id it does not return is
+// ambiguous: the object may have been deleted (leaving a tombstoned HEAD and/or
+// older versions), may exist only on another branch, or may name no object at
+// all. A relationship endpoint needs the distinction: an edge naming an existing
+// object with no live HEAD is not renderable and the row is hidden, while an id
+// with no row at all is genuinely orphaned and keeps its bare-id fallback — the
+// raw id is the only information such an edge carries.
+//
+// Both an object's physical row id and its canonical id are matched, because an
+// endpoint may be carried as either: a HEAD matched by its own physical id is
+// still live, and must not be classified unrenderable.
+type ObjectIDExistence struct {
+	AnyRow   map[uuid.UUID]bool
+	LiveHead map[uuid.UUID]bool
+}
+
+func (r *Repository) ObjectIDExistence(ctx context.Context, projectID uuid.UUID, branchID *uuid.UUID, ids []uuid.UUID) (*ObjectIDExistence, error) {
+	if len(ids) == 0 {
+		return &ObjectIDExistence{}, nil
+	}
+	type objectIDRow struct {
+		ID          uuid.UUID `bun:"id"`
+		CanonicalID uuid.UUID `bun:"canonical_id"`
+		LiveHead    bool      `bun:"live_head"`
+	}
+	var rows []objectIDRow
+	// branchID IS NOT DISTINCT FROM NULL matches main (branch_id IS NULL), and
+	// an explicit branch matches only that branch — the same live-HEAD scope
+	// ResolveCanonicalIDsOnBranch uses.
+	if err := r.db.NewRaw(`
+		SELECT id, canonical_id,
+		       (supersedes_id IS NULL AND deleted_at IS NULL
+		        AND branch_id IS NOT DISTINCT FROM ?) AS live_head
+		FROM kb.graph_objects
+		WHERE project_id = ? AND (id IN (?) OR canonical_id IN (?))`,
+		branchID, projectID, bun.In(ids), bun.In(ids)).Scan(ctx, &rows); err != nil {
+		r.log.Error("failed to check graph object ids", logger.Error(err),
+			slog.String("project_id", projectID.String()))
+		return nil, apperror.NewInternal("failed to check graph object ids", err)
+	}
+	wanted := make(map[uuid.UUID]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	out := &ObjectIDExistence{}
+	for _, row := range rows {
+		for _, id := range []uuid.UUID{row.ID, row.CanonicalID} {
+			if !wanted[id] {
+				continue
+			}
+			if out.AnyRow == nil {
+				out.AnyRow = make(map[uuid.UUID]bool, len(rows))
+			}
+			out.AnyRow[id] = true
+			if row.LiveHead {
+				if out.LiveHead == nil {
+					out.LiveHead = make(map[uuid.UUID]bool, len(rows))
+				}
+				out.LiveHead[id] = true
+			}
+		}
+	}
+	return out, nil
+}
+
 // initGraphObject sets default fields on a new (version 1) GraphObject.
 // Must be called before inserting a new object.
 func initGraphObject(obj *GraphObject) {
@@ -1183,6 +1254,16 @@ func (r *Repository) insertGraphObject(ctx context.Context, db bun.IDB, obj *Gra
 			return apperror.New(409, "conflict", fmt.Sprintf(
 				"Graph object with type '%s' and key '%s' already exists",
 				obj.Type, keyStr))
+		}
+		// A new object's type is checked against the project's retirement record
+		// by the kb.graph_objects insert trigger (migration 00358) so a create
+		// cannot race a merge or retirement and land under the spelling it just
+		// archived. That refusal is a conflict with the registry's current state,
+		// not a database failure.
+		if pgutils.IsCheckViolation(err) && strings.Contains(err.Error(), "graph_object_type_retired") {
+			return apperror.NewConflict(fmt.Sprintf(
+				"type %q has been retired in this project; a new object cannot be created under it",
+				obj.Type))
 		}
 		r.log.Error("failed to create graph object", logger.Error(err))
 		return apperror.ErrDatabase.WithInternal(err)
@@ -2688,6 +2769,16 @@ func (r *Repository) GetRelationshipByID(ctx context.Context, projectID, id uuid
 }
 
 // GetRelationshipHead returns the HEAD version of a relationship by type, src, dst.
+//
+// Since 00354 the head indexes exempt tombstoned rows, so one key can hold both a
+// live HEAD and a tombstoned HEAD: the fold in RepairRelationshipEndpoints retires
+// the head that occupied the destination key as a tombstone version of its own
+// chain, and the repointed duplicate becomes the live head on that key. Two
+// chains never share a canonical id, so this is two HEAD rows on one key, not one
+// chain with two heads. Return the live row deterministically instead of whatever
+// the heap hands back. When every HEAD on the key is a tombstone the newest one
+// wins, which keeps the pre-00354 "the tombstone is the head" contract the
+// restore path depends on.
 func (r *Repository) GetRelationshipHead(ctx context.Context, db bun.IDB, projectID uuid.UUID, branchID *uuid.UUID, relType string, srcID, dstID uuid.UUID) (*GraphRelationship, error) {
 	var rel GraphRelationship
 	q := db.NewSelect().
@@ -2696,7 +2787,9 @@ func (r *Repository) GetRelationshipHead(ctx context.Context, db bun.IDB, projec
 		Where("type = ?", relType).
 		Where("src_id = ?", srcID).
 		Where("dst_id = ?", dstID).
-		Where("supersedes_id IS NULL")
+		Where("supersedes_id IS NULL").
+		OrderExpr("(deleted_at IS NULL) DESC, version DESC, id ASC").
+		Limit(1)
 
 	if branchID != nil {
 		q = q.Where("branch_id = ?", *branchID)
@@ -2715,11 +2808,46 @@ func (r *Repository) GetRelationshipHead(ctx context.Context, db bun.IDB, projec
 	return &rel, nil
 }
 
+// relationshipHeadExists reports whether any HEAD version — live or tombstoned —
+// already occupies the (project, branch, type, src, dst) relationship key.
+//
+// The two HEAD indexes treat a key as occupied by a live row only (00354), but
+// every writer of the version chains wants the older contract: a soft-deleted
+// edge is still the current version of its chain, and a create over it must
+// restore that chain rather than start a second one beside the tombstone.
+func (r *Repository) relationshipHeadExists(ctx context.Context, db bun.IDB, projectID uuid.UUID, branchID *uuid.UUID, relType string, srcID, dstID uuid.UUID) (bool, error) {
+	q := db.NewSelect().
+		Model((*GraphRelationship)(nil)).
+		ColumnExpr("1").
+		Where("project_id = ?", projectID).
+		Where("type = ?", relType).
+		Where("src_id = ?", srcID).
+		Where("dst_id = ?", dstID).
+		Where("supersedes_id IS NULL")
+
+	if branchID != nil {
+		q = q.Where("branch_id = ?", *branchID)
+	} else {
+		q = q.Where("branch_id IS NULL")
+	}
+
+	return q.Exists(ctx)
+}
+
 // CreateRelationship inserts a new relationship (version 1).
-// Uses INSERT ... ON CONFLICT DO NOTHING to avoid advisory lock contention.
-// Returns (created=true) if a new row was inserted, (created=false) if the HEAD
-// already existed (conflict on the partial unique index). The caller must
-// re-fetch HEAD when created=false to get the existing relationship.
+// Returns (created=true) if a new row was inserted, (created=false) if a HEAD
+// already occupied the key. The caller must re-fetch HEAD when created=false to
+// get the existing relationship.
+//
+// The insert keeps INSERT ... ON CONFLICT DO NOTHING, which arbitrates a
+// concurrent live insert without an advisory lock. Since 00354 the partial unique
+// indexes exempt tombstoned HEADs, so a conflict alone no longer proves a head
+// exists: a create over a soft-deleted edge would silently start a second version
+// chain beside the tombstone and the caller's restore path (which expects
+// created=false and versions the tombstone) would never run. The explicit
+// occupancy probe below restores that contract — one version chain per key, live
+// or not — while the relaxed index keeps the one state app writes never produce
+// (a tombstone next to a live head) available to the repair fold.
 func (r *Repository) CreateRelationship(ctx context.Context, tx bun.Tx, rel *GraphRelationship) (created bool, err error) {
 	// Set defaults
 	if rel.ID == uuid.Nil {
@@ -2736,13 +2864,25 @@ func (r *Repository) CreateRelationship(ctx context.Context, tx bun.Tx, rel *Gra
 		rel.Properties = make(map[string]any)
 	}
 
-	// ON CONFLICT DO NOTHING uses the partial unique indexes:
-	//   uq_graph_relationships_head_main   (project_id, type, src_id, dst_id)       WHERE supersedes_id IS NULL AND branch_id IS NULL
-	//   uq_graph_relationships_head_branch (project_id, branch_id, type, src_id, dst_id) WHERE supersedes_id IS NULL AND branch_id IS NOT NULL
-	// No advisory lock needed — the unique index makes the insert atomic.
+	// ON CONFLICT DO NOTHING uses the partial unique indexes (00354):
+	//   uq_graph_relationships_head_main   (project_id, type, src_id, dst_id)       WHERE supersedes_id IS NULL AND branch_id IS NULL AND deleted_at IS NULL
+	//   uq_graph_relationships_head_branch (project_id, branch_id, type, src_id, dst_id) WHERE supersedes_id IS NULL AND branch_id IS NOT NULL AND deleted_at IS NULL
+	// No advisory lock needed — a concurrent live insert conflicts and is handled
+	// by the caller's re-fetch.
 	// Use Returning("") to suppress bun's auto-generated RETURNING clause so that
 	// when ON CONFLICT DO NOTHING fires (0 rows returned), bun uses exec() path
 	// and returns rowsAffected=0 without error.
+	// A HEAD — live or tombstoned — owns the key. The relaxed indexes no longer
+	// make the tombstone a conflict, so probe for it explicitly (see the method
+	// comment); ON CONFLICT still arbitrates a concurrent live insert below.
+	occupied, err := r.relationshipHeadExists(ctx, tx, rel.ProjectID, rel.BranchID, rel.Type, rel.SrcID, rel.DstID)
+	if err != nil {
+		return false, fmt.Errorf("check relationship head: %w", err)
+	}
+	if occupied {
+		return false, nil
+	}
+
 	applyRelationshipWriteStampFromContext(ctx, rel)
 	res, insertErr := tx.NewInsert().Model(rel).On("CONFLICT DO NOTHING").Returning("").Exec(ctx)
 	if insertErr != nil {

@@ -13,6 +13,32 @@ import (
 
 var uuidRegexp = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
+// tokenIsRevoked reports whether a token listing entry is revoked. The list
+// endpoints expose revocation as isRevoked only: revokedAt is not part of the
+// list DTO, so testing RevokedAt alone silently treats every revoked token as
+// active.
+func tokenIsRevoked(t apitokens.APIToken) bool {
+	return t.IsRevoked || t.RevokedAt != nil
+}
+
+// tokenRevokedStatus renders a revoked token timestamp when the API supplies
+// one, and a plain marker when only isRevoked is known.
+func tokenRevokedStatus(t apitokens.APIToken) string {
+	if t.RevokedAt != nil {
+		return fmtTimePStr(t.RevokedAt)
+	}
+	return "yes"
+}
+
+// tokenListName returns the display name for a listing row, marking revoked
+// tokens so compact output still shows revocation.
+func tokenListName(t apitokens.APIToken) string {
+	if tokenIsRevoked(t) {
+		return t.Name + " (revoked)"
+	}
+	return t.Name
+}
+
 // tokenScope is a single API token scope with a human-readable description.
 type tokenScope struct {
 	Name        string
@@ -102,7 +128,7 @@ func resolveTokenIDForProject(ctx context.Context, c *apitokens.Client, projectI
 		return "", fmt.Errorf("failed to list tokens: %w", err)
 	}
 	for _, t := range result.Tokens {
-		if t.Name == nameOrID && t.RevokedAt == nil {
+		if t.Name == nameOrID && !tokenIsRevoked(t) {
 			return t.ID, nil
 		}
 	}
@@ -119,7 +145,7 @@ func resolveTokenIDForAccount(ctx context.Context, c *apitokens.Client, nameOrID
 		return "", fmt.Errorf("failed to list account tokens: %w", err)
 	}
 	for _, t := range result.Tokens {
-		if t.Name == nameOrID && t.RevokedAt == nil {
+		if t.Name == nameOrID && !tokenIsRevoked(t) {
 			return t.ID, nil
 		}
 	}
@@ -165,7 +191,7 @@ func resolveTokenArgOrPick(cmd *cobra.Command, c *client.Client, args []string, 
 
 	items := make([]PickerItem, 0, len(tokens))
 	for _, t := range tokens {
-		if t.RevokedAt != nil {
+		if tokenIsRevoked(t) {
 			continue
 		}
 		label := t.Name
@@ -202,9 +228,9 @@ var listTokensCmd = &cobra.Command{
 
 Without --project, lists account-level tokens. With --project, lists tokens
 for the specified project. Each token entry prints: Name, ID, Prefix, Type
-(account or project), Scopes, Created timestamp, and Revoked timestamp (if
-applicable). For project tokens, the full plaintext token value is also fetched
-and displayed — treat this output as sensitive.`,
+(account or project), Scopes, Created timestamp, and Revoked status (if
+applicable). Token values are never printed here; use 'memory tokens get
+<id> --show-secret' to reveal one explicitly.`,
 	RunE: runListTokens,
 }
 
@@ -253,9 +279,10 @@ var createTokenCmd = &cobra.Command{
 	Long: "Create a new API token.\n\n" +
 		"Without --project, creates an account-level token usable across all projects.\n" +
 		"With --project, creates a project-scoped token.\n\n" +
-		"On success, prints the full plaintext Token value prominently (this is the only\n" +
-		"time the full token is shown — save it immediately), followed by ID, Name, Type,\n" +
-		"Prefix, Scopes, and Created timestamp.\n\n" +
+		"On success, prints the full plaintext Token value prominently, followed by ID,\n" +
+		"Name, Type, Prefix, Scopes, and Created timestamp. Save the value immediately:\n" +
+		"account token values cannot be retrieved later, and a project token's value is\n" +
+		"re-printed only by 'memory tokens get <id> --show-secret'.\n\n" +
 		"Valid scopes: " + validScopesSummary() + ".\n" +
 		"Scopes are comma-separated. Use --scopes all to grant full admin access (admin:all).\n" +
 		"Run 'memory tokens scopes' for a description of each scope.",
@@ -268,7 +295,11 @@ var getTokenCmd = &cobra.Command{
 	Long: `Get details for a specific API token by its ID.
 
 Use --project to specify a project-scoped token; without it, looks up an
-account-level token.`,
+account-level token.
+
+The full token value is hidden by default. Pass --show-secret to print a
+project token's plaintext value; account token values are never retrievable
+after creation.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: runGetToken,
 }
@@ -377,14 +408,15 @@ Example:
 }
 
 var (
-	tokenProjectID    string
-	tokenName         string
-	tokenScopes       []string
-	updateTokenScopes []string
-	tokenListLimit    int
-	tokenListPage     int
-	tokenNamePrefix   string
-	tokenCleanupForce bool
+	tokenProjectID     string
+	tokenName          string
+	tokenScopes        []string
+	updateTokenScopes  []string
+	tokenListLimit     int
+	tokenListPage      int
+	tokenNamePrefix    string
+	tokenCleanupForce  bool
+	tokenGetShowSecret bool
 )
 
 func runListTokens(cmd *cobra.Command, args []string) error {
@@ -429,7 +461,7 @@ func runListTokens(cmd *cobra.Command, args []string) error {
 
 		if compact {
 			for _, t := range tokens {
-				fmt.Printf("%-40s  %s\n", t.Name, t.ID)
+				fmt.Printf("%-40s  %s\n", tokenListName(t), t.ID)
 			}
 			return nil
 		}
@@ -446,8 +478,8 @@ func runListTokens(cmd *cobra.Command, args []string) error {
 			fmt.Printf("   Type:    account\n")
 			fmt.Printf("   Scopes:  %s\n", strings.Join(t.Scopes, ", "))
 			fmt.Printf("   Created: %s\n", fmtTimeStr(t.CreatedAt))
-			if t.RevokedAt != nil {
-				fmt.Printf("   Revoked: %s\n", fmtTimePStr(t.RevokedAt))
+			if tokenIsRevoked(t) {
+				fmt.Printf("   Revoked: %s\n", tokenRevokedStatus(t))
 			}
 			fmt.Println()
 		}
@@ -480,7 +512,7 @@ func runListTokens(cmd *cobra.Command, args []string) error {
 
 	if compact {
 		for _, t := range tokens {
-			fmt.Printf("%-40s  %s\n", t.Name, t.ID)
+			fmt.Printf("%-40s  %s\n", tokenListName(t), t.ID)
 		}
 		return nil
 	}
@@ -494,18 +526,11 @@ func runListTokens(cmd *cobra.Command, args []string) error {
 		fmt.Printf("%d. %s\n", i+1, t.Name)
 		fmt.Printf("   ID:      %s\n", t.ID)
 		fmt.Printf("   Prefix:  %s\n", t.Prefix)
-
-		// Fetch full token value via individual GET
-		fullToken, getErr := c.SDK.APITokens.Get(context.Background(), projectID, t.ID)
-		if getErr == nil && fullToken.Token != "" {
-			fmt.Printf("   Token:   %s\n", fullToken.Token)
-		}
-
 		fmt.Printf("   Type:    project\n")
 		fmt.Printf("   Scopes:  %s\n", strings.Join(t.Scopes, ", "))
 		fmt.Printf("   Created: %s\n", fmtTimeStr(t.CreatedAt))
-		if t.RevokedAt != nil {
-			fmt.Printf("   Revoked: %s\n", fmtTimePStr(t.RevokedAt))
+		if tokenIsRevoked(t) {
+			fmt.Printf("   Revoked: %s\n", tokenRevokedStatus(t))
 		}
 		fmt.Println()
 	}
@@ -651,7 +676,7 @@ func runCreateToken(cmd *cobra.Command, args []string) error {
 	fmt.Printf("  Scopes:  %s\n", strings.Join(result.Scopes, ", "))
 	fmt.Printf("  Created: %s\n", fmtTimeStr(result.CreatedAt))
 	fmt.Println()
-	fmt.Println("  Retrieve this token later: memory tokens get " + result.ID)
+	fmt.Println("  Retrieve this token later: memory tokens get " + result.ID + " --show-secret")
 	fmt.Println()
 
 	return nil
@@ -711,6 +736,24 @@ func runUpdateScopes(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// printTokenValue prints the plaintext token only when --show-secret was
+// passed. Account tokens never carry a value; for other tokens the hidden
+// case names the flag instead of leaving the user wondering.
+func printTokenValue(token *apitokens.APIToken, showSecret bool) {
+	if showSecret {
+		if token.Token != "" {
+			fmt.Println()
+			fmt.Println("  ------------------------------------------------------------")
+			fmt.Printf("  Token:   %s\n", token.Token)
+			fmt.Println("  ------------------------------------------------------------")
+		}
+		return
+	}
+	if token.Token != "" {
+		fmt.Println("  (full token value hidden — re-run with --show-secret to print it)")
+	}
+}
+
 func runGetToken(cmd *cobra.Command, args []string) error {
 	account := tokenProjectID == ""
 
@@ -749,16 +792,11 @@ func runGetToken(cmd *cobra.Command, args []string) error {
 		fmt.Printf("  ID:      %s\n", token.ID)
 		fmt.Printf("  Prefix:  %s\n", token.Prefix)
 		fmt.Printf("  Type:    account\n")
-		if token.Token != "" {
-			fmt.Println()
-			fmt.Println("  ------------------------------------------------------------")
-			fmt.Printf("  Token:   %s\n", token.Token)
-			fmt.Println("  ------------------------------------------------------------")
-		}
+		printTokenValue(token, tokenGetShowSecret)
 		fmt.Printf("  Scopes:  %s\n", strings.Join(token.Scopes, ", "))
 		fmt.Printf("  Created: %s\n", fmtTimeStr(token.CreatedAt))
-		if token.RevokedAt != nil {
-			fmt.Printf("  Revoked: %s\n", fmtTimePStr(token.RevokedAt))
+		if tokenIsRevoked(*token) {
+			fmt.Printf("  Revoked: %s\n", tokenRevokedStatus(*token))
 		}
 		return nil
 	}
@@ -773,16 +811,11 @@ func runGetToken(cmd *cobra.Command, args []string) error {
 	fmt.Printf("  ID:      %s\n", token.ID)
 	fmt.Printf("  Prefix:  %s\n", token.Prefix)
 	fmt.Printf("  Type:    project\n")
-	if token.Token != "" {
-		fmt.Println()
-		fmt.Println("  ------------------------------------------------------------")
-		fmt.Printf("  Token:   %s\n", token.Token)
-		fmt.Println("  ------------------------------------------------------------")
-	}
+	printTokenValue(token, tokenGetShowSecret)
 	fmt.Printf("  Scopes:  %s\n", strings.Join(token.Scopes, ", "))
 	fmt.Printf("  Created: %s\n", fmtTimeStr(token.CreatedAt))
-	if token.RevokedAt != nil {
-		fmt.Printf("  Revoked: %s\n", fmtTimePStr(token.RevokedAt))
+	if tokenIsRevoked(*token) {
+		fmt.Printf("  Revoked: %s\n", tokenRevokedStatus(*token))
 	}
 
 	return nil
@@ -921,6 +954,8 @@ func init() {
 	createTokenCmd.Flags().StringVar(&tokenName, "name", "", "Token name (required)")
 	createTokenCmd.Flags().StringSliceVar(&tokenScopes, "scopes", nil, "Comma-separated scopes or presets (read, write; e.g. --scopes read,write). Default: read. Use --scopes all for full admin access.")
 	_ = createTokenCmd.MarkFlagRequired("name")
+
+	getTokenCmd.Flags().BoolVar(&tokenGetShowSecret, "show-secret", false, "Print the full token value (project-scoped tokens; hidden by default)")
 
 	updateScopesCmd.Flags().StringSliceVar(&updateTokenScopes, "scopes", nil, "Comma-separated scopes or presets (read, write; e.g. --scopes read,write). Use --scopes all for full admin access.")
 

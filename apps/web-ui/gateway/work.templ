@@ -592,9 +592,6 @@ templ ruleTransitionsCell(r AgentObjectRule) {
 }
 
 templ ruleActionsBadges(r AgentObjectRule) {
-	if r.Review != nil {
-		@ui.Badge(ui.BadgeProps{Label: "review", Variant: ui.BadgeWarning, Size: ui.BadgeSizeXS})
-	}
 	if ruleAllows(r.CanCreate) {
 		@ui.Badge(ui.BadgeProps{Label: "C", Variant: ui.BadgeSuccess, Size: ui.BadgeSizeXS})
 	}
@@ -702,30 +699,9 @@ templ WorkRulePage(data workRuleFormData) {
 				@form.FormControl("work-rule-triggers", "Triggers", form.LabelAbove, "One per line: status | prompt. The prompt becomes the run's user message.", "", nil) {
 					<textarea id="work-rule-triggers" name="ruleTriggers" rows="4" placeholder="ready | Claim this item and do the work." class="textarea w-full">{ ruleTriggersText(data.Rule) }</textarea>
 				}
-
-				<div class="rounded-box border border-base-content/10 p-3" x-data={ reviewToggleData(data.Rule) }>
-					<label class="flex items-start gap-2 text-sm">
-						<input type="hidden" name="ruleReview" value="false"/>
-						<input type="checkbox" name="ruleReview" value="true" checked?={ data.Rule.Review != nil } x-model="review" class="checkbox checkbox-sm mt-0.5"/>
-						<span>
-							<span class="font-medium">Reviews another object type</span>
-							<span class="text-muted block text-xs">This rule registers the agent as a reviewer: it is offered as a reviewer for every matching object, and each lane it is given is an item of this rule's object type.</span>
-						</span>
-					</label>
-					<div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2" x-show="review" x-cloak style="display: none">
-						@form.FormControl("work-rule-review-subject", "Reviewed object type", form.LabelAbove, "The parent object reviewers are selected for, e.g. a pull request.", "", nil) {
-							<select id="work-rule-review-subject" name="ruleReviewSubjectType" class="select w-full">
-								<option value="">Choose a type…</option>
-								for _, t := range reviewSubjectTypeOptions(data.ObjectTypes, data.Rule) {
-									<option value={ t } selected?={ data.Rule.Review != nil && data.Rule.Review.SubjectType == t }>{ t }</option>
-								}
-							</select>
-						}
-						@form.FormControl("work-rule-review-match", "Review conditions", form.LabelAbove, "Optional. One per line: property operator value. Every line must hold.", "", nil) {
-							<textarea id="work-rule-review-match" name="ruleReviewMatch" rows="3" placeholder="status equals ready" class="textarea w-full font-mono text-xs">{ reviewMatchText(data.Rule) }</textarea>
-						}
-					</div>
-				</div>
+				@form.FormControl("work-rule-match", "Conditions", form.LabelAbove, "Optional. Only objects that satisfy every condition are picked up. One per line: property operator value.", "", nil) {
+					<textarea id="work-rule-match" name="ruleMatch" rows="3" placeholder="severity equals high" class="textarea w-full font-mono text-xs">{ ruleMatchText(data.Rule) }</textarea>
+				}
 
 				@form.FormControl("work-rule-invocation", "Invocation JSON", form.LabelAbove, "Optional model, context, env allowlist and credential request for this rule's triggers.", "", nil) {
 					<textarea id="work-rule-invocation" name={ ruleInvocationFieldName(data.Rule, data.SelectedType) } rows="4" placeholder='{"model":"provider/model","credential":{"kind":"github_app","permissions":{"contents":"write"}}}' class="textarea w-full font-mono text-xs">{ ruleInvocationText(data.Rule) }</textarea>

@@ -193,6 +193,113 @@ func TestRequireSessionTamperedCookieRedirects(t *testing.T) {
 	}
 }
 
+// --- authLogin (sign-in entry point) ---
+
+// TestAuthLoginRedirectsStraightToOIDC asserts /auth/login no longer renders an
+// interstitial in session mode: it 302s into the OIDC redirect, carrying a
+// post-login return path when one was supplied, and dropping one that is not a
+// local path.
+func TestAuthLoginRedirectsStraightToOIDC(t *testing.T) {
+	cases := []struct{ name, target, want string }{
+		{"no return path", "/auth/login", "/auth/start"},
+		{"local return path forwarded", "/auth/login?return_to=%2Fagents", "/auth/start?return_to=%2Fagents"},
+		{"absolute return path dropped", "/auth/login?return_to=https%3A%2F%2Fevil.example", "/auth/start"},
+		{"auth route return path dropped", "/auth/login?return_to=%2Fauth%2Flogout", "/auth/start"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Server{cfg: sessionCfg(), memory: &fakeMemory{}}
+			e := echo.New()
+			e.GET("/auth/login", s.authLogin)
+
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.target, nil))
+
+			if rec.Code != http.StatusFound {
+				t.Fatalf("status = %d, want 302", rec.Code)
+			}
+			if loc := rec.Header().Get("Location"); loc != tc.want {
+				t.Errorf("Location = %q, want %q", loc, tc.want)
+			}
+		})
+	}
+}
+
+// TestAuthLoginManualRendersCard asserts the manual fallback still renders the
+// standalone card, so a user whose automatic redirect keeps failing has a
+// deliberate retry surface (/auth/login?manual=1, linked from the error page).
+func TestAuthLoginManualRendersCard(t *testing.T) {
+	s := &Server{cfg: sessionCfg(), memory: &fakeMemory{}}
+	e := echo.New()
+	e.GET("/auth/login", s.authLogin)
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/auth/login?manual=1", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "Sign in to Memory") {
+		t.Error("manual sign-in page did not render the sign-in card")
+	}
+	if !strings.Contains(body, `href="/auth/start"`) {
+		t.Error("manual sign-in page lost its /auth/start action")
+	}
+}
+
+// TestAuthLoginHTMXUsesRedirectHeader asserts an htmx request is not answered
+// with a 302: /auth/login→/auth/start→IdP is cross-origin, so a followed
+// redirect reaches htmx as a CORS/network error and its swap guard never runs.
+// HX-Redirect (200) makes htmx do a full-page navigation instead, so an
+// in-place request whose session expired still lands on the sign-in page.
+func TestAuthLoginHTMXUsesRedirectHeader(t *testing.T) {
+	s := &Server{cfg: sessionCfg(), memory: &fakeMemory{}}
+	e := echo.New()
+	e.GET("/auth/login", s.authLogin)
+
+	req := httptest.NewRequest(http.MethodGet, "/auth/login?return_to=%2Fagents", nil)
+	req.Header.Set("HX-Request", "true")
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (HX-Redirect, not a 302)", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); loc != "" {
+		t.Errorf("Location = %q, want empty for an htmx request", loc)
+	}
+	if got := rec.Header().Get("HX-Redirect"); got != "/auth/start?return_to=%2Fagents" {
+		t.Errorf("HX-Redirect = %q, want /auth/start?return_to=%%2Fagents", got)
+	}
+}
+
+// TestOIDCErrorPageOffersBothRetries asserts the failure page links to a direct
+// retry (/auth/start) and the manual fallback (?manual=1), and that the message
+// stays HTML-escaped.
+func TestOIDCErrorPageOffersBothRetries(t *testing.T) {
+	e := echo.New()
+	rec := httptest.NewRecorder()
+	c := e.NewContext(httptest.NewRequest(http.MethodGet, "/auth/callback", nil), rec)
+
+	if err := oidcErrorPage(c, http.StatusBadRequest, `<script>"boom"</script>`); err != nil {
+		t.Fatal(err)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`href="/auth/start"`,
+		`href="/auth/login?manual=1"`,
+		"&lt;script&gt;",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("error page missing %q", want)
+		}
+	}
+	if strings.Contains(body, "<script>") {
+		t.Error("error page did not escape the message")
+	}
+}
+
 // requireSession is a no-op outside session mode (dev UI stays open).
 func TestRequireSessionDevModeOpen(t *testing.T) {
 	for _, mode := range []string{"", "dev"} {
@@ -647,8 +754,8 @@ func TestAuthLogoutClearsSession(t *testing.T) {
 	addSessionCookie(t, req, "test-secret", testSessionClaims())
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/" {
-		t.Fatalf("logout = %d (Location %q), want 302 /", rec.Code, rec.Header().Get("Location"))
+	if got, want := rec.Header().Get("Location"), "/auth/login?manual=1"; rec.Code != http.StatusFound || got != want {
+		t.Fatalf("logout = %d (Location %q), want 302 %s (#2107: no bounce back into the IdP)", rec.Code, got, want)
 	}
 	if ck := findCookie(rec, sessionCookieName); ck == nil || ck.MaxAge >= 0 {
 		t.Errorf("session cookie should be cleared on logout, got %+v", ck)

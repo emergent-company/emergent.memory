@@ -117,7 +117,7 @@ func TestNormalizeRelationshipTypesMatchesPluralEndpoints(t *testing.T) {
 // silently overwriting the earlier one.
 func TestRelationshipsToSchemasUnionsCollidingPairs(t *testing.T) {
 	svc := &Service{log: quietLogger()}
-	schemas := svc.relationshipsToSchemas([]DiscoveredRelationship{
+	schemas, _ := svc.relationshipsToSchemas([]DiscoveredRelationship{
 		{SourceType: "Movie", TargetType: "Person", RelationType: "featured_actor", Description: "actor in film"},
 		{SourceType: "TVSeries", TargetType: "Person", RelationType: "featured_actor", Description: "ignored"},
 		{SourceType: "Movie", TargetType: "Person", RelationType: "featured_actor"},

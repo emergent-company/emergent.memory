@@ -735,6 +735,11 @@ type ExecuteRequest struct {
 	ProjectID       string
 	OrgID           string
 	UserMessage     string
+	// PersistedUserMessage is the user turn the run's transcript records, when
+	// it differs from the model input. The chat handler sets it to the typed
+	// turn because UserMessage also carries the prior-context continuity
+	// preamble; empty means persist UserMessage, as every other surface does.
+	PersistedUserMessage string
 	// RejectMessage carries an optional human-written reason attached to a
 	// tool-policy rejection, surfaced to the agent in the rejected result.
 	RejectMessage string
@@ -5223,8 +5228,9 @@ func (ae *AgentExecutor) runPipeline(
 		ae.persistMessage(dbCtx, run.ID, "system", instruction, initialSteps)
 	}
 
-	// Persist the user message
-	ae.persistMessage(dbCtx, run.ID, "user", req.UserMessage, initialSteps)
+	// Persist the user message. The transcript records the person's turn, not
+	// the model-input scaffolding a caller may have wrapped around it.
+	ae.persistMessage(dbCtx, run.ID, "user", transcriptUserText(req), initialSteps)
 
 	// Run the agent with MALFORMED_FUNCTION_CALL retry logic.
 	// When the LLM emits a malformed function call we inject a recovery turn

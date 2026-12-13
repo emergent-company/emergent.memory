@@ -241,6 +241,45 @@ forks set the secret instead of editing tracked files.
 **Fail-fast:** if `MEMORY_MAC_HOST` / `MEMORY_MAC_PATH` are unset, the scripts
 exit non-zero with an actionable message — there is no built-in default target.
 
+### The chat dev loop
+
+Chat behaviour depends on *when* a socket dies, which a real deployment cannot
+be told to do. `tools/chatsim.py` is a stand-in for the gateway's chat surface
+(`POST /api/chat`, the conversation events stream, and the endpoints the app
+boots with) whose failure behaviour is a value you can set:
+
+```sh
+cd apps/web-ui
+
+# Build, install, launch, and stream the app's chat log. Starts chatsim on the
+# Mac if it is not already running the file you just synced.
+tools/ios-debug-mac.sh sim                         # healthy
+tools/ios-debug-mac.sh sim --scenario drop-after-3 # three tokens, then a close
+tools/ios-debug-mac.sh sim --scenario sleep-45     # 45 s of silence, then a reset
+tools/ios-debug-mac.sh sim --list-scenarios        # what else there is
+tools/ios-debug-mac.sh sim --base https://… --token emt_…  # a real instance instead
+
+# The same scenarios as assertions, over a real socket, in the test host.
+tools/ios-debug-mac.sh test VoiceAgentTests/ChatSimIntegrationTests --chatsim
+```
+
+`sim` seeds the connection through the app's legacy single-connection path, so
+it needs no build flag: `simctl launch` passes `-alfred.apiBaseURL` and
+`-alfred.apiKey`, and `MemoryProjectStore` synthesizes the connection on first
+launch. It uninstalls first for that reason — the migration persists, so
+reinstalling over a stored project list would ignore the new base.
+
+Scenarios live in `python3 apps/ios/tools/chatsim.py --list`; each one is JSON,
+and `POST /__scenario` swaps it without restarting the server or rebuilding the
+app (~2 s), which is what makes tuning a drop cheap. `tools/ios-debug-mac.sh
+timeline` prints what the server actually sent, frame by frame, next to the
+app's own `chat` log category.
+
+The server refuses a scenario it cannot apply (an unknown mode, a body that is
+not an object) rather than falling back to `healthy`, and `sim` restarts a
+chatsim process that is not running the script on disk: both failures would
+otherwise look like app bugs.
+
 ### TestFlight releases
 
 Pushing a `vX.Y.Z` tag runs `.github/workflows/ios-release.yml` (archive →

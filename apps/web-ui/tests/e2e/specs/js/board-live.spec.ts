@@ -369,10 +369,13 @@ test.describe('work board live refresh (htmx hx-sse + <hx-partial> frames)', () 
     expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
   });
 
-  // A board tab is left open for hours, so the session behind it expiring is the
-  // most likely failure a drop meets. requireSession answers 302 to /auth/login,
-  // fetch follows it, and htmx sees the sign-in page at 200 — a status test
-  // cannot see that, and morphing a login page into #work-board deletes the
+  // A board tab is left open for hours, so a session behind it expiring is the
+  // most likely failure a drop meets. The gateway now answers an htmx request
+  // whose session is gone with 200 + HX-Redirect (covered by
+  // TestAuthLoginHTMXUsesRedirectHeader), so the browser navigates before a
+  // swap. This spec models the remaining shape — something (a proxy, a stale
+  // service worker) returns a full HTML page at 200 — where a status test
+  // cannot see it and morphing a login page into #work-board would delete the
   // board. The body is the test: no board markup, no swap.
   test('an expired session during a drop does not put the sign-in page in the board', async ({ page }) => {
     const errors: string[] = [];
@@ -391,8 +394,9 @@ test.describe('work board live refresh (htmx hx-sse + <hx-partial> frames)', () 
   <script src="/app.js"></script>
 </body></html>`;
 
-    // What the gateway serves once the session is gone: a full page at 200,
-    // because the 302 that produced it is invisible to htmx.
+    // What a proxy (or stale cache) serves instead of the frame: a full page at
+    // 200. The gateway itself sends HX-Redirect for this case, so this mock
+    // stands in for the third party, not the gateway.
     const SIGN_IN_PAGE = '<!doctype html><html><body>SIGN IN PAGE</body></html>';
 
     let refreshes = 0;

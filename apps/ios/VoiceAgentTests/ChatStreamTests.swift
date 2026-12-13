@@ -202,3 +202,64 @@ struct ChatStreamFrameDecoderTests {
         ]))
     }
 }
+
+/// The transport-side half of the SSE contract: the parser above is only
+/// reachable if the reader hands it the blank separator line, and
+/// `AsyncSequence.lines` does not (it returns `nil` from an empty buffer, so an
+/// empty line is dropped or ends the sequence).
+struct SSELineReaderTests {
+    private func lines(_ body: String) async throws -> [String] {
+        let bytes = AsyncStream<UInt8> { continuation in
+            for byte in Array(body.utf8) {
+                continuation.yield(byte)
+            }
+            continuation.finish()
+        }
+        var found: [String] = []
+        for try await line in SSELineReader.lines(bytes) {
+            found.append(line)
+        }
+        return found
+    }
+
+    @Test func keepsTheEmptyLineThatEndsAnEvent() async throws {
+        let received = try await lines("data: a\n\ndata: b\n\n")
+        #expect(received == ["data: a", "", "data: b", ""])
+    }
+
+    @Test func treatsCRLFAsOneTerminator() async throws {
+        let received = try await lines("data: a\r\n\r\ndata: b\r\n\r\n")
+        #expect(received == ["data: a", "", "data: b", ""])
+    }
+
+    @Test func splitsOnALoneCarriageReturn() async throws {
+        let received = try await lines("data: a\r\r")
+        #expect(received == ["data: a", ""])
+    }
+
+    @Test func flushesATrailingLineWithNoTerminator() async throws {
+        let received = try await lines("data: a\n\ndata: b")
+        #expect(received == ["data: a", "", "data: b"])
+    }
+
+    /// End to end through the parser: the frame the gateway sends must decode
+    /// when it arrives as a real byte stream, not just as a hand-split payload.
+    @Test func framesReachTheDecoderThroughTheReader() async throws {
+        let body = "data: \(ChatStreamFixtures.tokenA)\n\ndata: \(ChatStreamFixtures.done)\n\n"
+        let bytes = AsyncStream<UInt8> { continuation in
+            for byte in Array(body.utf8) {
+                continuation.yield(byte)
+            }
+            continuation.finish()
+        }
+        var parser = SSEFrameParser()
+        var events: [ChatStreamEvent] = []
+        for try await line in SSELineReader.lines(bytes) {
+            guard let payload = parser.consume(line) else { continue }
+            if let event = ChatStreamFrameDecoder.decode(payload, fallbackToolID: { "t" }) {
+                events.append(event)
+            }
+        }
+        #expect(events == [.text("Hello"), .done])
+    }
+}

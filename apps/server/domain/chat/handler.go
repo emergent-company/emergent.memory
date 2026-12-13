@@ -41,6 +41,7 @@ import (
 	"github.com/emergent-company/emergent.memory/pkg/modelref"
 	"github.com/emergent-company/emergent.memory/pkg/sse"
 	"github.com/emergent-company/emergent.memory/pkg/tracing"
+	"github.com/emergent-company/emergent.memory/pkg/xberg"
 )
 
 // errNoProviderMsg is the user-facing message returned when no LLM provider
@@ -552,33 +553,6 @@ func conversationItemText(it *agents.ConversationHistoryItem) string {
 	return text
 }
 
-// conversationHistoryPrefix and conversationCurrentMarker delimit the prompt
-// that streamAgentChat constructs for a multi-turn agent chat: prior turns are
-// summarised under the first marker and the raw current user turn follows the
-// second (see streamAgentChat's "Prior conversation context" builder).
-const (
-	conversationHistoryPrefix = "## Prior conversation context\n"
-	conversationCurrentMarker = "## Current user message\n"
-)
-
-// conversationRunUserText normalizes a run-scoped user message's persisted text
-// back to the raw user turn.
-//
-// The executor persists req.UserMessage verbatim (executor.go persistMessage),
-// while streamAgentChat feeds it a history-augmented prompt on every turn after
-// the first. Matching raw chat rows against the normalized suffix is what makes
-// the transcript dedupe effective; the raw text and the once-augmented text are
-// otherwise never equal.
-func conversationRunUserText(content string) string {
-	if !strings.HasPrefix(content, conversationHistoryPrefix) {
-		return content
-	}
-	if i := strings.LastIndex(content, conversationCurrentMarker); i >= 0 {
-		return content[i+len(conversationCurrentMarker):]
-	}
-	return content
-}
-
 // mergeConversationUserMessages splices a conversation's stored kb.chat_messages
 // user rows into the run-based timeline returned by GetConversationFullHistory.
 //
@@ -586,17 +560,24 @@ func conversationRunUserText(content string) string {
 // calls, run_end, and run_end.CreatedAt is the run's *start* time. Re-sorting the
 // combined slice by CreatedAt would therefore hoist every run_end above its own
 // run's messages, so run items keep their emitted relative order and stored rows
-// are only inserted at run boundaries (see conversationRunUserText's callers).
+// are only inserted at run boundaries.
 //
 // Dedupe rule: an agent turn is written twice — once to kb.chat_messages (raw
-// text, earlier) and once to kb.agent_run_messages (persisted req.UserMessage,
-// later, history-augmented on multi-turn chats). A stored user row is treated as
-// a duplicate only when an unmatched run-scoped user message with the same raw
-// text exists. Matching by nearest-preceding timestamp (the chat row is written
-// before the run starts) keeps counts correct: extra identical rows without a
-// run counterpart are still emitted, and two identical turns each matched by
-// their own run are both suppressed.
+// text, earlier) and once to kb.agent_run_messages (the executor's user turn,
+// later, history-augmented on records written before PersistedUserMessage
+// existed). GetConversationFullHistory already normalizes a run user turn back
+// to the person's text; a stored row is a duplicate only when an unmatched
+// run-scoped user message carries the same text. Matching by nearest-preceding
+// timestamp (the chat row is written before the run starts) keeps counts
+// correct: extra identical rows without a run counterpart are still emitted,
+// and two identical turns each matched by their own run are both suppressed.
 func mergeConversationUserMessages(runItems []*agents.ConversationHistoryItem, msgs []Message) []*agents.ConversationHistoryItem {
+	// A run user turn is compared with a raw stored row, so normalize it once
+	// here: the repository already does so for every read, and this keeps the
+	// dedupe and the emitted item correct for a caller that splices older items.
+	for _, it := range runItems {
+		agents.NormalizeChatUserItem(it)
+	}
 	if len(msgs) == 0 {
 		return runItems
 	}
@@ -630,7 +611,7 @@ func mergeConversationUserMessages(runItems []*agents.ConversationHistoryItem, m
 		if it == nil || it.Kind != "message" || it.Role != RoleUser {
 			continue
 		}
-		runText := conversationRunUserText(conversationItemText(it))
+		runText := conversationItemText(it)
 		best := -1
 		for i := range stored {
 			if stored[i].matched || stored[i].msg.Content != runText {
@@ -1575,7 +1556,7 @@ func (h *Handler) streamAgentChat(ctx context.Context, conv *Conversation, messa
 	}
 	if len(priorHistory) > 0 {
 		var historyBuf strings.Builder
-		historyBuf.WriteString("## Prior conversation context\n")
+		historyBuf.WriteString(agents.ChatHistoryPrefix)
 		for _, msg := range priorHistory {
 			historyBuf.WriteString(msg.Role)
 			historyBuf.WriteString(": ")
@@ -1586,7 +1567,7 @@ func (h *Handler) streamAgentChat(ctx context.Context, conv *Conversation, messa
 			historyBuf.WriteString(content)
 			historyBuf.WriteString("\n\n")
 		}
-		historyBuf.WriteString("## Current user message\n")
+		historyBuf.WriteString(agents.ChatCurrentMarker)
 		historyBuf.WriteString(message)
 		userMessage = historyBuf.String()
 	}
@@ -1720,6 +1701,7 @@ func (h *Handler) streamAgentChat(ctx context.Context, conv *Conversation, messa
 			OrgID:                orgID,
 			UserID:               userID, // propagate for ask_user notifications
 			UserMessage:          userMessage,
+			PersistedUserMessage: message, // the transcript records the typed turn, not the preamble
 			StreamCallback:       streamCallback,
 			AuthToken:            authToken,
 			EphemeralTokenID:     ephemeralTokenID,
@@ -2125,10 +2107,13 @@ func (h *Handler) resumeForAnswer(ctx context.Context, sseWriter *sse.Writer, co
 		ProjectID:       user.ProjectID,
 		OrgID:           user.OrgID,
 		UserMessage:     userMessage,
-		UserID:          user.ID,
-		StreamCallback:  streamCallback,
-		RenderA2UI:      true, // chat SSE resume renders A2UI surfaces (StreamEventA2UI)
-		PreCreatedRun:   preCreated,
+		// The transcript records the person's answer, not the "Previously you
+		// asked …" framing the model reads.
+		PersistedUserMessage: message,
+		UserID:               user.ID,
+		StreamCallback:       streamCallback,
+		RenderA2UI:           true, // chat SSE resume renders A2UI surfaces (StreamEventA2UI)
+		PreCreatedRun:        preCreated,
 	})
 	if err != nil {
 		h.log.Error("failed to resume run after chat answer",
@@ -2759,6 +2744,15 @@ func rememberFileText(content *string, guide string) (text string, fromGuide boo
 	return trimmedGuide, trimmedGuide != ""
 }
 
+// rememberFailedImageFallsBack reports whether a failed conversion may still be
+// remembered from the caller's comment. It answers yes only for an image with a
+// non-empty guide: a photo has content even when OCR finds no text, and the
+// comment is that content (#2083). Any other file that failed to convert has
+// nothing to remember, so it keeps its 422.
+func rememberFailedImageFallsBack(mimeType, filename, guide string) bool {
+	return strings.TrimSpace(guide) != "" && xberg.IsImageFile(mimeType, filename)
+}
+
 // rememberForgetRuntimeAgent resolves the kb.agents row a Remember/Forget run
 // executes as. The definition owns at most ONE runtime row — migration 00303's
 // (project_id, agent_definition_id) partial unique index — so every one of the
@@ -3200,9 +3194,9 @@ const (
 // at all) with cancelled=false: completed and failed are terminal, and a spent
 // budget or an unreadable document leaves the caller to decide what a missing
 // conversion means for the request, exactly as before.
-func (h *Handler) awaitConversion(ctx context.Context, projectID, documentID string) (status string, cancelled bool) {
+func (h *Handler) awaitConversion(ctx context.Context, projectID, documentID string) (status, mimeType string, cancelled bool) {
 	if ctx.Err() != nil {
-		return "", true
+		return "", "", true
 	}
 
 	timeout := time.NewTimer(conversionPollTimeout)
@@ -3214,23 +3208,26 @@ func (h *Handler) awaitConversion(ctx context.Context, projectID, documentID str
 		doc, err := h.docSvc.GetByID(ctx, projectID, documentID)
 		if err != nil {
 			if ctx.Err() != nil {
-				return "", true
+				return "", "", true
 			}
 			// Proceed anyway: GetContent below reports whether text is available.
-			return "", false
+			return "", "", false
+		}
+		if doc.MimeType != nil {
+			mimeType = *doc.MimeType
 		}
 		if doc.ConversionStatus != nil {
 			status = *doc.ConversionStatus
 		}
 		if status == conversionStatusCompleted || status == conversionStatusFailed {
-			return status, false
+			return status, mimeType, false
 		}
 
 		select {
 		case <-ctx.Done():
-			return "", true
+			return "", "", true
 		case <-timeout.C:
-			return "", false // budget spent: fall through to the content check
+			return "", "", false // budget spent: fall through to the content check
 		case <-ticker.C:
 		}
 	}
@@ -3369,8 +3366,12 @@ func (h *Handler) RememberFile(c *echo.Context) error {
 
 	// Wait for conversion completion (max 120s, 2s interval).
 	// Duplicate documents are already converted — skip waiting.
+	// documentMimeType is the stored type of the upload, used below to explain a
+	// failure in the terms of the file the caller sent.
+	var documentMimeType string
 	if !uploadResult.IsDuplicate && h.docSvc != nil {
-		conversionStatus, cancelled := h.awaitConversion(ctx, projectID, documentID)
+		conversionStatus, mimeType, cancelled := h.awaitConversion(ctx, projectID, documentID)
+		documentMimeType = mimeType
 		if cancelled {
 			// The client went away (or the server is shutting down) while the
 			// parser was still working. Nobody is left to answer: this is a
@@ -3382,8 +3383,29 @@ func (h *Handler) RememberFile(c *echo.Context) error {
 			return nil
 		}
 		if conversionStatus == conversionStatusFailed {
-			return apperror.New(http.StatusUnprocessableEntity, "conversion_failed",
-				"File could not be converted to text. Check that the file type is supported.")
+			// An image the parser could not read is still a capture the caller
+			// meant to keep, and their comment is its text: a photo of a whiteboard
+			// or a wall has no OCR text to find. Proceeding with the guide keeps
+			// that description instead of answering 422 after the upload was
+			// already stored (#2083). A document with no comment has nothing left
+			// to remember, so it still fails with the real reason.
+			if !rememberFailedImageFallsBack(documentMimeType, fh.Filename, req.Guide) {
+				name := strings.TrimSpace(fh.Filename)
+				if name == "" {
+					name = "The file"
+				}
+				return apperror.New(http.StatusUnprocessableEntity, "conversion_failed",
+					fmt.Sprintf("%s could not be converted to text. Check that the file type is supported.", name))
+			}
+			detail := ""
+			if doc, docErr := h.docSvc.GetByID(ctx, projectID, documentID); docErr == nil && doc.ConversionError != nil {
+				detail = *doc.ConversionError
+			}
+			h.log.Warn("remember/file: conversion failed; remembering the supplied comment instead",
+				slog.String("document_id", documentID),
+				slog.String("filename", fh.Filename),
+				slog.String("error", detail),
+			)
 		}
 	}
 
@@ -3411,6 +3433,14 @@ func (h *Handler) RememberFile(c *echo.Context) error {
 			if contentErr != nil {
 				return apperror.New(http.StatusServiceUnavailable, "conversion_unavailable",
 					"The uploaded file could not be read yet. Retry in a moment.")
+			}
+			if xberg.IsImageFile(documentMimeType, fh.Filename) {
+				name := strings.TrimSpace(fh.Filename)
+				if name == "" {
+					name = "The image"
+				}
+				return apperror.New(http.StatusUnprocessableEntity, "no_content",
+					fmt.Sprintf("%s is an image with no readable text. Add a comment describing what it shows, or upload a larger, clearer copy.", name))
 			}
 			return apperror.New(http.StatusUnprocessableEntity, "no_content",
 				"File was uploaded but no text content could be extracted. "+

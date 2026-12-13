@@ -1637,7 +1637,16 @@ templ objectViewRow(row objectViewItem, typeUIByType map[string]typeUI, showDire
 				for _, fact := range row.Facts {
 					<div class="min-w-0">
 						<dt class="text-muted-faint truncate text-[11px]">{ fact.Label }</dt>
-						<dd class="truncate text-xs" title={ fact.Value }>{ fact.Value }</dd>
+						<dd class="truncate text-xs" title={ fact.Value }>
+							if fact.URL != "" {
+								<a href={ templ.URL(fact.URL) } target="_blank" rel="noopener noreferrer" class="link link-hover inline-flex max-w-full min-w-0 items-center gap-1" data-preview-url-link>
+									@ui.IconSpan("lucide--link", "size-3 shrink-0")
+									<span class="min-w-0 truncate">{ fact.Value }</span>
+								</a>
+							} else {
+								{ fact.Value }
+							}
+						</dd>
 					</div>
 				}
 			</dl>

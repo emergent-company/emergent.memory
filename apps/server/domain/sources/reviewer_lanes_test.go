@@ -70,6 +70,7 @@ func TestEnsureReviewLanesUpdatesLaneOnNewHead(t *testing.T) {
 	p.PullRequest.Number = number
 	p.PullRequest.Title = "PR"
 	p.PullRequest.Head.SHA = newHead
+	p.PullRequest.User = githubapp.WebhookUser{Login: "octocat", Type: "User"}
 	gate := &ReviewGate{RequiredReviewers: []ReviewReviewer{{AgentID: agentID, Name: "security"}}}
 
 	require.NoError(t, d.ensureReviewLanes(ctx, src, p, nil, "acme/repo#7", newHead, gate))
@@ -82,6 +83,76 @@ func TestEnsureReviewLanesUpdatesLaneOnNewHead(t *testing.T) {
 	require.Equal(t, "ready", *lane.Status)
 	require.Equal(t, newHead, lane.Properties["head_sha"])
 	require.Equal(t, "security", lane.Properties["lane"])
+	// The lane carries whose work it reviews without a join back to the parent
+	// pull request object.
+	require.Equal(t, "octocat", lane.Properties["reporter"])
+	require.Equal(t, "User", lane.Properties["reporter_type"])
+}
+
+// TestEnsureReviewLanesReporterPrefersLiveState pins the identity precedence:
+// the live pull request read wins over the delivery payload, because a relayed
+// or synthetic payload can omit the user and the review gate's bot quorum reads
+// the same identity.
+func TestEnsureReviewLanesReporterPrefersLiveState(t *testing.T) {
+	ctx := context.Background()
+	src := &Source{ID: uuid.New(), ProjectID: uuid.New()}
+	agentID := uuid.NewString()
+	repo := "acme/repo"
+	number := 7
+	head := "sha"
+	laneRef := githubRef(src.ID, repo, number, "security")
+	store := &reviewerLaneStore{objects: map[string]*graph.GraphObject{}}
+	d := &SourceEventDispatcher{workObjects: store}
+	p := &githubapp.WebhookPayload{Repository: githubapp.WebhookRepo{FullName: repo}}
+	p.PullRequest.Number = number
+	p.PullRequest.Title = "PR"
+	p.PullRequest.Head.SHA = head
+	p.PullRequest.User = githubapp.WebhookUser{Login: "stale-payload", Type: "User"}
+	state := &githubapp.PullRequestState{UserLogin: "memory-coding[bot]", UserType: "Bot"}
+	gate := &ReviewGate{RequiredReviewers: []ReviewReviewer{{AgentID: agentID, Name: "security"}}}
+
+	require.NoError(t, d.ensureReviewLanes(ctx, src, p, state, "acme/repo#7", head, gate))
+	lane := store.objects[externalRefKey(laneRef)]
+	require.NotNil(t, lane)
+	require.Equal(t, "memory-coding[bot]", lane.Properties["reporter"])
+	require.Equal(t, "Bot", lane.Properties["reporter_type"])
+}
+
+// TestEnsureReviewLanesKeepsReporterWhenPayloadOmitsUser pins the guard for a
+// delivery that cannot see the author: the property bag is replaced on upsert,
+// so the lane must keep the reporter an earlier delivery recorded.
+func TestEnsureReviewLanesKeepsReporterWhenPayloadOmitsUser(t *testing.T) {
+	ctx := context.Background()
+	src := &Source{ID: uuid.New(), ProjectID: uuid.New()}
+	agentID := uuid.NewString()
+	repo := "acme/repo"
+	number := 7
+	head := "sha"
+	laneRef := githubRef(src.ID, repo, number, "security")
+	name := "PR · security"
+	status := "ready"
+	store := &reviewerLaneStore{objects: map[string]*graph.GraphObject{
+		externalRefKey(laneRef): {
+			ID: uuid.New(), CanonicalID: uuid.New(), Type: "GitHubReviewLane",
+			Name: &name, Status: &status,
+			Properties: map[string]any{
+				"head_sha": head, "lane": "security",
+				"reporter": "octocat", "reporter_type": "User",
+			},
+		},
+	}}
+	d := &SourceEventDispatcher{workObjects: store}
+	p := &githubapp.WebhookPayload{Repository: githubapp.WebhookRepo{FullName: repo}}
+	p.PullRequest.Number = number
+	p.PullRequest.Title = "PR"
+	p.PullRequest.Head.SHA = head
+	gate := &ReviewGate{RequiredReviewers: []ReviewReviewer{{AgentID: agentID, Name: "security"}}}
+
+	require.NoError(t, d.ensureReviewLanes(ctx, src, p, nil, "acme/repo#7", head, gate))
+	lane := store.objects[externalRefKey(laneRef)]
+	require.NotNil(t, lane)
+	require.Equal(t, "octocat", lane.Properties["reporter"])
+	require.Equal(t, "User", lane.Properties["reporter_type"])
 }
 
 func TestEnsureReviewLanesPreservesSameHeadStatus(t *testing.T) {

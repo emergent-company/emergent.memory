@@ -71,7 +71,8 @@ struct ChatView: View {
                         store: timeline,
                         onApproval: decideApproval,
                         onQuestion: answerQuestion,
-                        onSurfaceAction: submitSurfaceAction
+                        onSurfaceAction: submitSurfaceAction,
+                        isStreamingReply: store.isGeneratingReply
                     )
 
                     surfaceCards()

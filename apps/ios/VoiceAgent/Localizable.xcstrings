@@ -254,6 +254,28 @@
         }
       }
     },
+    "chat.question.cancelled": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelled"
+          }
+        }
+      }
+    },
+    "chat.question.expired": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expired"
+          }
+        }
+      }
+    },
     "chat.question.yes": {
       "extractionState": "manual",
       "localizations": {
@@ -316,6 +338,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Waiting for agent, start talking"
+          }
+        }
+      }
+    },
+    "agents.badge.default": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "default"
           }
         }
       }
@@ -4008,17 +4041,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Copy code"
-          }
-        }
-      }
-    },
-    "chat.turn.copy": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copy turn"
           }
         }
       }

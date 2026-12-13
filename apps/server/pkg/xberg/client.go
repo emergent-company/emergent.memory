@@ -95,15 +95,25 @@ type ExtractedTable struct {
 // only when the request sets images.include_data_base64), `format` is a bare
 // format name ("png", "jpeg", ...), and the page is `page_number`. The default
 // `data` field is an integer array and is intentionally not decoded.
+//
+// Classification fields (`image_kind`, `kind_confidence`, `cluster_id`) are
+// populated only when the request sets images.classify; they are a closed
+// vocabulary plus the grouping key for tiles that form one logical figure.
+// `caption` comes from Xberg's VLM captioning post-processor, a deployment-level
+// plugin, so it is present only where that is enabled. `description` is
+// deliberately not decoded: Xberg 1.3.0's types carry it but nothing populates
+// it — captioning writes `caption`.
 type ExtractedImage struct {
-	DataBase64 string `json:"data_base64,omitempty"`
-	Format     string `json:"format,omitempty"`
-	ImageIndex int    `json:"image_index,omitempty"`
-	PageNumber int    `json:"page_number,omitempty"`
-	Width      int    `json:"width,omitempty"`
-	Height     int    `json:"height,omitempty"`
-	ImageKind  string `json:"image_kind,omitempty"`
-	Caption    string `json:"caption,omitempty"`
+	DataBase64     string  `json:"data_base64,omitempty"`
+	Format         string  `json:"format,omitempty"`
+	ImageIndex     int     `json:"image_index,omitempty"`
+	PageNumber     int     `json:"page_number,omitempty"`
+	Width          int     `json:"width,omitempty"`
+	Height         int     `json:"height,omitempty"`
+	Caption        string  `json:"caption,omitempty"`
+	ImageKind      string  `json:"image_kind,omitempty"`
+	KindConfidence float32 `json:"kind_confidence,omitempty"`
+	ClusterID      *int    `json:"cluster_id,omitempty"`
 }
 
 // OCRConfig contains OCR-specific configuration for Xberg
@@ -132,6 +142,10 @@ type ImageExtractionConfig struct {
 	// MaxImagesPerPage stops a dense page (thousands of raster fragments) from
 	// producing an enormous response.
 	MaxImagesPerPage int `json:"max_images_per_page,omitempty"`
+	// Classify asks Xberg to classify each extracted image by kind and to group
+	// images that form one logical figure (cluster_id). It runs a local
+	// classifier per image and the default is off in Xberg.
+	Classify bool `json:"classify,omitempty"`
 }
 
 // ExtractConfig is the JSON configuration sent to Xberg's /extract endpoint
@@ -157,6 +171,10 @@ type ExtractOptions struct {
 	OCRBackend string
 	// ForceOCR forces OCR on all pages, even if text layer exists
 	ForceOCR bool
+	// ClassifyImages asks Xberg to classify each extracted image (image_kind,
+	// kind_confidence, cluster_id). It costs a local classifier run per image, so
+	// only the ingest path sets it.
+	ClassifyImages bool
 }
 
 // HealthResponse is the health check response from Xberg
@@ -281,6 +299,7 @@ func (c *Client) ExtractText(ctx context.Context, content []byte, filename, mime
 				IncludeDataBase64: true,
 				MaxImageDimension: 1600,
 				MaxImagesPerPage:  20,
+				Classify:          opts.ClassifyImages,
 			}
 		}
 		configJSON, err := json.Marshal(config)
@@ -608,9 +627,11 @@ func IsAudioFile(mimeType, filename string) bool {
 	return audioExtensions[strings.ToLower(filepath.Ext(filename))]
 }
 
-// imageExtensions are the extensions whose upload is itself an image. A client
-// sometimes sends application/octet-stream for a photo, so the extension is the
-// fallback, mirroring audio.
+// imageExtensions are the extensions whose upload is itself a storable image. A
+// client sometimes sends application/octet-stream for a photo, so the extension
+// is the fallback, mirroring audio. SVG is absent deliberately: the bytes are
+// served back through a signed URL, and SVG is active content (see
+// IsStorableImageMIME).
 var imageExtensions = map[string]bool{
 	".png":  true,
 	".jpg":  true,
@@ -622,14 +643,53 @@ var imageExtensions = map[string]bool{
 	".webp": true,
 	".jp2":  true,
 	".jpx":  true,
-	".svg":  true,
 }
 
-// IsImageFile reports whether an upload is itself an image. The parsing worker
-// uses it to persist the original bytes as a document image, so a photo or scan
-// is retrievable visually even when its OCR text is thin or absent.
+// storableImageMIMETypes is the raster allow-list for images this server may
+// store and serve back. The stored MIME type becomes the object's Content-Type
+// and the object is served from the storage origin through a signed URL, so the
+// set is deliberately exhaustive rather than an image/* prefix: image/svg+xml is
+// active content and must never be persisted or served this way.
+var storableImageMIMETypes = map[string]bool{
+	"image/png":  true,
+	"image/jpeg": true,
+	"image/jpg":  true,
+	"image/gif":  true,
+	"image/bmp":  true,
+	"image/tiff": true,
+	"image/webp": true,
+	"image/jp2":  true,
+	"image/jpx":  true,
+	"image/heic": true,
+	"image/avif": true,
+}
+
+// StorableImageMIME returns the canonical media type when mimeType names a raster
+// image this server may store, and "" otherwise. Parameters are stripped, so
+// "image/png; charset=binary" returns "image/png".
+func StorableImageMIME(mimeType string) string {
+	normalized := normalizeMIMEType(mimeType)
+	if storableImageMIMETypes[normalized] {
+		return normalized
+	}
+	return ""
+}
+
+// IsStorableImageMIME reports whether mimeType names a raster image that may be
+// stored and served back. SVG is deliberately excluded: it is active content
+// served through a signed URL, and visual retrieval only wants rasters.
+func IsStorableImageMIME(mimeType string) bool {
+	return StorableImageMIME(mimeType) != ""
+}
+
+// IsImageFile reports whether an upload is itself a storable image. The parsing
+// worker uses it to persist the original bytes as a document image, so a photo or
+// scan is retrievable visually even when its OCR text is thin or absent. It is
+// raster-only for the same reason IsStorableImageMIME is: an upload it accepts
+// becomes an object served through a signed URL. An SVG is still a document the
+// text pipeline may read, but it is not an image upload.
 func IsImageFile(mimeType, filename string) bool {
-	if strings.HasPrefix(normalizeMIMEType(mimeType), "image/") {
+	if IsStorableImageMIME(mimeType) {
 		return true
 	}
 	if filename == "" {

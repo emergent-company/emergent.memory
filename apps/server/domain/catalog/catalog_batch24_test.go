@@ -556,6 +556,13 @@ func TestBatch24Relationships(t *testing.T) {
 		"employed_at":         true,
 		"placed_by":           true,
 		"funding_round_of":    true,
+		// Batch 25 declared produces, has_project and uses_technology on
+		// Organization, so these businesses are now their sources; a later
+		// batch that names one of them here is a deliberate declaration, not
+		// this test's assumption.
+		"produces":        true,
+		"has_project":     true,
+		"uses_technology": true,
 	}
 	locatedSources := map[string]int{}
 	authoredTargets := map[string]int{}

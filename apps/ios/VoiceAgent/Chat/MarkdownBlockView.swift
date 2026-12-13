@@ -287,9 +287,21 @@ enum MarkdownInlineStyling {
             AttributedString("\n")
         case let .code(code):
             styledText(code, style: decorated(style, code: true))
+        case .caret:
+            caretText()
         default:
             styledContainer(inline, style: style)
         }
+    }
+
+    /// The streaming caret: a bar half an em wide and a full line tall, which
+    /// is the shape `mockups/app-flows` draws (7×15 in the mockup's type) and
+    /// the size a text cursor has next to body copy.
+    private static func caretText() -> AttributedString {
+        var run = AttributedString("\u{258C}")
+        run.font = MarkdownTypography.baseFont
+        run.foregroundColor = .fgAccent
+        return run
     }
 
     /// The nesting/decorating cases, split off to keep each dispatch small.

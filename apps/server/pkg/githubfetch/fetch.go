@@ -3,8 +3,9 @@
 // domain: blueprints own blueprint manifests, skills own skill bundles.
 //
 // It has two entry points, with deliberately different rules. Fetcher is the
-// GitHub one and is unchanged: a fixed codeload.github.com origin, an https
-// redirect policy bound to that host, a bounded download, and an extraction that
+// GitHub one: a codeload origin fixed by deployment configuration
+// (GITHUB_CODELOAD_BASE_URL, default codeload.github.com), an https redirect
+// policy bound to that origin's host, a bounded download, and an extraction that
 // refuses symlinks and every non-regular entry. ArchiveFetcher serves the generic
 // form — a caller-supplied .zip or .tar.gz URL — and is therefore reachable only
 // through an operator allowlist, guarded by internal/outbound.
@@ -101,8 +102,8 @@ type Fetcher struct {
 	maxFiles        int
 }
 
-// New returns the production fetcher: no redirects to hosts other than
-// codeload.github.com, a 60 s bound, and the documented limits.
+// New returns the production fetcher: no redirects to hosts other than the
+// production codeload host, a 60 s bound, and the documented limits.
 func New() *Fetcher {
 	return NewWith(Config{})
 }

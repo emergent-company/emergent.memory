@@ -151,6 +151,34 @@ func TestReviewPackBlocksAnUnresolvedParent(t *testing.T) {
 	require.Empty(t, review.Types, "a refused pack has no install to describe")
 }
 
+// TestReviewPackNamesAPropertyConflict pins the per-type attribution a property
+// conflict gets. The ancestor here is catalogue-only — the pack does not carry
+// CreativeWork, the install projection materialises it from the shipped
+// catalogue — which is the state that used to reach the page as one whole-set
+// refusal with no type to fix.
+func TestReviewPackNamesAPropertyConflict(t *testing.T) {
+	h := newReviewHarness(t)
+
+	packID := h.pendingPack(t, JSONMap{
+		"Report": JSONMap{
+			"parent":     "CreativeWork",
+			"properties": JSONMap{"author_name": JSONMap{"type": "array"}},
+		},
+	}, nil)
+
+	review, err := h.svc.ReviewPack(h.ctx, h.projectID, packID)
+	require.NoError(t, err)
+	require.False(t, review.Installable, "an install the gate refuses must not be offered")
+	require.Empty(t, review.Refusal, "a property conflict is attributed to the declaring type")
+	require.Len(t, review.Blocked, 1)
+	require.Equal(t, "Report", review.Blocked[0].TypeName)
+	require.Contains(t, review.Blocked[0].Reason, `"Report"`)
+	require.Contains(t, review.Blocked[0].Reason, `"author_name"`)
+	require.Contains(t, review.Blocked[0].Reason, "type=array")
+	require.Contains(t, review.Blocked[0].Reason, "type=string")
+	require.Empty(t, review.Types, "a refused pack has no install to describe")
+}
+
 // TestReviewPackRefusesAnInstalledPack pins that the review is a read of a
 // proposal: a pack the project already installed is not offered for review
 // again.

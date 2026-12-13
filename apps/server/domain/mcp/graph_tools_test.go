@@ -270,3 +270,19 @@ func TestExecuteSemanticSearch_ScopedForbiddenTypesDenied(t *testing.T) {
 	require.True(t, ok)
 	assert.Empty(t, data["data"], "denied scope must short-circuit with zero items (no chunks)")
 }
+
+// =============================================================================
+// relationship-list cursor pagination schema
+// =============================================================================
+
+// TestToolDefinitions_RelationshipListCursorSchema pins #2031: the response has
+// always carried has_more/next_cursor, but the input schema advertised no way to
+// replay the cursor, so an agent could not page past the first 100 relationships.
+func TestToolDefinitions_RelationshipListCursorSchema(t *testing.T) {
+	svc := &Service{}
+	tool := toolDefByName(t, svc, "relationship-list")
+	prop, ok := tool.InputSchema.Properties["cursor"]
+	require.True(t, ok, "relationship-list must expose cursor so next_cursor can be replayed")
+	assert.Equal(t, "string", prop.Type)
+	assert.NotEmpty(t, prop.Description)
+}

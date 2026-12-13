@@ -308,6 +308,11 @@ struct SessionDateFormattingTests {
     @Test func stillFormatsLegacyClockString() throws {
         let formatted = try #require(DateFormatting.formatSessionDate("10:00:00.000"))
         #expect(formatted != "10:00:00.000")
+        // The clock string carries no date, so the output must not invent one.
+        // `DateFormatter` anchors an unset date at 1 Jan 2000, which is what the
+        // row used to print as "Started 1 Jan 2000 at 10:00".
+        #expect(!formatted.contains("2000"))
+        #expect(formatted.contains("10:00"))
     }
 
     @Test func unparseableValueIsReturnedVerbatim() {

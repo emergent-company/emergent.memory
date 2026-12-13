@@ -59,6 +59,30 @@ func workStreamEventRelevant(event, data string) bool {
 	return payload.Entity == "graph_object" || payload.Entity == "agent_run"
 }
 
+// workStreamHealthEventRelevant reports whether an upstream project event can
+// change the board's agent-health readout. Agent health is not work-item state:
+// the readout is resolved from kb.agents (enabled, consecutive_failures) and
+// each unhealthy agent's newest run, and the two situations the banner exists
+// to warn about — an operator/breaker disabling an agent, a reaction agent
+// failing with no work item bound — publish no work-item event (#2011).
+// Re-rendering the matrices for them would disturb a drag over a change they
+// cannot show, so they get their own signal and their own push.
+func workStreamHealthEventRelevant(event, data string) bool {
+	switch event {
+	case "agent.updated", "agent.created", "agent.deleted":
+	case "entity.created", "entity.updated", "entity.deleted":
+	default:
+		return false
+	}
+	var payload struct {
+		Entity string `json:"entity"`
+	}
+	if err := json.Unmarshal([]byte(data), &payload); err != nil {
+		return false
+	}
+	return payload.Entity == "agent"
+}
+
 // workBoardStream serves GET /work/board/stream as text/event-stream. htmx's
 // hx-sse extension takes over any response with that content type, so the frames
 // here are plain HTML directives rather than JSON.
@@ -130,35 +154,48 @@ func (s *Server) workBoardStream(c echo.Context) error {
 		return nil
 	}
 
+	// Two signals, not one: a work-item change re-renders the matrices and both
+	// readouts, while an agent-health change re-renders the health readout only.
+	// Collapsing them into one "dirty" flag would re-morph the matrices — and
+	// drop a drag in progress — for a change the matrices cannot show (#2011).
 	dirty := make(chan struct{}, 1)
-	go workStreamDrain(body, dirty)
+	healthDirty := make(chan struct{}, 1)
+	go workStreamDrain(body, dirty, healthDirty)
 
 	tick := time.NewTicker(workStreamCoalesce)
 	defer tick.Stop()
 	lastWrite := time.Now()
-	pending := false
+	pending, healthPending := false, false
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-dirty:
 			pending = true
+		case <-healthDirty:
+			healthPending = true
 		case <-tick.C:
-			if pending {
-				pending = false
+			switch {
+			case pending:
+				pending, healthPending = false, false
 				if err := st.push(); err != nil {
 					return nil
 				}
 				lastWrite = time.Now()
-			} else if time.Since(lastWrite) >= workStreamHeartbeat {
-				// An agent-health change publishes no event (an operator
-				// disabling an agent, a reaction agent failing with no work
-				// item), so the idle tick is where the readout gets re-checked.
-				// Otherwise the banner that exists to warn about a disabled
-				// agent stays stale until some unrelated work-item change
-				// happens to arrive (#2011). The matrices are left alone: there
-				// is nothing new to draw, and a re-morph mid-drag is the very
-				// disturbance this stream avoids.
+			case healthPending:
+				healthPending = false
+				if err := st.pushHealth(); err != nil {
+					return nil
+				}
+				lastWrite = time.Now()
+			case time.Since(lastWrite) >= workStreamHeartbeat:
+				// Agent health changes now publish agent.updated and arrive
+				// through healthDirty above, so the idle tick is a backstop, not
+				// the refresh path: it catches facts the events do not carry
+				// (a run cancelled below the failure counter, a missed event)
+				// and keeps proxies from reaping an otherwise silent stream. The
+				// matrices are left alone: there is nothing new to draw, and a
+				// re-morph mid-drag is the very disturbance this stream avoids.
 				if err := st.pushHealth(); err != nil {
 					return nil
 				}
@@ -192,9 +229,13 @@ func workStreamUnavailable(c echo.Context) error {
 	return nil
 }
 
-// workStreamDrain parses the upstream SSE stream and signals dirty when a
-// board-relevant event lands. It never writes to the response.
-func workStreamDrain(r io.Reader, dirty chan<- struct{}) {
+// workStreamDrain parses the upstream SSE stream and signals the region an
+// event can change: work-item changes go to board (the matrices and both
+// readouts), agent-health changes go to health (the readout only). It never
+// writes to the response. Each channel holds at most one pending signal, and a
+// signal that cannot be queued is redundant: the queued frame reads the newest
+// state, and push() refreshes the health readout too.
+func workStreamDrain(r io.Reader, board, health chan<- struct{}) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	var event, data string
@@ -202,10 +243,16 @@ func workStreamDrain(r io.Reader, dirty chan<- struct{}) {
 		line := scanner.Text()
 		switch {
 		case line == "":
-			if workStreamEventRelevant(event, data) {
+			switch {
+			case workStreamEventRelevant(event, data):
 				select {
-				case dirty <- struct{}{}:
-				default: // a refresh is already queued; it will read the newest state
+				case board <- struct{}{}:
+				default: // a board refresh is already queued; it reads the newest state
+				}
+			case workStreamHealthEventRelevant(event, data):
+				select {
+				case health <- struct{}{}:
+				default: // a health refresh is already queued; it reads the newest state
 				}
 			}
 			event, data = "", ""
@@ -238,10 +285,11 @@ type workStreamState struct {
 	lastHealth string
 
 	// healthFetchKey and healthRuns cache the per-agent run histories the health
-	// rows are resolved from. The idle tick re-checks the readout every 250 ms;
-	// re-reading every unhealthy agent's history each time would be a permanent
-	// N+1 against the scheduling API. The histories are re-read only when an
-	// agent fact moves (see boardHealthFetchKey).
+	// rows are resolved from. The readout is re-checked on every agent.updated
+	// event and on the idle heartbeat; re-reading every unhealthy agent's
+	// history each time would be a permanent N+1 against the scheduling API. The
+	// histories are re-read only when an agent fact moves (see
+	// boardHealthFetchKey).
 	healthFetchKey string
 	healthRuns     map[string][]ScheduledAgentRun
 
@@ -316,9 +364,10 @@ func (st *workStreamState) pushTabs() error {
 }
 
 // pushHealth sends the agent-health readout when its signature changed since the
-// last frame. It is separate from push() so the stream can re-check the readout
-// without re-rendering the matrices: agent-health changes publish no event
-// (#2011), so the idle tick is the only thing that can notice them.
+// last frame. It is separate from push() so the stream can re-render the readout
+// without touching the matrices: an agent.updated event (#2011) and the idle
+// heartbeat backstop both land here, and a health change must not re-morph a
+// board the reader may be dragging in.
 func (st *workStreamState) pushHealth() error {
 	agents, err := st.s.memory.ListScheduledAgents(st.ctx)
 	if err != nil {

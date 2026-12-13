@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -205,6 +206,151 @@ func TestComposeSkillImportSource(t *testing.T) {
 				t.Errorf("compose(%q, %q) = %q, want %q", tc.source, tc.ref, got, tc.want)
 			}
 		})
+	}
+}
+
+// skillImportInputValue returns an input's rendered value attribute, found by
+// element id. The id is unique in the forms under test, so the first match is
+// the one the person sees.
+func skillImportInputValue(t *testing.T, body, id string) (string, bool) {
+	t.Helper()
+	re := regexp.MustCompile(`id="` + regexp.QuoteMeta(id) + `"[^>]*\svalue="([^"]*)"`)
+	m := re.FindStringSubmatch(body)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
+// TestSkillImportRefIsClearedOnceFolded is #1784 item 1: a ref the plan folded
+// into the source must not be re-rendered in the field, because the composed
+// source now names it and composeSkillImportSource never lets the field
+// override a source that already names a ref — the field's next edit would be
+// silently ignored. A ref with no source to fold into is still kept, so an
+// empty submit does not throw away what was typed.
+func TestSkillImportRefIsClearedOnceFolded(t *testing.T) {
+	cases := []struct {
+		name, source, ref, wantSource, wantRef string
+	}{
+		{"bare GitHub URL folds the ref", "https://github.com/anthropics/skills", "v1.2.0",
+			"https://github.com/anthropics/skills/tree/v1.2.0", ""},
+		{"shorthand folds the ref", "github:anthropics/skills", "v1.2.0",
+			"github:anthropics/skills@v1.2.0", ""},
+		{"a source that names its own ref clears the ignored field", "https://github.com/a/b/tree/main/x", "v9",
+			"https://github.com/a/b/tree/main/x", ""},
+		{"no source to fold into keeps the ref", "", "v1", "", "v1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeMemory{}
+			_, e := skillInstallServer(f)
+
+			// No HX-Target: the whole page answers, which is the view that
+			// re-renders the source form (and so the field people edit).
+			rec := skillImportRequest(e, http.MethodPost, "/skills/install",
+				"source="+url.QueryEscape(tc.source)+"&ref="+url.QueryEscape(tc.ref), nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+			}
+			body := rec.Body.String()
+			if got, ok := skillImportInputValue(t, body, "skill-import-source"); !ok || got != tc.wantSource {
+				t.Errorf("source field = %q (found %v), want %q", got, ok, tc.wantSource)
+			}
+			got, ok := skillImportInputValue(t, body, "skill-import-ref")
+			if !ok {
+				t.Fatal("the page does not render the ref field")
+			}
+			if got != tc.wantRef {
+				t.Errorf("ref field = %q, want %q (a folded ref is in the source, and a field that no longer applies must not invite an edit)", got, tc.wantRef)
+			}
+		})
+	}
+}
+
+// TestSkillImportTokenIsParkedOnlyOnASuccessfulPlan is #1784 item 2: the plan
+// response is what parks the held-token cookie, so a refused plan must neither
+// set one nor refresh an existing one's 15-minute TTL. Submitting a refused plan
+// repeatedly would otherwise keep a credential alive past the point the user
+// walked away.
+func TestSkillImportTokenIsParkedOnlyOnASuccessfulPlan(t *testing.T) {
+	const token = "ghp_park_me"
+
+	t.Run("refused plan parks nothing", func(t *testing.T) {
+		f := &fakeMemory{skillImportErr: &memoryHTTPError{Status: http.StatusUnprocessableEntity, Code: "source_not_found", Message: "backend prose"}}
+		_, e := skillInstallServer(f)
+		rec := skillImportRequest(e, http.MethodPost, "/skills/install",
+			"source="+url.QueryEscape("github:a/b")+"&token="+token, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+		}
+		if ck := findCookie(rec, skillImportTokenCookieName); ck != nil {
+			t.Errorf("a refused plan set the token cookie (MaxAge %d): a token nobody can use yet must not be parked", ck.MaxAge)
+		}
+	})
+
+	t.Run("refused plan does not refresh a held token", func(t *testing.T) {
+		f := &fakeMemory{}
+		_, e := skillInstallServer(f)
+		session := skillImportSessionCookie(t, "sub-a")
+
+		planned := skillImportRequest(e, http.MethodPost, "/skills/install",
+			"source="+url.QueryEscape("github:a/b")+"&token="+token,
+			map[string]string{"Cookie": session})
+		ck := findCookie(planned, skillImportTokenCookieName)
+		if ck == nil {
+			t.Fatal("a successful plan did not park the token")
+		}
+		held := cookieHeader(skillImportTokenCookieName, ck.Value)
+
+		f.skillImportErr = &memoryHTTPError{Status: http.StatusUnprocessableEntity, Code: "source_not_found", Message: "backend prose"}
+		refused := skillImportRequest(e, http.MethodPost, "/skills/install",
+			"source="+url.QueryEscape("github:a/b")+"&token="+token,
+			map[string]string{"Cookie": session + "; " + held})
+		if rec := findCookie(refused, skillImportTokenCookieName); rec != nil {
+			t.Error("a refused plan re-set the held token cookie, refreshing its TTL")
+		}
+	})
+
+	t.Run("successful plan parks the token", func(t *testing.T) {
+		f := &fakeMemory{}
+		_, e := skillInstallServer(f)
+		rec := skillImportRequest(e, http.MethodPost, "/skills/install",
+			"source="+url.QueryEscape("github:a/b")+"&token="+token, nil)
+		ck := findCookie(rec, skillImportTokenCookieName)
+		if ck == nil {
+			t.Fatal("a successful plan did not park the token: the confirm would have no credential")
+		}
+		if want := int(skillImportTokenTTL.Seconds()); ck.MaxAge != want {
+			t.Errorf("token cookie MaxAge = %d, want %d", ck.MaxAge, want)
+		}
+	})
+}
+
+// TestSkillImportFormsDisableTheirSubmitButton is #1784 item 3: both requests
+// disable their submit button for the duration, so a double-click cannot send a
+// second plan (two fetches) or a second confirm. htmx v4 spells this
+// hx-disable on the request's source element (the form), not the 3.x-era
+// hx-disabled-elt.
+func TestSkillImportFormsDisableTheirSubmitButton(t *testing.T) {
+	const disable = `hx-disable="find button.skill-import-submit"`
+
+	f := &fakeMemory{}
+	_, e := skillInstallServer(f)
+
+	page := skillImportRequest(e, http.MethodGet, "/skills/install", "", nil)
+	if body := page.Body.String(); !strings.Contains(body, disable) {
+		t.Errorf("the source form does not disable its submit button during a plan; body %s", body)
+	}
+
+	planned := skillImportRequest(e, http.MethodPost, "/skills/install",
+		"source="+url.QueryEscape("github:a/b"),
+		map[string]string{"HX-Request": "true", "HX-Target": "#" + skillImportReviewRegionID})
+	body := planned.Body.String()
+	if !strings.Contains(body, disable) {
+		t.Errorf("the install form does not disable its submit button during a confirm; body %s", body)
+	}
+	if !strings.Contains(body, "skill-import-submit") {
+		t.Error("the install button does not carry the class the form disables")
 	}
 }
 

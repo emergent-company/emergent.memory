@@ -418,11 +418,10 @@ func (a AgentFile) runtimeTriggerType() string {
 // ReactionConfig mirrors the server's reaction trigger configuration for a
 // runtime agent, so memory blueprints round-trips the block losslessly.
 //
-// The review fields are derived server-side from the definition's
-// workConfig.objectRules[*].review. The runtime update replaces the whole
-// reaction_config object, so a manifest that authors any part of the block must
-// preserve the derived fields it does not author or the reviewer registration is
-// cleared (#1905).
+// The review fields are legacy: review is an ordinary rule over the review lane
+// object type now, so nothing derives these from a definition's rules any more.
+// They survive only so a blueprint that reads a runtime agent written before the
+// move round-trips it without losing stored data (#1905).
 type ReactionConfig struct {
 	ObjectTypes []string `json:"objectTypes"                   yaml:"objectTypes"`
 	Events      []string `json:"events"                        yaml:"events"`

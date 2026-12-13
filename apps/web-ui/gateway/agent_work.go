@@ -269,11 +269,6 @@ func parseRuleTransitions(raw string) []AgentTransition {
 	return out
 }
 
-// reviewLaneObjectType is the object type the source review gate mints one lane
-// per required reviewer from (sources.ensureReviewLanes). A review rule works
-// that lane, so it cannot be authored on another type.
-const reviewLaneObjectType = "GitHubReviewLane"
-
 // validateGatewayWorkRules checks rules against the compiled type vocabulary and
 // rejects non-pickup trigger statuses.
 func validateGatewayWorkRules(def *AgentDefinition, compiled *CompiledSchemaTypes) error {
@@ -286,8 +281,6 @@ func validateGatewayWorkRules(def *AgentDefinition, compiled *CompiledSchemaType
 			types[t.Name] = t
 		}
 	}
-	reviewRows := 0
-	firstReviewType := ""
 	for _, r := range def.WorkConfig.ObjectRules {
 		if r.ObjectType == "" {
 			return fmt.Errorf("object type is required for every rule row")
@@ -338,38 +331,45 @@ func validateGatewayWorkRules(def *AgentDefinition, compiled *CompiledSchemaType
 				}
 			}
 		}
-		if r.Review != nil {
-			reviewRows++
-			if reviewRows > 1 {
-				return fmt.Errorf("only one rule may review a parent object (already %q, then %q)", firstReviewType, r.ObjectType)
-			}
-			firstReviewType = r.ObjectType
-			if len(r.Triggers) == 0 {
-				return fmt.Errorf("%s: a review rule requires a pickup trigger, or the reviewer is never woken", r.ObjectType)
-			}
-			if strings.TrimSpace(r.Review.SubjectType) == "" {
-				return fmt.Errorf("%s: a review rule requires the object type it reviews", r.ObjectType)
-			}
-			if r.ObjectType != reviewLaneObjectType {
-				return fmt.Errorf("%s: a review rule must use the review lane object type (%s), because that is the item the gate gives the reviewer", r.ObjectType, reviewLaneObjectType)
-			}
-			for _, m := range r.Review.Match {
-				if strings.TrimSpace(m.Path) == "" {
-					return fmt.Errorf("%s: a review condition requires a property name", r.ObjectType)
-				}
-				op := strings.ToLower(strings.TrimSpace(m.Operator))
-				switch op {
-				case "", "equals", "eq", "contains", "exists":
-				default:
-					return fmt.Errorf("%s: review condition operator %q must be equals, contains or exists", r.ObjectType, m.Operator)
-				}
-				if op != "exists" && (m.Value == nil || strings.TrimSpace(fmt.Sprint(m.Value)) == "") {
-					return fmt.Errorf("%s: review condition %q needs a value; write the property alone to mean \"is set\"", r.ObjectType, m.Path)
-				}
-			}
+		if err := validateGatewayPropertyMatches(r.ObjectType, "condition", r.Match); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// validateGatewayPropertyMatches checks one rule's value predicates: every
+// predicate needs a property path and a supported operator, and equals/contains
+// need a value to compare against.
+func validateGatewayPropertyMatches(objectType, label string, matches []ReactionPropertyMatch) error {
+	for _, m := range matches {
+		if strings.TrimSpace(m.Path) == "" {
+			return fmt.Errorf("%s: a %s requires a property path", objectType, label)
+		}
+		op := strings.ToLower(strings.TrimSpace(m.Operator))
+		switch op {
+		case "", "equals", "eq", "contains", "exists":
+		default:
+			return fmt.Errorf("%s: %s operator %q must be equals, contains or exists", objectType, label, m.Operator)
+		}
+		if op != "exists" && matchValueMissing(m.Value) {
+			return fmt.Errorf("%s: %s %q needs a value; write the property alone to mean \"is set\"", objectType, label, m.Path)
+		}
+	}
+	return nil
+}
+
+// matchValueMissing reports whether a condition has nothing to compare against.
+// A numeric or boolean zero is a real value; only nil and a blank string mean
+// the operator was left without one.
+func matchValueMissing(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return true
+	case string:
+		return strings.TrimSpace(x) == ""
+	}
+	return false
 }
 
 // compiledTypePropertyNames extracts the top-level property names from a
@@ -457,15 +457,17 @@ func ruleFieldsText(r AgentObjectRule) string {
 	return strings.Join(r.Fields, ", ")
 }
 
-// reviewMatchText renders a review rule's gate predicates as one
-// "path operator value" line each ("status equals ready"). `exists` takes no
-// value.
-func reviewMatchText(r AgentObjectRule) string {
-	if r.Review == nil {
-		return ""
-	}
+// ruleMatchText renders a rule's conditions as one "path operator value" line
+// each. `exists` takes no value.
+func ruleMatchText(r AgentObjectRule) string {
+	return matchLinesText(r.Match)
+}
+
+// matchLinesText renders value predicates as one "path operator value" line
+// each. `exists` takes no value.
+func matchLinesText(matches []ReactionPropertyMatch) string {
 	var lines []string
-	for _, m := range r.Review.Match {
+	for _, m := range matches {
 		op := strings.TrimSpace(m.Operator)
 		if op == "" {
 			op = "equals"
@@ -479,12 +481,12 @@ func reviewMatchText(r AgentObjectRule) string {
 	return strings.Join(lines, "\n")
 }
 
-// parseReviewMatchLines reads one predicate per line: "path [operator] value".
+// parseMatchLines reads one predicate per line: "path [operator] value".
 // `equals` is the default operator and `exists` takes no value; a bare property
 // name asks for presence, because equality with no value would only match an
 // explicit JSON null and would read as a condition that never holds. The value
 // is everything after the operator, so it may contain spaces.
-func parseReviewMatchLines(raw string) []ReactionPropertyMatch {
+func parseMatchLines(raw string) []ReactionPropertyMatch {
 	var out []ReactionPropertyMatch
 	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimSpace(line)

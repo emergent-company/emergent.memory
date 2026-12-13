@@ -302,6 +302,12 @@ templ objectPreviewSection(title string) {
 // with the `hidden` utility class until the section's eye control unfolds it. The
 // raw property name, when set, is the label's tooltip because the visible label
 // is humanised.
+// A value that is an absolute http(s) URL (f.URL) renders as a real anchor with
+// a link icon — the same affordance the object wiki and relationship rows use —
+// so a `url` property opens the page it names instead of sitting there as inert
+// text (#2043). Only http(s) reaches that branch (objectURLHref rejects every
+// other scheme), and the link carries target=_blank/rel=noopener.
+//
 // A long-form prose value (f.Markdown) renders through renderMarkdown into the
 // same .memory-md wrapper the transcript uses, so an issue body's headings,
 // tables and code read as authored rather than as literal markdown source. The
@@ -330,6 +336,23 @@ templ objectPreviewFieldRow(f objectPreviewField, dialogID string, folded bool) 
 		<dd class={ "min-w-0 text-sm break-words", templ.KV("text-muted-faint font-mono", f.Empty), templ.KV("font-mono", f.Mono && !f.Empty) }>
 			if f.Empty {
 				—
+			} else if f.URL {
+				// A URL value is a link, not inert text: the reader clicked a
+				// reference to get here, so the value that names another page
+				// should be one click away. Only http(s) reaches this branch
+				// (objectURLHref rejects every other scheme), and the icon
+				// distinguishes the row from ordinary prose beside it.
+				{{ href, _ := objectURLHref(f.Value) }}
+				<a
+					href={ templ.URL(href) }
+					target="_blank"
+					rel="noopener noreferrer"
+					class="link link-hover inline-flex min-w-0 items-center gap-1 align-baseline"
+					data-preview-url-link
+				>
+					@ui.IconSpan("lucide--link", "size-3.5 shrink-0")
+					<span class="min-w-0 break-all">{ f.Value }</span>
+				</a>
 			} else if f.Markdown {
 				{{ body, truncated := markdownPreviewHTML(f.Value) }}
 				{{ full := renderMarkdown(f.Value) }}

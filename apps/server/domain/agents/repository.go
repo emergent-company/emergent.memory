@@ -91,6 +91,15 @@ type Repository struct {
 	runTerminalMu        sync.RWMutex
 	runTerminalListeners []RunTerminalListener
 
+	// agentHealthListeners are invoked after a write that changes an agent's
+	// health facts — enabled, consecutive_failures, disabled_reason. They
+	// publish the agent.updated event the work board's live stream re-renders
+	// its health readout from, so the banner no longer depends on a polling
+	// heartbeat or an unrelated work-item event (#2011). Registered once at
+	// construction by the agents module; nil-safe.
+	agentHealthMu        sync.RWMutex
+	agentHealthListeners []AgentHealthListener
+
 	// instanceID identifies the process executing runs (see
 	// SetRunRecoveryIdentity); runLeaseTTL is the liveness lease it renews.
 	instanceID  string
@@ -253,6 +262,48 @@ func (r *Repository) NotifyAgentsRestored(ctx context.Context, projectID string,
 	r.agentRestoreMu.RUnlock()
 	for _, fn := range listeners {
 		fn(ctx, projectID, agentIDs)
+	}
+}
+
+// AgentHealthListener receives the id of a runtime agent whose health facts
+// (enabled, consecutive_failures, disabled_reason) just changed.
+type AgentHealthListener func(ctx context.Context, agentID string)
+
+// AddAgentHealthListener registers a callback invoked after a write that
+// changes an agent's health facts. It exists so every mutation path — the
+// circuit breaker, an operator's enable/disable, a failure counter increment or
+// reset — publishes the same event without each caller having to remember to.
+// Safe to leave unset (no-op).
+func (r *Repository) AddAgentHealthListener(fn AgentHealthListener) {
+	if fn == nil {
+		return
+	}
+	r.agentHealthMu.Lock()
+	defer r.agentHealthMu.Unlock()
+	r.agentHealthListeners = append(r.agentHealthListeners, fn)
+}
+
+// NotifyAgentHealthChanged fans an agent id out to every registered health
+// listener, exactly as an in-repository write would. It exists for write paths
+// that change health facts through Update (the API's enable/disable edit) and
+// whose call site is the only place that knows the edit touched `enabled`.
+// Callers must invoke it only after the row is committed.
+func (r *Repository) NotifyAgentHealthChanged(ctx context.Context, agentID string) {
+	r.notifyAgentHealthChanged(ctx, agentID)
+}
+
+// notifyAgentHealthChanged fans the id out to every registered listener. Called
+// after a successful write so a failed write never publishes a change that did
+// not happen.
+func (r *Repository) notifyAgentHealthChanged(ctx context.Context, agentID string) {
+	if r == nil || agentID == "" {
+		return
+	}
+	r.agentHealthMu.RLock()
+	listeners := r.agentHealthListeners
+	r.agentHealthMu.RUnlock()
+	for _, fn := range listeners {
+		fn(ctx, agentID)
 	}
 }
 
@@ -5036,19 +5087,34 @@ func (r *Repository) IncrementFailureCounter(ctx context.Context, agentID string
 	if err != nil {
 		return fmt.Errorf("IncrementFailureCounter: %w", err)
 	}
+	// The failure count is what the work board's health readout resolves, and a
+	// failed reaction run bound to no work item produces no other event: publish
+	// it here so the banner appears without waiting for a heartbeat (#2011).
+	r.notifyAgentHealthChanged(ctx, agentID)
 	return nil
 }
 
 // ResetFailureCounter resets the consecutive_failures counter to 0 for the
 // given agent (called after a successful run).
+//
+// The write is skipped when the counter is already zero, and only a write that
+// actually moved the counter publishes the health event: a successful run of a
+// healthy agent is the common case, and an event per run would make every
+// connected work board re-read the agent list for nothing (#2011).
 func (r *Repository) ResetFailureCounter(ctx context.Context, agentID string) error {
-	_, err := r.db.NewUpdate().
+	res, err := r.db.NewUpdate().
 		TableExpr("kb.agents").
 		Set("consecutive_failures = 0").
 		Where("id = ?", agentID).
+		Where("consecutive_failures > 0").
 		Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("ResetFailureCounter: %w", err)
+	}
+	if res != nil {
+		if n, rowsErr := res.RowsAffected(); rowsErr == nil && n > 0 {
+			r.notifyAgentHealthChanged(ctx, agentID)
+		}
 	}
 	return nil
 }
@@ -5065,6 +5131,10 @@ func (r *Repository) DisableAgent(ctx context.Context, agentID string, reason st
 	if err != nil {
 		return fmt.Errorf("DisableAgent(%s): %w", reason, err)
 	}
+	// Disabling is the fact the banner exists to report, and it is written
+	// directly by the breaker and the quota guard — neither of which goes
+	// through the API handler, so the event must originate here (#2011).
+	r.notifyAgentHealthChanged(ctx, agentID)
 	return nil
 }
 
@@ -5086,6 +5156,10 @@ func (r *Repository) EnableAgent(ctx context.Context, agentID string) error {
 	if err != nil {
 		return fmt.Errorf("EnableAgent: %w", err)
 	}
+	// Re-enabling resets both the enabled flag and the failure counter, so the
+	// board's warning row must disappear without waiting for a heartbeat or an
+	// unrelated work-item event (#2011).
+	r.notifyAgentHealthChanged(ctx, agentID)
 	return nil
 }
 
@@ -5654,13 +5728,18 @@ func (r *Repository) GetConversationFullHistory(ctx context.Context, sessionID s
 		var entries []timelineEntry
 
 		for _, m := range msgsByRun[run.ID] {
+			// A user turn's record may still carry the chat handler's continuity
+			// preamble from before PersistedUserMessage existed; every transcript
+			// surface draws this item's text, so it is normalized at the one read
+			// rather than in each client.
+			content := normalizedChatUserContent(m.Role, m.Content)
 			item := &ConversationHistoryItem{
 				Kind:       "message",
 				RunID:      run.ID,
 				StepNumber: m.StepNumber,
 				CreatedAt:  m.CreatedAt,
 				Role:       m.Role,
-				Content:    m.Content,
+				Content:    content,
 			}
 			if IsAgentReplyRole(m.Role) {
 				item.Citations = deriveMessageCitations(m.Content, candsByRun[run.ID], typeLabels...)

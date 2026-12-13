@@ -49,6 +49,9 @@ enum MarkdownInline: Equatable {
     case link(destination: String?, inlines: [MarkdownInline])
     case image(source: String?, alt: String?)
     case rawHTML(String)
+    /// The streaming caret, appended by the renderer to a reply that is still
+    /// arriving. Never parsed from markdown; ``MarkdownCaret`` inserts it.
+    case caret
 }
 
 // MARK: - Parsing
@@ -295,6 +298,9 @@ extension MarkdownInline {
         switch self {
         case let .text(text), let .code(text), let .rawHTML(text):
             return text
+        case .caret:
+            // The caret is chrome, not content: copied text must never carry it.
+            return ""
         case let .emphasis(inlines), let .strong(inlines), let .strikethrough(inlines):
             return inlines.map(\.plainText).joined()
         case let .link(destination, inlines):
