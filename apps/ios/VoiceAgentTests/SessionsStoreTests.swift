@@ -286,6 +286,24 @@ struct SessionsStoreTests {
         #expect(threads[0].children.map(\.id) == ["child"])
     }
 
+    /// The mockup numbers a parent's sub-chats 1..n in the parent's order, and
+    /// that number is the badge a nested row draws. A parent is not one of its
+    /// own children, so it has no index.
+    @Test func subChatsAreNumberedInTheParentsOrder() {
+        let parent = summary("parent")
+        var second = summary("child-2")
+        second.parentConversationID = "parent"
+        var first = summary("child-1")
+        first.parentConversationID = "parent"
+
+        let thread = SessionThreading.threads(from: [parent, second, first])[0]
+
+        #expect(thread.children.map(\.id) == ["child-2", "child-1"])
+        #expect(thread.subChatIndex(of: thread.children[0]) == 1)
+        #expect(thread.subChatIndex(of: thread.children[1]) == 2)
+        #expect(thread.subChatIndex(of: parent) == nil)
+    }
+
     // MARK: - Bulk archive
 
     @Test func bulkArchiveHidesRowsAndRestoresOnlyFailures() async {

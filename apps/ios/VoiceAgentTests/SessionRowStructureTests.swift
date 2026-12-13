@@ -55,6 +55,43 @@ struct SessionRowStructureTests {
         #expect(!composition.contains("SessionRunBadge"))
     }
 
+    /// A nested sub-chat row is the mockup's `.childrow`: the same tile, plus
+    /// the child's numeral in its corner. Without the badge the child reads as
+    /// an unrelated chat.
+    @Test func aSubChatRowDrawsTheNumeralBadgeAfterTheTile() throws {
+        let composition = try ChatRow(
+            summary: childSession(),
+            agent: memoryAgent(),
+            agentName: "Memory",
+            subChatIndex: 2
+        ).composition()
+        #expect(composition.contains("AgentIconTile"))
+        #expect(composition.contains("SubChatNumeralBadge"))
+    }
+
+    /// The parent row has no position to draw: its badge slot must stay empty
+    /// rather than show a stray "0" or "1".
+    @Test func aParentRowDrawsNoNumeralBadge() throws {
+        let composition = try ChatRow(
+            summary: runningSession(),
+            agent: memoryAgent(),
+            agentName: "Memory"
+        ).composition()
+        #expect(!composition.contains("SubChatNumeralBadge"))
+    }
+
+    /// The monogram fallback is the same mark for an unresolved agent, so a
+    /// child row that cannot resolve its agent still gets the numeral.
+    @Test func aSubChatRowWithAnUnresolvedAgentKeepsTheNumeral() {
+        let composition = ChatRow(
+            summary: childSession(),
+            agentName: "Memory",
+            subChatIndex: 1
+        ).composition()
+        #expect(composition.contains("AgentAvatar"))
+        #expect(composition.contains("SubChatNumeralBadge"))
+    }
+
     /// The state line is for origins the mockup draws one for. A default chat —
     /// and a row whose origin the record does not carry — draws none, so the
     /// row cannot grow a "Chat" label under every settled session.
@@ -87,6 +124,22 @@ struct SessionRowStructureTests {
             title: "Acme ownership",
             parentConversationID: nil,
             bucket: "running"
+        )
+    }
+
+    private func childSession() -> SessionSummary {
+        SessionSummary(
+            room: "room-child",
+            origin: "manual",
+            startedAt: "2026-12-09T09:35:00Z",
+            endedAt: nil,
+            turns: 1,
+            toolCalls: 0,
+            preview: "Pull the composer metrics",
+            agentDefinitionID: "agent-1",
+            title: "Pull the composer metrics",
+            parentConversationID: "room-running",
+            bucket: "done"
         )
     }
 
