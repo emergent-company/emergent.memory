@@ -279,15 +279,15 @@ case "$promotion_dev_suite_status" in
 esac
 # ios-release-xcode-path.sh is #2098: .github/workflows/ios-release.yml
 # documented the workflow_dispatch `xcode_path` override with
-# /Applications/Xcode_27.1.app -- a bundle mcj-mini does not have, and no longer
-# the accepted toolchain (27.2 is accepted as of 2026-12-11), so a copied
-# example fails `select-xcode` for a bundle that does not exist. The workflow
-# hunk is .github/scripts/ios-release-xcode-path.patch because this lane's
-# token has no `workflows` permission, so the guard exits 3 while the patch is
-# waiting; 3 is NOT a pass, and this block reports PENDING, never PASSED. Once a
-# credential that can push .github/workflows/** applies the hunk, the guard
-# enforces the wording -- the versioned example cannot come back -- and fails
-# while the applied patch is still present, so the hand-off cannot be left
+# /Applications/Xcode_27.1.app -- a bundle the Mac build host does not have, and
+# no longer the accepted toolchain (27.2 is accepted as of 2026-12-11), so a
+# copied example fails `select-xcode` for a bundle that does not exist. The
+# workflow hunk is .github/scripts/ios-release-xcode-path.patch because this
+# lane's token has no `workflows` permission, so the guard exits 3 while the
+# patch is waiting; 3 is NOT a pass, and this block reports PENDING, never
+# PASSED. Once a credential that can push .github/workflows/** applies the hunk,
+# the guard enforces the wording -- the versioned example cannot come back -- and
+# fails while the applied patch is still present, so the hand-off cannot be left
 # behind. Its fixture suite (--self-test) drives every exit path hermetically.
 ios_release_xcode_path_pending=0
 echo "==> .github/scripts/ios-release-xcode-path.sh --self-test"
