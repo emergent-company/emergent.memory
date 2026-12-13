@@ -66,6 +66,13 @@ into, and an internal TestFlight build has to be cut from it — a build cut fro
 branches are still refused, so a contributor cannot read the signing material
 from their own branch.
 
+That is only as narrow as who can write `dev` itself: `dev` must be
+branch-protected (no direct pushes, maintainer-only merge), or an agent or
+contributor who can push `dev` can read the signing material. Verify with
+`gh api repos/emergent-company/emergent.memory/branches/dev/protection`. The
+guard checks the environment policy, not branch protection, so this precondition
+is part of the runbook.
+
 ### Verify the deployment branch policy
 
 The policy is a repository setting, not a file, so it can drift from this
@@ -88,6 +95,12 @@ environment can read its secrets. That is the state of both environments as of
 uploaded a build, while the workflow comment claimed a `main`/`v*` policy GitHub
 was not enforcing (#2062).
 
+`protected_branches: true` is **not** an alternative spelling of the two rows:
+GitHub ORs the settings, so it admits *every* protected branch in addition to any
+custom list. A newly protected `release/*` branch would then gain access to the
+signing material, so the guard reports it as a finding even when the custom list
+names exactly `main`, `dev` and `v*`.
+
 `.github/scripts/check-environment-policy.py --live --repo OWNER/NAME` checks the
 live policy against the two rows above and prints the exact `gh api` calls that
 create a missing policy. It needs a repository admin token: `GITHUB_TOKEN` has no
@@ -95,6 +108,12 @@ create a missing policy. It needs a repository admin token: `GITHUB_TOKEN` has n
 suite (`check-environment-policy.test.sh`) instead, and the live half stays a
 maintainer runbook step. Exit code 2 means the credential could not read the
 setting and is **not** a pass.
+
+The live check is not scheduled, so a policy can silently regress to `null`
+between runs: run it after any environment change and before each release.
+Wiring it to a schedule needs a credential that can read environment settings,
+which must not be a repository secret; a dedicated GitHub App token scoped to
+`Environments: read` is the intended follow-up.
 
 The signing workflows' own comments are kept in step by the same guard's
 `--tree` mode. This repository's lane token has no `workflows` permission, so

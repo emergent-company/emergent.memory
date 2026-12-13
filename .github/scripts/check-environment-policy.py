@@ -18,7 +18,15 @@ Intended policies:
 
 `dev` is deliberate: it is the integration branch that feature PRs merge into,
 and an internal TestFlight build has to be cut from it (#2065). Arbitrary feature
-branches are still refused.
+branches are still refused. That is only true while `dev` itself is protected
+and cannot be pushed by a contributor, which is a repository setting this guard
+does not read; SECURITY.md documents the precondition.
+
+`protected_branches: true` is not an alternative spelling of the policy: GitHub
+ORs the two settings, so it admits *every* protected branch in addition to the
+custom list. A newly protected `release/*` branch would gain access to the
+signing material, so `protected_branches: true` is always a finding, even when
+the custom list names exactly the deploying refs.
 
 `--self-test` checks the judgement against fixtures and needs no credentials.
 `--live` asks the GitHub API and needs a credential that can read environment
@@ -35,7 +43,7 @@ token has no `workflows` permission, so the comment hunk ships as
 `.github/workflows/**`; `--tree` reports that hand-off as PENDING (exit 3), never
 as a pass, and fails once the workflow no longer matches the patch.
 
-  GH_TOKEN=<admin-token> python3 .github/scripts/check-environment-policy.py \\
+  GH_TOKEN=<admin-token> python3 .github/scripts/check-environment-policy.py \
       --live --repo emergent-company/emergent.memory
 
 Exit codes (--live):
@@ -136,14 +144,23 @@ def findings_for(name, environment, policies, repo="OWNER/REPO"):
     custom = bool(policy.get("custom_branch_policies"))
     if not custom:
         note = (
-            "protected_branches: true only admits this repository's protected "
-            "branches and never a tag"
+            "protected branches are admitted, but a tag never is"
             if protected
             else "custom_branch_policies is false"
         )
         findings.append(
             f"{name}: deployment_branch_policy does not name the deploying "
             f"refs ({note}); intended: {expected_summary(name)}"
+        )
+    elif protected:
+        # GitHub ORs the two settings: protected_branches: true admits *every*
+        # protected branch on top of the custom list, so an exactly matching
+        # custom list is not sufficient. A newly protected release/* branch
+        # would silently gain access to the signing material.
+        findings.append(
+            f"{name}: deployment_branch_policy sets protected_branches: true, "
+            "so it admits every protected branch in addition to the custom "
+            f"list; intended: {expected_summary(name)}"
         )
 
     actual = set()
@@ -220,14 +237,20 @@ def tree_check(root, patch):
     )
 
 
-def gh_api(path):
-    """GET an API path with the gh CLI, returning the parsed JSON body."""
+def gh_api(path, paginate=False, allow_missing=False):
+    """GET an API path with the gh CLI, returning the parsed JSON body.
+
+    ``paginate`` follows the Link header and slurps every page into a list (each
+    element is that page's body). ``allow_missing`` returns ``None`` for a 404
+    instead of raising, so a missing environment can be reported as a finding
+    rather than as a credential problem.
+    """
+    args = ["gh", "api"]
+    if paginate:
+        args.extend(["--paginate", "--slurp"])
+    args.append(path)
     try:
-        proc = subprocess.run(
-            ["gh", "api", path],
-            capture_output=True,
-            text=True,
-        )
+        proc = subprocess.run(args, capture_output=True, text=True)
     except FileNotFoundError:
         raise CannotVerify("gh is not installed")
     if proc.returncode != 0:
@@ -240,25 +263,43 @@ def gh_api(path):
                 "admin token"
             )
         if "404" in error or "not found" in lowered:
+            if allow_missing:
+                return None
             raise CannotVerify(f"environment lookup returned 404: {error}")
         raise CannotVerify(f"gh api {path} failed: {error}")
     try:
-        return json.loads(proc.stdout)
+        data = json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
         raise CannotVerify(f"gh api {path} returned invalid JSON: {exc}")
+    if paginate and not isinstance(data, list):
+        data = [data]
+    return data
 
 
 def check_live(repo):
     findings = []
     for name in EXPECTED:
-        environment = gh_api(f"/repos/{repo}/environments/{name}")
+        environment = gh_api(
+            f"/repos/{repo}/environments/{name}", allow_missing=True
+        )
+        if environment is None:
+            findings.append(
+                f"{name}: environment does not exist, so the credentials that "
+                "belong in it have no deployment branch policy at all; "
+                f"intended: {expected_summary(name)}"
+            )
+            findings.extend(remediation(name, repo))
+            continue
         policies = []
         policy = environment.get("deployment_branch_policy") or {}
         if policy.get("custom_branch_policies"):
-            body = gh_api(
-                f"/repos/{repo}/environments/{name}/deployment-branch-policies"
+            pages = gh_api(
+                f"/repos/{repo}/environments/{name}/deployment-branch-policies",
+                paginate=True,
             )
-            policies = body.get("branch_policies") or []
+            for page in pages:
+                if isinstance(page, dict):
+                    policies.extend(page.get("branch_policies") or [])
         findings.extend(findings_for(name, environment, policies, repo=repo))
     if findings:
         print("check-environment-policy: FAILED", file=sys.stderr)
@@ -327,6 +368,12 @@ _FIXTURES = [
             [],
         ),
         ["does not name the deploying refs", "protected branches", "tag `v*`"],
+    ),
+    (
+        "signing: protected plus custom over-admits",
+        "signing",
+        _env(branches=["main", "dev"], tags=["v*"], protected=True),
+        ["protected_branches: true", "every protected branch"],
     ),
     (
         "signing: dev omitted",
@@ -449,8 +496,8 @@ def self_test():
         return 1
     print(
         f"self-test OK: {len(_FIXTURES)} live fixtures and 5 tree fixtures passed "
-        "(unset policy, protected-only, missing ref, extra ref, per-environment "
-        "table, pending/completed patch hand-off)"
+        "(unset policy, protected-only, protected-plus-custom, missing ref, "
+        "extra ref, per-environment table, pending/completed patch hand-off)"
     )
     return 0
 
