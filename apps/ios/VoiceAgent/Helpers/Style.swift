@@ -28,6 +28,10 @@ enum MemoryFont {
     /// Emphasised small label (action buttons, outcome labels) — `.dbtn`
     /// (13 / 600).
     static let labelEmphasis: Font = .system(.footnote, weight: .semibold)
+    /// A nested sub-chat row's title — `chats.html`'s child row sets the
+    /// parent row's title to 13.5px; footnote's 13pt is the nearest scaling
+    /// style.
+    static let rowChildTitle: Font = .system(.footnote, weight: .semibold)
     /// Secondary meta / caption text (timestamps, helper copy) — `.row .time`
     /// (10.5 / 400); caption2's 11pt is the nearest scaling style.
     static let meta: Font = .caption2
