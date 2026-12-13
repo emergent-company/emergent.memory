@@ -7080,9 +7080,10 @@ Create a new API token.
 Without --project, creates an account-level token usable across all projects.
 With --project, creates a project-scoped token.
 
-On success, prints the full plaintext Token value prominently (this is the only
-time the full token is shown — save it immediately), followed by ID, Name, Type,
-Prefix, Scopes, and Created timestamp.
+On success, prints the full plaintext Token value prominently, followed by ID,
+Name, Type, Prefix, Scopes, and Created timestamp. Save the value immediately:
+account token values cannot be retrieved later, and a project token's value is
+re-printed only by 'memory tokens get <id> --show-secret'.
 
 Valid scopes: schema:read, schema:write, agents:read, agents:write, projects:read, projects:write, chat:use, graph:read, graph:write, schema:migrate, branches:read, branches:write, search, journal:read, journal:write, skills:read, skills:write, documents:read, documents:write, documents:delete, chunks:read, chunks:write, ingest:write, extraction:read, extraction:write, discovery:read, discovery:write, tasks:read, tasks:write, notifications:read, notifications:write, user-activity:read, user-activity:write, search:read, graph:search:read, project:admin, admin, admin:all.
 Scopes are comma-separated. Use --scopes all to grant full admin access (admin:all).
@@ -7111,6 +7112,10 @@ Get details for a specific API token by its ID.
 Use --project to specify a project-scoped token; without it, looks up an
 account-level token.
 
+The full token value is hidden by default. Pass --show-secret to print a
+project token's plaintext value; account token values are never retrievable
+after creation.
+
 ```
 memory tokens get [token-id] [flags]
 ```
@@ -7118,7 +7123,8 @@ memory tokens get [token-id] [flags]
 ### Options
 
 ```
-  -h, --help   help for get
+  -h, --help          help for get
+      --show-secret   Print the full token value (project-scoped tokens; hidden by default)
 ```
 
 ## memory tokens list
@@ -7131,9 +7137,9 @@ List API tokens and their details.
 
 Without --project, lists account-level tokens. With --project, lists tokens
 for the specified project. Each token entry prints: Name, ID, Prefix, Type
-(account or project), Scopes, Created timestamp, and Revoked timestamp (if
-applicable). For project tokens, the full plaintext token value is also fetched
-and displayed — treat this output as sensitive.
+(account or project), Scopes, Created timestamp, and Revoked status (if
+applicable). Token values are never printed here; use 'memory tokens get
+<id> --show-secret' to reveal one explicitly.
 
 ```
 memory tokens list [flags]

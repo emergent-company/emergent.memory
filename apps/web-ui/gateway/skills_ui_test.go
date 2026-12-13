@@ -1001,7 +1001,7 @@ func TestUIRouteSkillProposalReview(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skills?proposalApproved=1", nil))
-	if !strings.Contains(rec.Body.String(), "Proposal approved and applied.") {
+	if !strings.Contains(rec.Body.String(), "Proposal approved and applied") {
 		t.Error("approved flash missing on the list page")
 	}
 

@@ -87,6 +87,17 @@ type ProjectSkillCaptureConfig struct {
 type AgentSkillCapture struct {
 	Mode      *string `json:"mode,omitempty"`
 	AutoApply *bool   `json:"autoApply,omitempty"`
+	// ExcludedSkills names the learned ("{agentSlug}."-prefixed) skills this
+	// agent must not load on a run. It subtracts from the auto-loaded set only:
+	// a skill the author explicitly declared still loads, the skill itself is
+	// untouched in the project library, and every other agent that learns or
+	// assigns it is unaffected.
+	//
+	// It lives in this jsonb blob because it is the per-agent half of the same
+	// policy — capture decides what the agent may learn, this decides which of
+	// those learnings it loads — and because the blob already round-trips
+	// through the agent definition API, so the list needs no migration.
+	ExcludedSkills []string `json:"excludedSkills,omitempty"`
 }
 
 // Defaults for the normalized policy.

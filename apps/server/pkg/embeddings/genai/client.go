@@ -331,6 +331,91 @@ func embeddingPromptTokens(emb *genai.ContentEmbedding) int {
 	return int(emb.Statistics.TokenCount)
 }
 
+// EmbedImageWithUsage embeds one image with the image task and returns the
+// vector plus the usage the API reports.
+//
+// The image is sent as an inline-data part with no task prefix and no task_type.
+// The documented gemini-embedding-2 task instruction addresses the text part of
+// the request; a prefix in front of pixels is meaningless, and adding one would
+// put the stored vector in a different space from the image queries it must
+// match (issue #2002).
+//
+// The embedContent response carries no token counts for image input, so Usage is
+// nil and recordEmbeddingUsage deliberately records nothing rather than a
+// fabricated count.
+func (c *Client) EmbedImageWithUsage(ctx context.Context, data []byte, mimeType string) (*vertex.EmbedResult, error) {
+	embedding, err := c.embedImageWithRetry(ctx, data, mimeType)
+	if err != nil {
+		return nil, err
+	}
+	return &vertex.EmbedResult{
+		Embedding: embedding,
+		Model:     c.model,
+		Provider:  "googleai",
+	}, nil
+}
+
+// embedImageWithRetry embeds one image with the client's retry policy, mirroring
+// embedWithRetry for the text path.
+func (c *Client) embedImageWithRetry(ctx context.Context, data []byte, mimeType string) ([]float32, error) {
+	var lastErr error
+
+	for attempt := 0; attempt <= c.maxRetries; attempt++ {
+		if attempt > 0 {
+			delay := c.calculateBackoff(attempt)
+			c.log.Debug("retrying image embedding request",
+				slog.Int("attempt", attempt),
+				slog.Duration("delay", delay),
+			)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+
+		embedding, err := c.embedImage(ctx, data, mimeType)
+		if err == nil {
+			return embedding, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+
+		lastErr = err
+		c.log.Warn("image embedding request failed",
+			slog.Int("attempt", attempt),
+			slog.String("error", err.Error()),
+		)
+	}
+
+	return nil, fmt.Errorf("all retries exhausted: %w", lastErr)
+}
+
+// embedImage issues one embedContent call carrying the image bytes.
+func (c *Client) embedImage(ctx context.Context, data []byte, mimeType string) ([]float32, error) {
+	outputDim := int32(DefaultDimension)
+	cfg := &genai.EmbedContentConfig{OutputDimensionality: &outputDim}
+
+	result, err := c.models.EmbedContent(
+		ctx,
+		c.model,
+		[]*genai.Content{{
+			Parts: []*genai.Part{{
+				InlineData: &genai.Blob{MIMEType: mimeType, Data: data},
+			}},
+		}},
+		cfg,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to embed image: %w", err)
+	}
+	if len(result.Embeddings) == 0 || result.Embeddings[0] == nil {
+		return nil, fmt.Errorf("no embeddings returned for image")
+	}
+	return result.Embeddings[0].Values, nil
+}
+
 // calculateBackoff calculates the backoff delay for a given attempt
 func (c *Client) calculateBackoff(attempt int) time.Duration {
 	delay := float64(c.baseDelay) * math.Pow(2, float64(attempt-1))

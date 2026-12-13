@@ -91,6 +91,15 @@ type Repository struct {
 	runTerminalMu        sync.RWMutex
 	runTerminalListeners []RunTerminalListener
 
+	// agentHealthListeners are invoked after a write that changes an agent's
+	// health facts — enabled, consecutive_failures, disabled_reason. They
+	// publish the agent.updated event the work board's live stream re-renders
+	// its health readout from, so the banner no longer depends on a polling
+	// heartbeat or an unrelated work-item event (#2011). Registered once at
+	// construction by the agents module; nil-safe.
+	agentHealthMu        sync.RWMutex
+	agentHealthListeners []AgentHealthListener
+
 	// instanceID identifies the process executing runs (see
 	// SetRunRecoveryIdentity); runLeaseTTL is the liveness lease it renews.
 	instanceID  string
@@ -253,6 +262,48 @@ func (r *Repository) NotifyAgentsRestored(ctx context.Context, projectID string,
 	r.agentRestoreMu.RUnlock()
 	for _, fn := range listeners {
 		fn(ctx, projectID, agentIDs)
+	}
+}
+
+// AgentHealthListener receives the id of a runtime agent whose health facts
+// (enabled, consecutive_failures, disabled_reason) just changed.
+type AgentHealthListener func(ctx context.Context, agentID string)
+
+// AddAgentHealthListener registers a callback invoked after a write that
+// changes an agent's health facts. It exists so every mutation path — the
+// circuit breaker, an operator's enable/disable, a failure counter increment or
+// reset — publishes the same event without each caller having to remember to.
+// Safe to leave unset (no-op).
+func (r *Repository) AddAgentHealthListener(fn AgentHealthListener) {
+	if fn == nil {
+		return
+	}
+	r.agentHealthMu.Lock()
+	defer r.agentHealthMu.Unlock()
+	r.agentHealthListeners = append(r.agentHealthListeners, fn)
+}
+
+// NotifyAgentHealthChanged fans an agent id out to every registered health
+// listener, exactly as an in-repository write would. It exists for write paths
+// that change health facts through Update (the API's enable/disable edit) and
+// whose call site is the only place that knows the edit touched `enabled`.
+// Callers must invoke it only after the row is committed.
+func (r *Repository) NotifyAgentHealthChanged(ctx context.Context, agentID string) {
+	r.notifyAgentHealthChanged(ctx, agentID)
+}
+
+// notifyAgentHealthChanged fans the id out to every registered listener. Called
+// after a successful write so a failed write never publishes a change that did
+// not happen.
+func (r *Repository) notifyAgentHealthChanged(ctx context.Context, agentID string) {
+	if r == nil || agentID == "" {
+		return
+	}
+	r.agentHealthMu.RLock()
+	listeners := r.agentHealthListeners
+	r.agentHealthMu.RUnlock()
+	for _, fn := range listeners {
+		fn(ctx, agentID)
 	}
 }
 
@@ -616,6 +667,10 @@ func (r *Repository) MarkOrphanedRunsAsError(ctx context.Context) (int, error) {
 			SELECT id
 			  FROM kb.agent_runs
 			 WHERE status = ?
+		), released AS (
+			DELETE FROM kb.work_leases
+			 WHERE holder_run_id IN (SELECT id FROM orphaned)
+			RETURNING 1
 		), retired AS (
 			UPDATE kb.agent_run_jobs
 			   SET status = ?,
@@ -2706,6 +2761,20 @@ func (r *Repository) UpdateDefinition(ctx context.Context, def *AgentDefinition)
 	return err
 }
 
+// EnableAutoLoadSkills turns on the learned-skill loader for one definition.
+// It is a single-column update on purpose: accepting a capture must not
+// rewrite the rest of a definition, and it must not race the settings form,
+// which posts every unchanged field back on each save.
+func (r *Repository) EnableAutoLoadSkills(ctx context.Context, projectID, agentID string) error {
+	_, err := r.db.NewUpdate().
+		Model((*AgentDefinition)(nil)).
+		Set("auto_load_skills = true").
+		Set("updated_at = ?", time.Now()).
+		Where("id = ? AND project_id = ?", agentID, projectID).
+		Exec(ctx)
+	return err
+}
+
 // DeleteDefinition deletes an agent definition by ID.
 func (r *Repository) DeleteDefinition(ctx context.Context, id string) error {
 	_, err := r.db.NewDelete().
@@ -2864,10 +2933,30 @@ func (r *Repository) CreateRunWithOptions(ctx context.Context, opts CreateRunOpt
 		}
 	}
 	run := newAgentRun(opts)
-	_, err := r.db.NewInsert().
-		Model(run).
-		Returning("*").
-		Exec(ctx)
+	if opts.WorkLease == nil {
+		_, err := r.db.NewInsert().
+			Model(run).
+			Returning("*").
+			Exec(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return run, nil
+	}
+
+	// The run and its claim must become visible together: inserting the run
+	// outside a transaction would leave a live-looking row behind when the
+	// claim loses, which is exactly the suppressed-work row the guard promises
+	// not to create.
+	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if _, insErr := tx.NewInsert().
+			Model(run).
+			Returning("*").
+			Exec(ctx); insErr != nil {
+			return insErr
+		}
+		return acquireWorkLeaseTx(ctx, tx, *opts.WorkLease, run.ID)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -3153,6 +3242,12 @@ func (r *Repository) ClaimPausedRunForResume(ctx context.Context, runID string) 
 		return false, fmt.Errorf("ClaimPausedRunForResume: %w", err)
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		// The pause is consumed without going through a terminal writer, so
+		// release the lease here; otherwise a resumed scheduled run would keep
+		// its old slot until expiry.
+		r.releaseWorkLeaseBestEffort(ctx, runID)
+	}
 	return n > 0, nil
 }
 
@@ -3206,6 +3301,13 @@ func (r *Repository) CreateResumedRunFromPause(ctx context.Context, priorRunID s
 			return nil
 		}
 		claimed = true
+		// The prior run is finalized in this same transaction, so release its
+		// claim here as well: the resumed child is not a scheduled dispatch and
+		// does not take a new slot.
+		if _, delErr := tx.NewRaw(
+			"DELETE FROM kb.work_leases WHERE holder_run_id = ?::uuid", priorRunID).Exec(ctx); delErr != nil {
+			return fmt.Errorf("release prior run work lease: %w", delErr)
+		}
 		run = newAgentRun(opts)
 		if _, insErr := tx.NewInsert().Model(run).Returning("*").Exec(ctx); insErr != nil {
 			return fmt.Errorf("insert resumed run: %w", insErr)
@@ -4072,7 +4174,16 @@ func (r *Repository) CreateRunQueued(ctx context.Context, agentID string, maxAtt
 	})
 	if err != nil {
 		if isLiveRunConflict(err) {
-			return nil, ErrWorkItemBusy
+			// The live-subject index is the invariant that actually arbitrates
+			// two concurrent dispatches; the object claim records the winner.
+			// Name the holder from the claim so the loser learns who holds it.
+			return nil, r.busyError(ctx, projectID, derefString(o.SubjectObjectID))
+		}
+		if errors.Is(err, ErrWorkItemBusy) {
+			// The object claim lost to a live holder. Return the wrapped error
+			// rather than the bare sentinel so the message names the holding
+			// run; errors.Is still matches ErrWorkItemBusy for every caller.
+			return nil, err
 		}
 		// Unwrap QueueFullError from the transaction wrapper so callers can type-assert it.
 		if qfe, ok := errors.AsType[*QueueFullError](err); ok {
@@ -4143,6 +4254,23 @@ func (r *Repository) enqueueWorkRunInTx(ctx context.Context, tx bun.Tx, agentID 
 	if _, err := tx.NewInsert().Model(run).Returning("*").Exec(ctx); err != nil {
 		return nil, fmt.Errorf("insert agent_runs: %w", err)
 	}
+	// A work run records its object claim in the same transaction that makes
+	// the run visible. The live-subject unique index is the gate that arbitrates
+	// two concurrent dispatches — a queued run is live, so this insert is where
+	// the loser fails — and the claim is the record of who won, read by the
+	// board and by rule actions. Taking it here means no agent has to remember a
+	// claim tool, and a non-work run (no subject) takes no claim at all.
+	if lease := WorkObjectLease(projectID, derefString(o.SubjectObjectID)); lease != nil {
+		if err := acquireWorkLeaseTx(ctx, tx, *lease, run.ID); err != nil {
+			if IsWorkLeaseHeld(err) {
+				// Keep the concrete lease error in the chain as well as the
+				// busy sentinel: callers assert errors.Is(ErrWorkItemBusy) and
+				// some also inspect the holder via IsWorkLeaseHeld.
+				return nil, fmt.Errorf("%w: %w", ErrWorkItemBusy, err)
+			}
+			return nil, fmt.Errorf("claim work object: %w", err)
+		}
+	}
 	job := &AgentRunJob{
 		RunID:       run.ID,
 		Status:      JobStatusPending,
@@ -4196,6 +4324,14 @@ func (r *Repository) EnqueueWorkRunDeduped(ctx context.Context, logEntry *AgentP
 	})
 	if err != nil {
 		if isLiveRunConflict(err) {
+			return nil, false, nil
+		}
+		if errors.Is(err, ErrWorkItemBusy) {
+			// A live run already owns the object. The dispatch-log row was
+			// inserted in the same transaction, so the rollback leaves no
+			// suppression behind: a later delivery can retry once the holder
+			// releases. Report "not claimed" rather than an error, exactly as
+			// the live-subject conflict above does.
 			return nil, false, nil
 		}
 		if qfe, ok := errors.AsType[*QueueFullError](err); ok {
@@ -4951,19 +5087,34 @@ func (r *Repository) IncrementFailureCounter(ctx context.Context, agentID string
 	if err != nil {
 		return fmt.Errorf("IncrementFailureCounter: %w", err)
 	}
+	// The failure count is what the work board's health readout resolves, and a
+	// failed reaction run bound to no work item produces no other event: publish
+	// it here so the banner appears without waiting for a heartbeat (#2011).
+	r.notifyAgentHealthChanged(ctx, agentID)
 	return nil
 }
 
 // ResetFailureCounter resets the consecutive_failures counter to 0 for the
 // given agent (called after a successful run).
+//
+// The write is skipped when the counter is already zero, and only a write that
+// actually moved the counter publishes the health event: a successful run of a
+// healthy agent is the common case, and an event per run would make every
+// connected work board re-read the agent list for nothing (#2011).
 func (r *Repository) ResetFailureCounter(ctx context.Context, agentID string) error {
-	_, err := r.db.NewUpdate().
+	res, err := r.db.NewUpdate().
 		TableExpr("kb.agents").
 		Set("consecutive_failures = 0").
 		Where("id = ?", agentID).
+		Where("consecutive_failures > 0").
 		Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("ResetFailureCounter: %w", err)
+	}
+	if res != nil {
+		if n, rowsErr := res.RowsAffected(); rowsErr == nil && n > 0 {
+			r.notifyAgentHealthChanged(ctx, agentID)
+		}
 	}
 	return nil
 }
@@ -4980,6 +5131,10 @@ func (r *Repository) DisableAgent(ctx context.Context, agentID string, reason st
 	if err != nil {
 		return fmt.Errorf("DisableAgent(%s): %w", reason, err)
 	}
+	// Disabling is the fact the banner exists to report, and it is written
+	// directly by the breaker and the quota guard — neither of which goes
+	// through the API handler, so the event must originate here (#2011).
+	r.notifyAgentHealthChanged(ctx, agentID)
 	return nil
 }
 
@@ -5001,6 +5156,10 @@ func (r *Repository) EnableAgent(ctx context.Context, agentID string) error {
 	if err != nil {
 		return fmt.Errorf("EnableAgent: %w", err)
 	}
+	// Re-enabling resets both the enabled flag and the failure counter, so the
+	// board's warning row must disappear without waiting for a heartbeat or an
+	// unrelated work-item event (#2011).
+	r.notifyAgentHealthChanged(ctx, agentID)
 	return nil
 }
 
@@ -5569,13 +5728,18 @@ func (r *Repository) GetConversationFullHistory(ctx context.Context, sessionID s
 		var entries []timelineEntry
 
 		for _, m := range msgsByRun[run.ID] {
+			// A user turn's record may still carry the chat handler's continuity
+			// preamble from before PersistedUserMessage existed; every transcript
+			// surface draws this item's text, so it is normalized at the one read
+			// rather than in each client.
+			content := normalizedChatUserContent(m.Role, m.Content)
 			item := &ConversationHistoryItem{
 				Kind:       "message",
 				RunID:      run.ID,
 				StepNumber: m.StepNumber,
 				CreatedAt:  m.CreatedAt,
 				Role:       m.Role,
-				Content:    m.Content,
+				Content:    content,
 			}
 			if IsAgentReplyRole(m.Role) {
 				item.Citations = deriveMessageCitations(m.Content, candsByRun[run.ID], typeLabels...)

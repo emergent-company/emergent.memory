@@ -1130,11 +1130,14 @@ func modalBoxAttrs(boxID string) templ.Attributes {
 	return templ.Attributes{"id": boxID}
 }
 
-// checkboxPickerItem is one checkbox option in a checkboxPicker list.
+// checkboxPickerItem is one checkbox option in a checkboxPicker list. Badge is
+// an optional trailing label on the title line ("" = none), used by the agent
+// Skills picker to mark a library skill that an agent captured.
 type checkboxPickerItem struct {
 	Value   string
 	Title   string
 	Desc    string
+	Badge   string
 	Checked bool
 }
 
@@ -1191,7 +1194,16 @@ templ checkboxPickerBody(p checkboxPickerProps) {
 					/>
 					if p.WrapTitle {
 						<span class="min-w-0 whitespace-normal">
-							<span class={ p.TitleClass }>{ it.Title }</span>
+							if it.Badge != "" {
+								{{ /* Only a badged row needs the wrapping line: the plain rows keep
+								      their exact historical output (TestRefactorOutputExact pins it). */ }}
+								<span class="flex flex-wrap items-center gap-2">
+									<span class={ p.TitleClass }>{ it.Title }</span>
+									@ui.Badge(ui.BadgeProps{Label: it.Badge, Variant: ui.BadgeGhost, Size: ui.BadgeSizeXS})
+								</span>
+							} else {
+								<span class={ p.TitleClass }>{ it.Title }</span>
+							}
 							if it.Desc != "" {
 								<span class={ p.DescClass }>{ it.Desc }</span>
 							}
@@ -1247,9 +1259,21 @@ templ relationshipTypeEmptyContent() {
 
 // skillPickerItems builds checkboxPicker items from a skill list.
 func skillPickerItems(skills []Skill, selected func(string) bool) []checkboxPickerItem {
+	return skillPickerItemsAnnotated(skills, selected, nil)
+}
+
+// skillPickerItemsAnnotated is skillPickerItems plus an optional per-row badge
+// label (nil or "" = none). The agent Skills picker uses it to mark a library
+// skill that an agent captured, so the row explains why a prefixed name it did
+// not assign is in the library.
+func skillPickerItemsAnnotated(skills []Skill, selected func(string) bool, badge func(Skill) string) []checkboxPickerItem {
 	items := make([]checkboxPickerItem, 0, len(skills))
 	for _, sk := range skills {
-		items = append(items, checkboxPickerItem{Value: sk.Name, Title: sk.Name, Desc: sk.Description, Checked: selected != nil && selected(sk.Name)})
+		item := checkboxPickerItem{Value: sk.Name, Title: sk.Name, Desc: sk.Description, Checked: selected != nil && selected(sk.Name)}
+		if badge != nil {
+			item.Badge = badge(sk)
+		}
+		items = append(items, item)
 	}
 	return items
 }

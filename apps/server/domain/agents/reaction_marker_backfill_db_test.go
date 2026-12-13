@@ -55,10 +55,15 @@ func TestBackfillDerivedReactionMarkers_EndToEnd(t *testing.T) {
 		h := &Handler{repo: repo, triggers: syncer}
 		h.syncDefinitionWorkTriggers(ctx, loadDefinition(t, ctx, tdb, defID))
 
-		require.NoError(t, tdb.DB.NewSelect().Model(got).Where("id = ?", agentID).Scan(ctx))
-		require.Nil(t, got.ReactionConfig,
+		// Re-read into a fresh struct: bun scans a NULL jsonb into an existing
+		// *struct field without clearing it, so reusing `got` would assert on
+		// the pre-clear pointer rather than on the row. The column is NULL
+		// (verified directly), and a fresh scan reports it.
+		cleared := &Agent{}
+		require.NoError(t, tdb.DB.NewSelect().Model(cleared).Where("id = ?", agentID).Scan(ctx))
+		require.Nil(t, cleared.ReactionConfig,
 			"a marked legacy listener must be cleared when the last rule is deleted")
-		require.False(t, ReactionConfigDerivedFromRules(got))
+		require.False(t, ReactionConfigDerivedFromRules(cleared))
 	})
 
 	t.Run("manifest-supplied config is not marked and survives", func(t *testing.T) {

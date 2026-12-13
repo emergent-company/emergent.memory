@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,16 +16,63 @@ import (
 
 func testLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
+// countSource is the state behind one test work source: the counter the current
+// run asserts on, and the value the source reports. Both are replaced on every
+// registerCountSource call, while the registered closure stays put.
+type countSource struct {
+	calls *atomic.Int32
+	value int
+}
+
+// countSources maps a source name to the state installed by the latest
+// registerCountSource call. The registry itself is process-wide and panics on
+// duplicate names, so under `go test -count=2` the closure registered by the
+// first run is reused. It must therefore consult this map rather than the
+// counter it closed over, or the second run would observe a zero counter.
+var countSources sync.Map // name -> *countSource
+
 // registerCountSource registers a work source that returns n and counts how
 // often it was consulted, so short-circuit behaviour is observable.
 func registerCountSource(t *testing.T, name string, n int) *atomic.Int32 {
 	t.Helper()
-	calls := &atomic.Int32{}
-	RegisterWorkSource(name, func(context.Context, string) (int, error) {
-		calls.Add(1)
-		return n, nil
-	})
-	return calls
+	src := &countSource{calls: &atomic.Int32{}, value: n}
+	countSources.Store(name, src)
+	if _, ok := LookupWorkSource(name); !ok {
+		RegisterWorkSource(name, func(context.Context, string) (int, error) {
+			cur, ok := countSources.Load(name)
+			if !ok {
+				return n, nil
+			}
+			s := cur.(*countSource)
+			s.calls.Add(1)
+			return s.value, nil
+		})
+	}
+	return src.calls
+}
+
+// TestRegisterCountSourceIsRepeatable pins the helper's contract under
+// `go test -count=2`: a second registration of the same name must not panic,
+// and the original closure must feed the newest counter and value.
+func TestRegisterCountSourceIsRepeatable(t *testing.T) {
+	const name = "test_repeatable_source"
+
+	first := registerCountSource(t, name, 1)
+	counter, ok := LookupWorkSource(name)
+	require.True(t, ok)
+	n, err := counter(context.Background(), "p")
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.Equal(t, int32(1), first.Load())
+
+	second := registerCountSource(t, name, 7)
+	counter, ok = LookupWorkSource(name)
+	require.True(t, ok)
+	n, err = counter(context.Background(), "p")
+	require.NoError(t, err)
+	require.Equal(t, 7, n, "re-registration must feed the new value through the original closure")
+	require.Equal(t, int32(1), second.Load())
+	require.Equal(t, int32(1), first.Load(), "the superseded counter must not be incremented")
 }
 
 func TestValidateTriggerCondition(t *testing.T) {

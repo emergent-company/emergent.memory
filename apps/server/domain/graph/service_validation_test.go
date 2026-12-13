@@ -8,6 +8,7 @@ import (
 	"github.com/emergent-company/emergent.memory/domain/extraction/agents"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // mockSchemaProvider is a simple mock for SchemaProvider.
@@ -236,4 +237,47 @@ func TestPatch_SchemaVersionCompatibility(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Nil(t, out["legacy_field"])
 	})
+}
+
+// TestService_ValidateObjectPropertiesLenientRecordsViolations pins the service
+// seam #1802 relies on: a lenient write keeps the object, stores the coerced
+// properties, and records the withheld ones under SchemaViolationsProperty,
+// while the same input through the strict path is still rejected. This is what
+// keeps extraction from counting a constraint violation as a failed item.
+func TestService_ValidateObjectPropertiesLenientRecordsViolations(t *testing.T) {
+	ctx := context.Background()
+	projectID := uuid.New()
+	schemas := &ExtractionSchemas{
+		ObjectSchemas: map[string]agents.ObjectSchema{
+			"System": {
+				Name: "System",
+				Properties: map[string]agents.PropertyDef{
+					"name":   {Type: "string"},
+					"status": {Type: "string", Enum: []any{"concept", "design", "built"}},
+					"email":  {Type: "string", Format: "email"},
+				},
+				Required: []string{"full_name"},
+			},
+		},
+	}
+	svc := newTestService(&mockSchemaProvider{schemas: schemas})
+	props := map[string]any{
+		"name":   "Pivot container",
+		"status": "design; CAD drawings complete in Fusion",
+		"email":  "egil.utheim@gmail.com / egil.utheim@outlook.com",
+	}
+
+	got, err := svc.validateObjectProperties(ctx, projectID, "System", props, true)
+	require.NoError(t, err)
+	assert.Equal(t, "Pivot container", got["name"])
+	assert.NotContains(t, got, "status")
+	assert.NotContains(t, got, "email")
+
+	violations, ok := got[SchemaViolationsProperty].([]string)
+	require.True(t, ok, "violations must be recorded as []string, got %T", got[SchemaViolationsProperty])
+	assert.Len(t, violations, 3)
+	assert.Equal(t, 3, SchemaViolationCount(got))
+
+	_, err = svc.validateObjectProperties(ctx, projectID, "System", props, false)
+	require.Error(t, err, "strict writes must still reject the same properties")
 }

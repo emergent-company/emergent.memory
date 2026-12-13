@@ -186,6 +186,25 @@ struct ChatTurnFailureWaitingTests {
         #expect(ChatTurnFailure.isWorthWaiting(for: nil, sawFrame: false))
     }
 
+    /// The gateway answered 2xx and then the socket died before any frame — a
+    /// phone locking or losing Wi-Fi a second into the turn. The run is with
+    /// Memory, so this waits for the record instead of asking for a resend
+    /// (which would run the turn twice).
+    @Test func anAcceptedStreamThatDiedBeforeAFrameIsWaitable() {
+        let interrupted = GatewayError.streamInterrupted("The network connection was lost.")
+        #expect(ChatTurnFailure.isWorthWaiting(for: interrupted, sawFrame: false))
+        #expect(ChatTurnFailure.mayHaveBeenAccepted(interrupted))
+        // ...and it is reported as the wait, not as the socket error.
+        #expect(ChatTurnFailure.message(for: interrupted) == ChatTurnFailure.noReply)
+
+        // The same loss can surface as a URL error when the socket dies before
+        // the response head is read: there is no frame and no GatewayError, but
+        // the turn may still be with Memory.
+        let lost = URLError(.networkConnectionLost)
+        #expect(ChatTurnFailure.isWorthWaiting(for: lost, sawFrame: false))
+        #expect(ChatTurnFailure.mayHaveBeenAccepted(lost))
+    }
+
     /// Nothing reached the gateway, so no run exists and no reply is recorded.
     @Test func aConnectionThatNeverOpenedIsNotWaitable() {
         #expect(ChatTurnFailure.isWorthWaiting(for: URLError(.cannotConnectToHost), sawFrame: false) == false)

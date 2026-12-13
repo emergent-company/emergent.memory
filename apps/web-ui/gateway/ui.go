@@ -2427,7 +2427,7 @@ func (s *Server) uiSkills(c echo.Context) error {
 	case c.QueryParam("deleted") != "":
 		flashMsg = "Skill deleted."
 	case c.QueryParam("proposalApproved") != "":
-		flashMsg = "Proposal approved and applied."
+		flashMsg = "Proposal approved and applied — the agent that learned it loads it from its next run."
 	case c.QueryParam("proposalRejected") != "":
 		flashMsg = "Proposal rejected."
 	case c.QueryParam("installed") != "":

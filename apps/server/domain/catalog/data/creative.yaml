@@ -677,6 +677,9 @@ objectTypeSchemas:
   - technical article
   - tech article
   - documentation article
+  # Discovery emits DocumentationPage for documentation; it is this type with a
+  # different label, not a new root (#1798).
+  - documentation page
   ui:
     icon: tabler--code
     color: '#8B5CF6'

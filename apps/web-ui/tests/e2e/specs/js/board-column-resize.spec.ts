@@ -23,11 +23,11 @@ const STORAGE_PREFIX = 'memory.workboard.columnwidths.v1';
 const GLOBAL_KEY = `${STORAGE_PREFIX}:global`;
 const STATUSES = ['ready', 'in_progress', 'done'];
 
-// 1200px matrix, 192px (12rem) label column, three 1px gaps and three columns
-// sharing the rest: ≈335px each. The client never writes that share into the
-// markup — an unresized column keeps `minmax(17.5rem, 1fr)` — so the number is
-// only used to bound a drag's arithmetic.
-const FILL = 335;
+// 1200px matrix, two 1px gaps and three columns sharing the rest: ≈399px each.
+// The client never writes that share into the markup — an unresized column keeps
+// `minmax(17.5rem, 1fr)` — so the number is only used to bound a drag's
+// arithmetic.
+const FILL = 399;
 const SHARE = 'minmax(17.5rem, 1fr)';
 
 function skeleton(bodyAttrs = ''): string {
@@ -54,11 +54,11 @@ function skeleton(bodyAttrs = ''): string {
   </style></head><body ${bodyAttrs}>
   <div id="work-board" data-work-board>
     <div data-work-matrix data-work-columns="${STATUSES.join(',')}" style="width:1200px">
-      <div data-work-board-grid style="grid-template-columns: 12rem repeat(3, minmax(17.5rem, 1fr))">
-        <div>Execution</div>${grips}
+      <div data-work-board-grid style="grid-template-columns: repeat(3, minmax(17.5rem, 1fr))">
+        ${grips}
       </div>
-      <div data-work-board-grid style="grid-template-columns: 12rem repeat(3, minmax(17.5rem, 1fr))">
-        <div>Working</div>${lanes}
+      <div data-work-board-grid style="grid-template-columns: repeat(3, minmax(17.5rem, 1fr))">
+        ${lanes}
       </div>
     </div>
   </div>
@@ -152,12 +152,11 @@ test.describe('work board columns — resize (#1484)', () => {
 
     for (const i of [0, 1]) {
       const parts = partsOf(await grid(page, i).getAttribute('style'));
-      // 12rem label, then ready / in_progress / done.
-      expect(parts[0]).toBe('12rem');
-      expect(parts[1]).toBe(SHARE);
-      expect(parts[3]).toBe(SHARE);
+      // ready / in_progress / done.
+      expect(parts[0]).toBe(SHARE);
+      expect(parts[2]).toBe(SHARE);
       // The dragged column starts from the width it occupied on screen.
-      expect(Math.abs(parseInt(parts[2], 10) - (FILL + 120))).toBeLessThanOrEqual(2);
+      expect(Math.abs(parseInt(parts[1], 10) - (FILL + 120))).toBeLessThanOrEqual(2);
     }
 
     const widened = await storedWidth(page, 'in_progress');
@@ -174,7 +173,8 @@ test.describe('work board columns — resize (#1484)', () => {
 
     for (const i of [0, 1]) {
       const parts = partsOf(await grid(page, i).getAttribute('style'));
-      expect(parts.slice(0, 2)).toEqual(['12rem', '280px']);
+      expect(parts[0]).toBe('280px');
+      expect(parts[1]).toBe(SHARE);
     }
     await expect(grip(page, 'ready')).toHaveAttribute('aria-valuenow', '280');
     expect(await storedWidth(page, 'ready')).toBe(280);
@@ -189,7 +189,6 @@ test.describe('work board columns — resize (#1484)', () => {
     // responsive share rather than a frozen pixel share.
     for (const i of [0, 1]) {
       expect(partsOf(await grid(page, i).getAttribute('style'))).toEqual([
-        '12rem',
         SHARE,
         '420px',
         SHARE,
@@ -202,7 +201,7 @@ test.describe('work board columns — resize (#1484)', () => {
     await page.evaluate(() => {
       document.querySelectorAll('[data-work-board-grid]').forEach((el) => {
         (el as HTMLElement).style.gridTemplateColumns =
-          '12rem repeat(3, minmax(17.5rem, 1fr))';
+          'repeat(3, minmax(17.5rem, 1fr))';
       });
       document.dispatchEvent(
         new CustomEvent('htmx:after:swap', {
@@ -213,7 +212,6 @@ test.describe('work board columns — resize (#1484)', () => {
 
     for (const i of [0, 1]) {
       expect(partsOf(await grid(page, i).getAttribute('style'))).toEqual([
-        '12rem',
         SHARE,
         '420px',
         SHARE,
@@ -254,8 +252,8 @@ test.describe('work board columns — resize (#1484)', () => {
 
     for (const i of [0, 1]) {
       const parts = partsOf(await grid(page, i).getAttribute('style'));
-      expect(parts.slice(0, 3)).toEqual(['12rem', SHARE, SHARE]);
-      expect(Math.abs(parseInt(parts[3], 10) - (FILL + 24))).toBeLessThanOrEqual(2);
+      expect(parts.slice(0, 2)).toEqual([SHARE, SHARE]);
+      expect(Math.abs(parseInt(parts[2], 10) - (FILL + 24))).toBeLessThanOrEqual(2);
     }
 
     const widened = await storedWidth(page, 'done');

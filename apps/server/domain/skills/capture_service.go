@@ -167,8 +167,8 @@ func (s *CaptureService) AfterRun(ctx context.Context, in AfterRunInput) {
 	if mode == SkillCaptureOff {
 		return
 	}
-	if !agentLoadsPrefixSkills(in.AutoLoadSkills, in.DeclaredSkills) {
-		s.log.Debug("skill capture: skipping agent that does not auto-load prefix skills",
+	if !agentOptsInToCapture(in) {
+		s.log.Debug("skill capture: agent has not opted into learned skills",
 			slog.String("agent_id", in.AgentID))
 		return
 	}
@@ -220,18 +220,20 @@ func (s *CaptureService) AfterRun(ctx context.Context, in AfterRunInput) {
 	}
 }
 
-// agentLoadsPrefixSkills mirrors the executor's AutoLoadSkills gate: learned
-// skills are only useful if the next run will load them.
-func agentLoadsPrefixSkills(autoLoad bool, declared []string) bool {
-	if autoLoad {
+// agentOptsInToCapture reports whether this agent takes part in automatic
+// capture. Learning and loading are separate choices: an agent may keep learning
+// with loading switched off (the proposal waits until it is turned on), so
+// auto-load is one opt-in but not the only one. An explicit skill list opts in,
+// and so does an explicit "suggest" override — that is a human saying "review
+// this agent's runs", which does not depend on what the run currently loads.
+// The project policy is still the master switch (ResolveCaptureMode above).
+func agentOptsInToCapture(in AfterRunInput) bool {
+	if in.AutoLoadSkills || len(in.DeclaredSkills) > 0 {
 		return true
 	}
-	for _, n := range declared {
-		if n == "*" {
-			return true
-		}
-	}
-	return false
+	return in.AgentCapture != nil &&
+		in.AgentCapture.Mode != nil &&
+		strings.EqualFold(strings.TrimSpace(*in.AgentCapture.Mode), string(SkillCaptureSuggest))
 }
 
 func (s *CaptureService) projectConfig(ctx context.Context, projectID string) *ProjectSkillCaptureConfig {

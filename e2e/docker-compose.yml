@@ -106,10 +106,12 @@ services:
 
   # ─────────────────────────────────────────────────────────────────────────
   # Stub GitHub API — impersonates a *private* GitHub repository over the REST
-  # v3 contract (tree + blob endpoints) so the GitHub data-source connector can
-  # be exercised end to end without a real repo, token, or egress. The server's
-  # GITHUB_API_BASE_URL points here; host-run API tests seed and mutate the
-  # repository through the stub's /_control routes.
+  # v3 contract (tree + blob endpoints) and the codeload tarball contract, so
+  # both the GitHub data-source connector and the skill-import endpoint can be
+  # exercised end to end without a real repo, token, or egress. The server's
+  # GITHUB_API_BASE_URL and GITHUB_CODELOAD_BASE_URL both point here; host-run
+  # API tests seed and mutate the repository through the stub's /_control
+  # routes.
   # ─────────────────────────────────────────────────────────────────────────
   github-stub:
     build:
@@ -270,6 +272,12 @@ services:
       # The API origin is a deployment setting (never per source), so this is
       # what lets the connector target the stub instead of api.github.com.
       GITHUB_API_BASE_URL: "http://github-stub:8080"
+      # Point the skill-import tarball hop at the same stub. The codeload origin
+      # is a deployment setting too (never per source), so a pinned-commit
+      # install runs entirely in this stack instead of reaching
+      # codeload.github.com. The stub serves the tarball from the tree its
+      # /_control routes seeded, preserving each file's executable bit.
+      GITHUB_CODELOAD_BASE_URL: "http://github-stub:8080"
       # Point the Gmail data-source connector at the local Gmail stub: the API
       # origin and the OAuth2 refresh grant are both deployment settings, so a
       # sync never reaches Google.

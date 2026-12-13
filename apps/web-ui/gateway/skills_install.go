@@ -135,6 +135,23 @@ func composeSkillImportSource(source, ref string) string {
 	return out
 }
 
+// skillImportRefAfterPlan is the ref field's value once a plan request has run.
+//
+// A ref that reached a plan was folded into the source by
+// composeSkillImportSource, so the source now names it — and compose never lets
+// the field override a source that already names a ref. Re-rendering the typed
+// ref beside that source would hand the person a field whose next edit is
+// silently ignored (the field exists to name a ref the source does not), so it
+// re-renders empty: the source field is what now edits the ref. The typed value
+// survives only when there was no source to fold it into, so an empty submit
+// does not throw away what was typed.
+func skillImportRefAfterPlan(source, ref string) string {
+	if strings.TrimSpace(source) == "" {
+		return strings.TrimSpace(ref)
+	}
+	return ""
+}
+
 // bareGitHubRepo reports whether source is the GitHub tree form naming only
 // owner/repo — the one URL shape that leaves the ref unset, and so the one the
 // ref field can fill. The test mirrors memory's parseSourceURL: https, the
@@ -278,14 +295,10 @@ func (s *Server) uiPlanSkillImport(c echo.Context) error {
 	if token == "" {
 		token = s.skillImportToken(c)
 	}
-	if token != "" {
-		s.setSkillImportToken(c, token)
-	}
 	composed := composeSkillImportSource(source, ref)
 	d := skillInstallPageData{
-		Source:    composed,
-		Ref:       ref,
-		HeldToken: s.skillImportToken(c) != "",
+		Source: composed,
+		Ref:    skillImportRefAfterPlan(source, ref),
 	}
 	switch source {
 	case "":
@@ -301,6 +314,18 @@ func (s *Server) uiPlanSkillImport(c echo.Context) error {
 			break
 		}
 		d.Plan = plan
+		// Park the token only once the plan was accepted. Setting the cookie
+		// before the attempt would let a page that keeps submitting a refused
+		// plan (a scripted one, or a person retrying a bad source) refresh a
+		// 15-minute TTL indefinitely, keeping a credential alive past the point
+		// the user walked away from the review.
+		if token != "" {
+			s.setSkillImportToken(c, token)
+			d.HeldToken = true
+		}
+	}
+	if !d.HeldToken {
+		d.HeldToken = s.skillImportToken(c) != ""
 	}
 	if targetsResultsRegion(c.Request(), skillImportReviewRegionID) {
 		renderPartial(c.Response().Writer, c.Request(), skillImportReviewRegion(d))

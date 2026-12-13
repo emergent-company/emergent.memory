@@ -202,6 +202,13 @@ echo "— swiftformat --lint"
 swiftformat_lint_retry_on_crash "${connector_dir}/.swiftformat" "${swift_files[@]}"
 
 echo "— swiftlint"
-swiftlint lint --strict --config "${connector_dir}/.swiftlint.yml" \
-  --baseline "${connector_dir}/.swiftlint.baseline" \
+# Same exposure as the iOS ratchet: SwiftLint exits 70 when one of its own rules
+# times out on a contended runner. Retry only that signature; a real violation
+# or an internal error still fails — see scripts/lib/swiftlint-lint.sh (#1779).
+# shellcheck source=../../scripts/lib/swiftlint-lint.sh
+# shellcheck disable=SC1091
+. "${repo_root}/scripts/lib/swiftlint-lint.sh"
+swiftlint_lint_retry_on_timeout \
+  "${connector_dir}/.swiftlint.yml" \
+  "${connector_dir}/.swiftlint.baseline" \
   "${swift_files[@]}"

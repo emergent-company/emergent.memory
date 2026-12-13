@@ -50,6 +50,20 @@ func LiveStrings() []string {
 	return out
 }
 
+// TerminalStrings returns Terminal() as plain strings, for query builders. Use
+// it — not "NOT IN LiveStrings()" — to decide that a run has stopped executing:
+// `cancelling` is deliberately absent from Live() because it does not own the
+// live-run slot, but the run is still executing while the stop is acknowledged,
+// so a predicate written as the complement of Live() would treat it as dead.
+func TerminalStrings() []string {
+	terminal := Terminal()
+	out := make([]string, len(terminal))
+	for i, s := range terminal {
+		out[i] = string(s)
+	}
+	return out
+}
+
 // IsLive reports whether s is one of the Live statuses.
 func IsLive(s Status) bool {
 	switch s {

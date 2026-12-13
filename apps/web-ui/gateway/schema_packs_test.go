@@ -54,7 +54,7 @@ func TestRenderSchemaRailOnEverySchemaPage(t *testing.T) {
 		},
 		{
 			name:   "schema packs list",
-			page:   func(t *testing.T) string { return renderHTML(t, SchemaPacksPage(nil, nil)) },
+			page:   func(t *testing.T) string { return renderHTML(t, SchemaPacksPage(nil, nil, "")) },
 			active: packsActive,
 		},
 		{
@@ -560,6 +560,8 @@ func TestUISchemaPackDetailPendingReview(t *testing.T) {
 		"places (Customer → Order)",
 		`action="/schema/packs/discovered-1/install"`,
 		"Install pack",
+		`action="/schema/packs/discovered-1/discard"`,
+		"Discard pack",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("pending pack page missing %q", want)
@@ -652,6 +654,66 @@ func TestUISchemaPackInstallFailureStaysOnThePack(t *testing.T) {
 	}
 	if len(f.assignedSchemaPacks) != 0 {
 		t.Fatalf("assigned packs = %v, want none", f.assignedSchemaPacks)
+	}
+}
+
+// TestUISchemaPackDiscard pins the reject action: the discovery result the
+// operator does not want is deleted, not left in the catalog, and the list page
+// confirms the delete. A bad pack with no discard action was a dead end (#1792).
+func TestUISchemaPackDiscard(t *testing.T) {
+	f := &fakeMemory{}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.GET("/schema/packs", s.uiSchemaPacks)
+	e.POST("/schema/packs/:id/discard", s.uiSchemaPackDiscard)
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/schema/packs/discovered-1/discard", nil))
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("discard status = %d, want 303", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); loc != "/schema/packs?discarded=1" {
+		t.Errorf("discard location = %q", loc)
+	}
+	if len(f.deletedSchemaPacks) != 1 || f.deletedSchemaPacks[0] != "discovered-1" {
+		t.Fatalf("deleted packs = %v, want [discovered-1]", f.deletedSchemaPacks)
+	}
+	if len(f.assignedSchemaPacks) != 0 {
+		t.Fatalf("assigned packs = %v, want none", f.assignedSchemaPacks)
+	}
+
+	rec = httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/schema/packs?discarded=1", nil))
+	if !strings.Contains(rec.Body.String(), "Pack discarded") {
+		t.Error("the landing page must confirm the discard")
+	}
+
+	rec = httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/schema/packs", nil))
+	if strings.Contains(rec.Body.String(), "Pack discarded") {
+		t.Error("a plain page load must not repeat the discard confirmation")
+	}
+}
+
+// TestUISchemaPackDiscardFailureStaysOnThePack pins the error path: a refused
+// delete (the pack was installed meanwhile, or the caller lost write access)
+// reports on the pack page instead of pretending it was removed.
+func TestUISchemaPackDiscardFailureStaysOnThePack(t *testing.T) {
+	f := &fakeMemory{schemaPackErr: errors.New("cannot delete schema that is assigned to projects")}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.POST("/schema/packs/:id/discard", s.uiSchemaPackDiscard)
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/schema/packs/pack-1/discard", nil))
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("discard status = %d, want 303", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); !strings.HasPrefix(loc, "/schema/packs/pack-1?err=") {
+		t.Errorf("discard location = %q, want the pack page with ?err=", loc)
+	}
+	if len(f.deletedSchemaPacks) != 0 {
+		t.Fatalf("deleted packs = %v, want none", f.deletedSchemaPacks)
 	}
 }
 

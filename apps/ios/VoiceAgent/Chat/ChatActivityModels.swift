@@ -34,9 +34,15 @@ struct QuestionRequest: Identifiable, Equatable {
     let placeholder: String?
     let maxLength: Int?
     var submittedAnswer: String?
+    /// The agent question's lifecycle status (`question_status` on the recorded
+    /// wire). A live question event leaves it nil and is answerable by
+    /// definition. A recorded question that left `pending` without an answer is
+    /// settled: the server rejects any submission with 409 (#2097).
+    var lifecycleStatus: String?
 
     init(questionId: String, question: String, interactionType: QuestionInteractionType,
-         options: [ChatQuestionOption], placeholder: String?, maxLength: Int?, submittedAnswer: String? = nil)
+         options: [ChatQuestionOption], placeholder: String?, maxLength: Int?,
+         submittedAnswer: String? = nil, lifecycleStatus: String? = nil)
     {
         self.questionId = questionId
         self.question = question
@@ -45,6 +51,7 @@ struct QuestionRequest: Identifiable, Equatable {
         self.placeholder = placeholder
         self.maxLength = maxLength
         self.submittedAnswer = submittedAnswer
+        self.lifecycleStatus = lifecycleStatus
     }
 
     var id: String {
@@ -53,6 +60,18 @@ struct QuestionRequest: Identifiable, Equatable {
 
     var isAnswered: Bool {
         submittedAnswer != nil
+    }
+
+    /// A cancelled or expired question stays in the transcript as a static
+    /// record; only a pending one offers answer controls.
+    var isInactive: Bool {
+        lifecycleStatus == "cancelled" || lifecycleStatus == "expired"
+    }
+
+    /// Whether the card should collect an answer. Answered and cancelled/
+    /// expired questions are both settled records.
+    var isAnswerable: Bool {
+        !isAnswered && !isInactive
     }
 }
 

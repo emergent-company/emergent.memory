@@ -63,10 +63,61 @@ func TestAuthorizeProjectClaim(t *testing.T) {
 		name       string
 		user       *auth.AuthUser
 		projectID  string
+		allowlist  map[string]struct{}
 		setup      func(t *testing.T, mock sqlmock.Sqlmock)
 		wantErr    bool
 		wantStatus int // 0 = no error
 	}{
+		{
+			name:      "empty claim passes even under an allowlist",
+			user:      &auth.AuthUser{ID: "u1", Scopes: []string{"agents:read"}},
+			projectID: "",
+			allowlist: map[string]struct{}{"proj-allowed": {}},
+			wantErr:   false,
+		},
+		{
+			name:       "allowlist refuses a project outside it before any membership lookup",
+			user:       &auth.AuthUser{ID: "u1", Scopes: []string{"graph:write"}},
+			projectID:  "proj-other",
+			allowlist:  map[string]struct{}{"proj-allowed": {}},
+			wantErr:    true,
+			wantStatus: 403,
+		},
+		{
+			name: "allowlist refuses even a project-bound token's own project",
+			user: &auth.AuthUser{
+				APITokenID: "tok1", ID: "u1", APITokenProjectID: "proj-own", Scopes: []string{"agents:write"},
+			},
+			projectID:  "proj-own",
+			allowlist:  map[string]struct{}{"proj-allowed": {}},
+			wantErr:    true,
+			wantStatus: 403,
+		},
+		{
+			name:      "allowlist admits a listed project for a session member",
+			user:      &auth.AuthUser{ID: "u1", Scopes: []string{"graph:write"}},
+			projectID: "proj-allowed",
+			allowlist: map[string]struct{}{"proj-allowed": {}},
+			setup: func(t *testing.T, mock sqlmock.Sqlmock) {
+				expectProjectOrg(t, mock, "org-1")
+				expectMembership(t, mock, true)
+			},
+			wantErr: false,
+		},
+		{
+			name: "allowlist admits a listed project for an OAuth connector",
+			user: &auth.AuthUser{
+				APITokenID: "tok1", ID: "u1", APITokenProjectID: "proj-own", Scopes: []string{"graph:write"},
+			},
+			projectID: "proj-allowed",
+			allowlist: map[string]struct{}{"proj-own": {}, "proj-allowed": {}},
+			setup: func(t *testing.T, mock sqlmock.Sqlmock) {
+				expectOAuthGrant(t, mock, true)
+				expectProjectOrg(t, mock, "org-1")
+				expectMembership(t, mock, true)
+			},
+			wantErr: false,
+		},
 		{
 			name:      "empty claim passes",
 			user:      &auth.AuthUser{ID: "u1", Scopes: []string{"agents:read"}},
@@ -183,7 +234,7 @@ func TestAuthorizeProjectClaim(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(t, mock)
 			}
-			svc := &Service{db: db}
+			svc := &Service{db: db, allowedProjects: tc.allowlist}
 
 			err := svc.authorizeProjectClaim(context.Background(), tc.user, tc.projectID)
 

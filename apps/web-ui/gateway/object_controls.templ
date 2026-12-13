@@ -305,16 +305,22 @@ templ objectWorkActionContext(target objectWorkControlTarget, returnTo string) {
 // latest run ended with a failure class and has nothing live on it. It reuses
 // the existing class string and the retry/continue API; no new object type,
 // status or lifecycle is introduced.
+//
+// The box is one row: the class badge and its explanation lead, the action
+// button trails, so a reader sees what stopped and what to do about it on one
+// line (feedback #1994). The content block stays the section's first element
+// child and the button's wrapper its second, so the captured anchor on the
+// object-work-attention test id (its second div) still resolves to the button.
 templ objectWorkOutcomePanel(obj *GraphObject, work *WorkItem, target objectWorkControlTarget) {
 	{{ returnTo := "/objects/" + url.PathEscape(obj.ID)
 	action := workAttentionAction(*work)
 	actionURL := "/work/items/" + url.PathEscape(work.CanonicalID) + "/" + action }}
-	<section class="rounded-box border border-warning/30 bg-warning/5 p-4" data-testid="object-work-attention">
-		<div class="flex flex-wrap items-center gap-2">
+	<section class="flex flex-wrap items-center justify-between gap-2 rounded-box border border-warning/30 bg-warning/5 p-4" data-testid="object-work-attention">
+		<div class="flex min-w-0 flex-wrap items-center gap-2">
 			@ui.Badge(ui.BadgeProps{Label: workFailureClassLabel(work.LatestRunFailureClass), Variant: ui.BadgeWarning, Size: ui.BadgeSizeSM})
 			<span class="text-xs font-medium text-muted">{ workAttentionText(work.LatestRunFailureClass) }</span>
 		</div>
-		<div class="mt-3 flex flex-wrap gap-2">
+		<div class="flex shrink-0 flex-wrap items-center gap-2">
 			<form
 				method="post"
 				action={ templ.URL(actionURL) }

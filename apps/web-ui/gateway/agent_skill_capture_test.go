@@ -308,10 +308,10 @@ func TestAgentSkillsFormWarnsWhenProjectCaptureOff(t *testing.T) {
 	}
 }
 
-// TestAgentSkillsFormWarnsWhenCaptureOnWithoutAutoLoad pins the honesty gap:
-// with capture effectively on but auto-load off, AfterRun skips the agent, so
-// the form must say so instead of only showing the effective mode.
-func TestAgentSkillsFormWarnsWhenCaptureOnWithoutAutoLoad(t *testing.T) {
+// TestAgentSkillsFormSaysCaptureAndLoadingAreIndependent pins the decoupling:
+// capture no longer depends on auto-load, so the form explains the two
+// switches instead of warning that a run will be skipped.
+func TestAgentSkillsFormSaysCaptureAndLoadingAreIndependent(t *testing.T) {
 	boolPtr := func(v bool) *bool { return &v }
 	html := renderHTML(t, agentSkillsSettingsForm(agentSettingsData{
 		Section:              sectionSkills,
@@ -320,56 +320,17 @@ func TestAgentSkillsFormWarnsWhenCaptureOnWithoutAutoLoad(t *testing.T) {
 		ProjectCaptureMode:   "auto",
 		EffectiveCaptureMode: "auto",
 	}))
-	if !strings.Contains(html, "does not load its own captured skills") {
-		t.Error("expected the capture-will-be-skipped warning")
+	if !strings.Contains(html, "Capture and loading are independent") {
+		t.Error("expected the capture/loading independence note")
 	}
-	if !strings.Contains(html, "Load this agent&#39;s own captured skills on each run") &&
-		!strings.Contains(html, "Load this agent's own captured skills on each run") {
-		t.Error("expected the auto-load toggle")
+	if strings.Contains(html, "does not load its own captured skills") {
+		t.Error("the skipped-run warning must be gone now that capture does not depend on auto-load")
 	}
 	if !strings.Contains(html, `name="autoLoadSkills"`) {
 		t.Error("toggle must submit autoLoadSkills")
 	}
 	if inputIsChecked(html, "agent-settings-autoload-skills") {
 		t.Error("auto-load toggle must render unchecked when the agent does not auto-load")
-	}
-
-	loaded := renderHTML(t, agentSkillsSettingsForm(agentSettingsData{
-		Section:              sectionSkills,
-		Agent:                &AgentDefinition{ID: "a1", Name: "diane", AutoLoadSkills: boolPtr(true)},
-		CaptureKnown:         true,
-		ProjectCaptureMode:   "auto",
-		EffectiveCaptureMode: "auto",
-	}))
-	if strings.Contains(loaded, "does not load its own captured skills") {
-		t.Error("no warning when the agent does auto-load prefix skills")
-	}
-	if !inputIsChecked(loaded, "agent-settings-autoload-skills") {
-		t.Error("auto-load toggle must render checked when the agent auto-loads")
-	}
-
-	// memory's agentLoadsPrefixSkills treats "*" as loading prefix skills, so a
-	// wildcard agent captures fine even with the toggle off — no warning.
-	wildcard := renderHTML(t, agentSkillsSettingsForm(agentSettingsData{
-		Section:              sectionSkills,
-		Agent:                &AgentDefinition{ID: "a1", Name: "diane", AutoLoadSkills: boolPtr(false), Skills: []string{"*"}},
-		CaptureKnown:         true,
-		ProjectCaptureMode:   "auto",
-		EffectiveCaptureMode: "auto",
-	}))
-	if strings.Contains(wildcard, "does not load its own captured skills") {
-		t.Error("no warning when the agent declares the * wildcard")
-	}
-
-	off := renderHTML(t, agentSkillsSettingsForm(agentSettingsData{
-		Section:              sectionSkills,
-		Agent:                &AgentDefinition{ID: "a1", Name: "diane"},
-		CaptureKnown:         true,
-		ProjectCaptureMode:   "off",
-		EffectiveCaptureMode: "off",
-	}))
-	if strings.Contains(off, "does not load its own captured skills") {
-		t.Error("no skip warning when capture is off")
 	}
 }
 
@@ -580,37 +541,5 @@ func TestAgentDefinitionAutoLoadSkillsWireShape(t *testing.T) {
 				t.Errorf("marshal = %s, want %s", raw, tc.want)
 			}
 		})
-	}
-}
-
-// TestCaptureSkippedWithoutAutoLoad pins the warning predicate: it must follow
-// the resolved mode and memory's real gate, not the rendered label, and only
-// fire when AfterRun will actually skip the agent.
-func TestCaptureSkippedWithoutAutoLoad(t *testing.T) {
-	boolPtr := func(v bool) *bool { return &v }
-	tests := []struct {
-		mode  string
-		agent *AgentDefinition
-		want  bool
-	}{
-		{"suggest", &AgentDefinition{AutoLoadSkills: boolPtr(false)}, true},
-		{"auto", &AgentDefinition{AutoLoadSkills: boolPtr(false)}, true},
-		{"SUGGEST", &AgentDefinition{AutoLoadSkills: boolPtr(false)}, true},
-		{"suggest", &AgentDefinition{}, true},
-		{"off", &AgentDefinition{}, false},
-		{"", &AgentDefinition{}, false},
-		{"suggest", &AgentDefinition{AutoLoadSkills: boolPtr(true)}, false},
-		{"auto", &AgentDefinition{AutoLoadSkills: boolPtr(true)}, false},
-		{"suggest", nil, true},
-		// memory's agentLoadsPrefixSkills treats a "*" declaration as loading
-		// prefix skills, so a wildcard agent is not skipped and must not warn.
-		{"suggest", &AgentDefinition{AutoLoadSkills: boolPtr(false), Skills: []string{"*"}}, false},
-		{"auto", &AgentDefinition{Skills: []string{"*"}}, false},
-		{"suggest", &AgentDefinition{AutoLoadSkills: boolPtr(false), Skills: []string{"other"}}, true},
-	}
-	for _, tc := range tests {
-		if got := captureSkippedWithoutAutoLoad(tc.mode, tc.agent); got != tc.want {
-			t.Errorf("captureSkippedWithoutAutoLoad(%q, %+v) = %v, want %v", tc.mode, tc.agent, got, tc.want)
-		}
 	}
 }

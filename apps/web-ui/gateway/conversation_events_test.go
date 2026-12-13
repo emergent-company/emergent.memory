@@ -715,3 +715,32 @@ func TestDeriveRunBucketLegacyError(t *testing.T) {
 		t.Errorf("deriveRunBucket(error) = %q, want %q", got, runBucketFailed)
 	}
 }
+
+// TestRunStateFromTimelineIgnoresSettledQuestion pins the input-required bucket
+// against cancelled/expired questions (#2097): they have no response, but they
+// are settled, so they must not keep the conversation "waiting on you" after
+// the question is withdrawn.
+func TestRunStateFromTimelineIgnoresSettledQuestion(t *testing.T) {
+	items := []TimelineItem{{
+		Kind: "tool_call", RunID: "run-1", ToolName: "ask_user",
+		ToolOutput: json.RawMessage(`{"question_id":"q-1"}`),
+	}}
+	matchNone := func(ToolApprovalItem) bool { return false }
+
+	pending := []AgentQuestionItem{{ID: "q-1", Status: "pending"}}
+	st := runStateFromTimeline(items, nil, pending, matchNone)
+	if len(st.pendingQuestions) != 1 || st.pendingQuestions[0] != "q-1" {
+		t.Fatalf("pending question not surfaced: %+v", st.pendingQuestions)
+	}
+	if st.bucket != runBucketNeedsInput {
+		t.Errorf("bucket = %q, want %q while the question is pending", st.bucket, runBucketNeedsInput)
+	}
+
+	for _, status := range []string{"cancelled", "expired", "answered"} {
+		settled := []AgentQuestionItem{{ID: "q-1", Status: status}}
+		st := runStateFromTimeline(items, nil, settled, matchNone)
+		if len(st.pendingQuestions) != 0 {
+			t.Errorf("%s question still listed as pending: %v", status, st.pendingQuestions)
+		}
+	}
+}

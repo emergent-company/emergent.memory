@@ -121,7 +121,7 @@ func classifyRunErrorMessage(msg string) FailureClass {
 	}
 	lower := strings.ToLower(msg)
 	switch {
-	case strings.Contains(lower, "step watchdog") || strings.Contains(lower, "no progress within"):
+	case isStepWatchdogMessage(lower):
 		return FailureClassStepWatchdog
 	case strings.Contains(lower, "server restarted") ||
 		strings.Contains(lower, "queue teardown") ||
@@ -148,6 +148,15 @@ func classifyRunErrorMessage(msg string) FailureClass {
 	default:
 		return ""
 	}
+}
+
+// isStepWatchdogMessage reports whether a terminal error text names the
+// no-progress step watchdog (the cancel reason executor_watchdog.go records).
+// It is shared by the board's outcome classifier and the item failure policy so
+// the two cannot disagree about what a watchdog stop is (issue #2013).
+func isStepWatchdogMessage(msg string) bool {
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "step watchdog") || strings.Contains(lower, "no progress within")
 }
 
 // terminalRunOutcome combines the run's own terminal status with its tool-call

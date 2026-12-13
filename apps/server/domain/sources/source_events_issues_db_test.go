@@ -165,6 +165,9 @@ func TestSourceEventDispatcherIssueLandsInBacklog(t *testing.T) {
 	require.Equal(t, trigger.ID.String(), store.req.Properties["source_trigger_id"],
 		"the provenance a human board move needs is stamped on ingest")
 	require.Equal(t, "coding-agent", store.req.Properties[agents.SourceDispatchedByProperty])
+	require.Equal(t, "mkucharz", store.req.Properties["reporter"],
+		"the board carries who reported the issue, distinct from the agent assignee")
+	require.Equal(t, "User", store.req.Properties["reporter_type"])
 	_, hasInvocation := store.req.Properties["run_invocation"]
 	require.False(t, hasInvocation, "invocation must not be trusted from graph properties")
 
@@ -250,6 +253,20 @@ func TestSourceEventDispatcherIssueLandsInBacklog(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, SourceEventSkipped, ev.State)
 	}
+
+	// A delivery whose payload omits the author must not erase the reporter an
+	// earlier delivery recorded: the upsert replaces the property bag, and a
+	// relayed or synthetic payload can arrive without `issue.user`.
+	store.req = nil
+	store.head = &graph.GraphObject{
+		CanonicalID: uuid.New(), Type: "GitHubIssue", Status: ptr("ready"), Assignee: ptr(""),
+		Properties: map[string]any{"reporter": "mkucharz", "reporter_type": "User"},
+	}
+	noUser := []byte(`{"action":"labeled","installation":{"id":42},"repository":{"full_name":"owner/repo"},"issue":{"number":737,"title":"fix it","body":"details","state":"open","html_url":"https://github.com/owner/repo/issues/737","labels":[]}}`)
+	require.NoError(t, dispatcher.HandleWebhook(ctx, app.WebhookKey, "issues", "d-issue-no-user", signWebhook(webhookSecret, noUser), noUser))
+	require.NotNil(t, store.req)
+	require.Equal(t, "mkucharz", store.req.Properties["reporter"], "a payload without a user keeps the recorded reporter")
+	require.Equal(t, "User", store.req.Properties["reporter_type"])
 
 	// Reopening an item a human closed puts it back in Backlog, unassigned, with
 	// its provenance restamped: the item (re)enters the board, so it takes a

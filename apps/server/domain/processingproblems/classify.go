@@ -21,6 +21,37 @@ func Classify(queue, message string) Failure {
 	}
 
 	switch {
+	// A document parse that produced nothing is an input problem, decided before
+	// every other rule: the message carries the file name and byte size, whose
+	// digits ("IMG_4012", "503 B") otherwise match the HTTP-status rules below
+	// and would report a credential or provider failure — retryable, so the
+	// sweeper would re-queue a permanently unreadable file (#2083). The queue
+	// gate keeps an unrelated upload message ("the file has no readable text",
+	// 415) out of this copy.
+	case queue == QueueDocumentParsing && containsAny(msg, "no readable text"):
+		return Failure{
+			Class:       ClassInput,
+			Summary:     "The image has no readable text.",
+			Remediation: "Upload a larger, sharper copy — a full-size photo or screenshot where any text is legible. If the image is meant to be described rather than read, add a comment instead.",
+			Retryable:   false,
+		}
+
+	case queue == QueueDocumentParsing && containsAny(msg, "no speech that could be transcribed"):
+		return Failure{
+			Class:       ClassInput,
+			Summary:     "The recording has no speech to transcribe.",
+			Remediation: "Check that the recording contains audible speech, then upload it again.",
+			Retryable:   false,
+		}
+
+	case queue == QueueDocumentParsing && containsAny(msg, "no extractable text"):
+		return Failure{
+			Class:       ClassInput,
+			Summary:     "The document has no text to extract.",
+			Remediation: "If it is a scan or a photo, upload a sharper copy. If it is a document, add the text you want remembered, then retry.",
+			Retryable:   false,
+		}
+
 	// A rejected OAuth *client* is not a dead grant: the app configuration (or
 	// the client registration) is what the authorization server refused, so
 	// reconnecting does not help — an administrator has to restore or replace it.
@@ -279,7 +310,7 @@ func emptyFailure(queue string) Failure {
 	case QueueDiscovery:
 		return Failure{Class: ClassInternal, Summary: "Schema discovery stopped before finishing.", Remediation: "Retry discovery from the schema area.", Retryable: true}
 	case QueueDocumentParsing:
-		return Failure{Class: ClassInput, Summary: "The document could not be converted.", Remediation: "Re-upload the document or check its format.", Retryable: false}
+		return Failure{Class: ClassInput, Summary: "The document could not be converted.", Remediation: "Re-upload it; if it is an image or a scan, upload a sharper copy where any text is legible.", Retryable: false}
 	default:
 		return Failure{Class: ClassInternal, Summary: "The run stopped without an error message.", Remediation: "Retry. If it repeats, report it.", Retryable: true}
 	}

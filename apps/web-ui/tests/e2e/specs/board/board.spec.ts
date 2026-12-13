@@ -2,11 +2,11 @@ import { test, expect } from '@playwright/test';
 import { expectAppPage, goto } from '../../helpers/page';
 import { scopedPath } from '../../helpers/scope';
 
-// Work board read surface. One status × execution matrix renders per selected
-// board-enabled object type (gateway/work.templ WorkBoardFrame), so the assertion
-// pins the swap region, the live-refresh wiring and the two legal render shapes
-// (at least one matrix, or an empty state) rather than a fixed lane list — the
-// lanes belong to the seeded object types, not to the page.
+// Work board read surface. One type per page renders its status lanes
+// (gateway/work.templ WorkBoardFrame), so the assertion pins the swap region,
+// the type tabs, the live-refresh wiring and the two legal render shapes (at
+// least one lane, or an empty state) rather than a fixed lane list — the lanes
+// belong to the seeded object types, not to the page.
 //
 // This file must NOT end in `-ui.spec.ts` so it lands in the chromium (read)
 // project.
@@ -19,7 +19,7 @@ test.describe('Work board page', () => {
     // Stable anchors: the main-content root (title-derived) and the board region.
     await expect(page.getByTestId('page-work')).toBeVisible();
     await expect(page.getByTestId('work-board')).toBeVisible();
-    await expect(page.getByTestId('work-board-count')).toBeVisible();
+    await expect(page.getByTestId('work-board-tabs')).toBeVisible();
 
     // Live refresh: the board subscribes to its own stream, and the region the
     // frames morph into carries the project's status map the drag reads. The

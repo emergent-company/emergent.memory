@@ -582,6 +582,12 @@ type ObjectExtractionResults struct {
 	// kb.extraction_quarantine (when apply.quarantine_unknown_types is on);
 	// zero when quarantine is off or nothing was dropped.
 	Quarantined int
+	// SchemaViolations counts property-schema constraints a lenient extraction
+	// write withheld instead of rejecting the entity (#1802). The entity was
+	// persisted: this is a report of questionable values, not a loss, and it is
+	// deliberately not folded into FailedItems. The run's
+	// debug_info.schema_violations is rebuilt from this fold.
+	SchemaViolations int
 	// ProposedRelationships counts the relationships the model proposed, before
 	// type filtering, dropping or persistence failures. RelationshipsCreated
 	// cannot stand in for it: it counts rows actually written, so a filtered or

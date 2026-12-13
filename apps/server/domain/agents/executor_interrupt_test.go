@@ -81,3 +81,83 @@ func TestRunInterruptedByTeardown(t *testing.T) {
 		})
 	}
 }
+
+// TestCancelTerminalOutcome locks how a run whose context ended is finalized.
+// The regression it guards (issue #2010): a bare context cancellation — no
+// detector reason, no person, no teardown — was recorded as RunStatusError, so
+// the worker pool counted it against the agent's consecutive-failure breaker and
+// a work run blocked its item as poison. A cancelled worker is not a failure.
+func TestCancelTerminalOutcome(t *testing.T) {
+	teardownMsg := `agent queue "coding" workers retired (worker pool stopping)`
+
+	cases := []struct {
+		name         string
+		ctxErr       error
+		cancelReason string
+		handleReason string
+		teardownMsg  string
+		wantStatus   AgentRunStatus
+		wantReason   string
+		wantRecorded string
+	}{
+		{
+			name:         "bare cancel is a lost worker, not a failure",
+			ctxErr:       context.Canceled,
+			wantStatus:   RunStatusCancelled,
+			wantReason:   "worker_lost",
+			wantRecorded: CancelReasonWorkerLost,
+		},
+		{
+			name:         "step watchdog is a failure",
+			ctxErr:       context.Canceled,
+			cancelReason: "agent stopped: step watchdog timeout — no progress within 10m0s",
+			wantStatus:   RunStatusError,
+			wantReason:   "cancelled",
+		},
+		{
+			name:         "doom loop is a failure",
+			ctxErr:       context.Canceled,
+			cancelReason: "agent stopped: tool-only loop detected",
+			wantStatus:   RunStatusError,
+		},
+		{
+			name:         "a person pressing cancel is a cancel by the operator",
+			ctxErr:       context.Canceled,
+			handleReason: userCancelReason,
+			wantStatus:   RunStatusCancelled,
+			wantReason:   "user_cancelled",
+			wantRecorded: CancelReasonOperator,
+		},
+		{
+			name:        "queue teardown keeps its own diagnosis and fails the run",
+			ctxErr:      context.Canceled,
+			teardownMsg: teardownMsg,
+			wantStatus:  RunStatusError,
+			wantReason:  "queue_teardown",
+		},
+		{
+			name:       "a real timeout is a failure",
+			ctxErr:     context.DeadlineExceeded,
+			wantStatus: RunStatusError,
+			wantReason: "timeout",
+		},
+		{
+			name:         "a detector reason outranks a teardown message",
+			ctxErr:       context.Canceled,
+			cancelReason: "agent stopped: doom loop",
+			teardownMsg:  teardownMsg,
+			wantStatus:   RunStatusError,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			status, reason, _, recorded := cancelTerminalOutcome(tc.ctxErr, tc.cancelReason, tc.handleReason, tc.teardownMsg)
+			require.Equal(t, tc.wantStatus, status)
+			if tc.wantReason != "" {
+				require.Equal(t, tc.wantReason, reason)
+			}
+			require.Equal(t, tc.wantRecorded, recorded)
+		})
+	}
+}

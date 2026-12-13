@@ -390,6 +390,59 @@ func TestIsAudioFile(t *testing.T) {
 	}
 }
 
+func TestIsImageFile(t *testing.T) {
+	tests := []struct {
+		name     string
+		mimeType string
+		filename string
+		want     bool
+	}{
+		{"image by mime", "image/png", "figure.bin", true},
+		{"image by mime with parameter", "image/jpeg; charset=binary", "figure.bin", true},
+		// SVG is active content served back through a signed URL, so it is not
+		// a storable image even though it is a visual document.
+		{"svg is not a storable image", "image/svg+xml", "diagram.svg", false},
+		{"svg extension alone is not enough", "application/octet-stream", "diagram.svg", false},
+		// A client that sends a photo as a generic type still names the extension.
+		{"photo on a generic sniff", "application/octet-stream", "scan.JPG", true},
+		{"tiff extension", "application/octet-stream", "page.tif", true},
+		{"document is not an image", "application/pdf", "report.pdf", false},
+		{"unknown binary", "application/octet-stream", "data.bin", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsImageFile(tt.mimeType, tt.filename); got != tt.want {
+				t.Errorf("IsImageFile(%q, %q) = %v, want %v", tt.mimeType, tt.filename, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestStorableImageMIME(t *testing.T) {
+	tests := []struct {
+		name     string
+		mimeType string
+		want     string
+	}{
+		{"png", "image/png", "image/png"},
+		{"jpeg with parameters", "image/jpeg; charset=binary", "image/jpeg"},
+		{"canonicalises case", "IMAGE/PNG", "image/png"},
+		{"generic type is not an image", "application/octet-stream", ""},
+		// SVG is active content and never storable, whatever names it.
+		{"svg", "image/svg+xml", ""},
+		{"other image type", "image/x-icon", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := StorableImageMIME(tt.mimeType); got != tt.want {
+				t.Errorf("StorableImageMIME(%q) = %q, want %q", tt.mimeType, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestNormalizeMIMEType(t *testing.T) {
 	tests := map[string]string{
 		"":                            "",
@@ -716,6 +769,116 @@ func TestExtractText_DecodesSingleResultEnvelope(t *testing.T) {
 	}
 	if got.Metadata.Title != "Doc" {
 		t.Errorf("Metadata.Title = %q, want %q", got.Metadata.Title, "Doc")
+	}
+}
+
+// TestExtractText_DecodesExtractedImages pins Xberg 1.3.0's image JSON. The
+// default `data` field is an integer array; the usable bytes are in
+// `data_base64`, the page is `page_number`, and `format` is a bare name.
+// Decoding `data` into a string (the previous struct) made every parse whose
+// response carried images fail with a json type error.
+func TestExtractText_DecodesExtractedImages(t *testing.T) {
+	c := newExtractTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{
+			"results": [{
+				"content": "text around a figure",
+				"images": [{
+					"data": [137, 80, 78, 71],
+					"data_base64": "aGVsbG8=",
+					"format": "png",
+					"image_index": 0,
+					"page_number": 2,
+					"width": 10,
+					"height": 20,
+					"image_kind": "figure"
+				}]
+			}],
+			"errors": []
+		}`)
+	})
+
+	got, err := c.ExtractText(context.Background(), []byte("pdf-bytes"), "doc.pdf", "application/pdf", &ExtractOptions{ExtractImages: true})
+	if err != nil {
+		t.Fatalf("ExtractText() error = %v, want nil", err)
+	}
+	if len(got.Images) != 1 {
+		t.Fatalf("Images = %d, want 1", len(got.Images))
+	}
+	img := got.Images[0]
+	if img.DataBase64 != "aGVsbG8=" {
+		t.Errorf("DataBase64 = %q, want %q", img.DataBase64, "aGVsbG8=")
+	}
+	if img.Format != "png" {
+		t.Errorf("Format = %q, want %q", img.Format, "png")
+	}
+	if img.PageNumber != 2 {
+		t.Errorf("PageNumber = %d, want 2", img.PageNumber)
+	}
+}
+
+// TestExtractText_RequestsImageExtraction pins the request config: Xberg 1.3.0
+// returns images only when config.images is present (a per-request config
+// replaces the server default), and only carries bytes in data_base64 when
+// include_data_base64 is set.
+func TestExtractText_RequestsImageExtraction(t *testing.T) {
+	tests := []struct {
+		name       string
+		opts       *ExtractOptions
+		wantImages bool
+	}{
+		{name: "images requested", opts: &ExtractOptions{OCRLanguage: "eng", OCRBackend: "tesseract", ExtractImages: true}, wantImages: true},
+		{name: "images not requested", opts: &ExtractOptions{OCRLanguage: "eng", OCRBackend: "tesseract"}, wantImages: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotConfig struct {
+				Images *struct {
+					ExtractImages     bool `json:"extract_images"`
+					IncludeDataBase64 bool `json:"include_data_base64"`
+					MaxImageDimension int  `json:"max_image_dimension"`
+				} `json:"images"`
+			}
+
+			c := newExtractTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if err := r.ParseMultipartForm(1 << 20); err != nil {
+					t.Fatalf("ParseMultipartForm() error = %v", err)
+				}
+				raw := r.FormValue("config")
+				if raw == "" {
+					t.Fatal("config field missing from multipart request")
+				}
+				if err := json.Unmarshal([]byte(raw), &gotConfig); err != nil {
+					t.Fatalf("config is not valid JSON: %v (raw=%q)", err, raw)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"results":[{"content":"ok"}],"errors":[]}`)
+			})
+
+			if _, err := c.ExtractText(context.Background(), []byte("bytes"), "doc.pdf", "application/pdf", tt.opts); err != nil {
+				t.Fatalf("ExtractText() error = %v, want nil", err)
+			}
+
+			if !tt.wantImages {
+				if gotConfig.Images != nil {
+					t.Fatalf("config.images = %+v, want it absent when images are not requested", gotConfig.Images)
+				}
+				return
+			}
+			if gotConfig.Images == nil {
+				t.Fatal("config.images missing: Xberg would return no images at all")
+			}
+			if !gotConfig.Images.ExtractImages {
+				t.Error("config.images.extract_images = false, want true")
+			}
+			if !gotConfig.Images.IncludeDataBase64 {
+				t.Error("config.images.include_data_base64 = false, want true (data is an integer array)")
+			}
+			if gotConfig.Images.MaxImageDimension <= 0 {
+				t.Errorf("config.images.max_image_dimension = %d, want a positive bound", gotConfig.Images.MaxImageDimension)
+			}
+		})
 	}
 }
 

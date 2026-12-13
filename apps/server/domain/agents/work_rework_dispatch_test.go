@@ -136,7 +136,9 @@ func TestRequestChanges_SecondAgentBlockedBySubjectClaim(t *testing.T) {
 		SubjectObjectType: &objType,
 	})
 	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, `UPDATE kb.agent_runs SET status = 'error' WHERE id = ?`, seed.ID)
+	// 'error' is the pre-00113 name for the terminal 'failed', so a row seeded
+	// with it is neither live nor terminal; bind the canonical value.
+	_, err = db.ExecContext(ctx, `UPDATE kb.agent_runs SET status = ? WHERE id = ?`, string(RunStatusError), seed.ID)
 	require.NoError(t, err)
 
 	res, err := svc.RequestChanges(ctx, projectID, canonicalID, "reviewer-1", "fix it again")

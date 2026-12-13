@@ -51,6 +51,18 @@ func pendingProposalDepth(ctx context.Context, repo *Repository, log *slog.Logge
 	return n
 }
 
+// LearnedSkillEnabler turns on the learned-skill loader for the agent that
+// learned a skill. Applying a capture must make the skill available on that
+// agent's next run with no second configuration step; the loader is the agent's
+// own auto-load flag, and only the agents domain may write it. The interface
+// lives here, implemented by agents, so this domain never imports agents.
+//
+// Optional: a process without the agents domain (tests, standalone tooling)
+// still applies proposals; it just cannot flip the loader.
+type LearnedSkillEnabler interface {
+	EnsureLoadsLearnedSkills(ctx context.Context, projectID, agentID uuid.UUID) error
+}
+
 // ProposalService applies and rejects staged skill proposals. Apply is the one
 // write path: it goes through the normal skills store so embeddings,
 // content_hash and provenance stay consistent.
@@ -59,6 +71,7 @@ type ProposalService struct {
 	log      *slog.Logger
 	resolver ProposalResolver
 	notifier ProposalNotifier
+	enabler  LearnedSkillEnabler
 }
 
 // NewProposalService creates the proposal applier.
@@ -74,9 +87,37 @@ func (s *ProposalService) SetResolver(r ProposalResolver) { s.resolver = r }
 // just does not raise the project's action-required item.
 func (s *ProposalService) SetNotifier(n ProposalNotifier) { s.notifier = n }
 
-// resolveProposal keeps the staged-proposal inbox row in step with the queue
-// after a decision. A failed count or resolve is logged, never returned: the
-// decision has already committed, and a stale inbox row is not a failed review.
+// SetLearnedSkillEnabler installs the optional hook that turns on the learning
+// agent's loader when its capture is applied.
+func (s *ProposalService) SetLearnedSkillEnabler(e LearnedSkillEnabler) { s.enabler = e }
+
+// ensureLoadsLearnedSkills makes an applied capture available to the agent that
+// learned it. It runs after the proposal is marked applied, so a failure here
+// reports a half-done review rather than undoing a committed write; the skill
+// still exists, and the next apply (or a save from the agent page) flips the
+// flag again.
+func (s *ProposalService) ensureLoadsLearnedSkills(ctx context.Context, p *SkillProposal) {
+	if s.enabler == nil || p == nil || p.AgentID == nil {
+		return
+	}
+	// An install is a bundle a human chose from a source; it is never
+	// auto-applied and is not this agent's learning. Deletes have nothing to
+	// load. Creates and patches are the capture loop's own writes.
+	if p.Kind != ProposalKindCreate && p.Kind != ProposalKindPatch {
+		return
+	}
+	if err := s.enabler.EnsureLoadsLearnedSkills(ctx, p.ProjectID, *p.AgentID); err != nil {
+		s.log.Warn("skill proposal applied but the learning agent's loader could not be enabled",
+			slog.String("proposal_id", p.ID.String()),
+			slog.String("agent_id", p.AgentID.String()),
+			logger.Error(err),
+		)
+	}
+}
+
+// resolveProposal clears the staged-proposal notification after a decision. A
+// failed resolve is logged, never returned: the decision has already committed,
+// and a stale inbox row is not a failed review.
 func (s *ProposalService) resolveProposal(ctx context.Context, p *SkillProposal) {
 	if s.resolver == nil || p == nil {
 		return
@@ -257,6 +298,9 @@ func (s *ProposalService) apply(ctx context.Context, p *SkillProposal, actorID *
 	// The proposal is decided: clear the action-required inbox item it raised,
 	// whichever path decided it.
 	s.resolveProposal(ctx, p)
+	// Accepting a capture is the only configuration step: the agent that
+	// learned it starts loading it from the next run.
+	s.ensureLoadsLearnedSkills(ctx, p)
 	if note != "" {
 		s.log.Info("skill proposal applied", slog.String("proposal_id", p.ID.String()), slog.String("note", note))
 	}

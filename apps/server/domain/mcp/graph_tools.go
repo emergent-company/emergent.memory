@@ -843,6 +843,13 @@ func (s *Service) executeListRelationships(ctx context.Context, projectID string
 		Limit:     limit + 1, // Fetch one extra to check hasMore
 	}
 
+	// Keyset pagination: the response already returns next_cursor, so accept the
+	// same opaque token back as cursor and let the repository seek past it
+	// (issue #2031). Without this every call re-returned the first page.
+	if cursor, ok := args["cursor"].(string); ok && cursor != "" {
+		params.Cursor = &cursor
+	}
+
 	scope := TypeScopeFromContext(ctx)
 
 	if t, ok := args["type"].(string); ok && t != "" {
@@ -892,7 +899,10 @@ func (s *Service) executeListRelationships(ctx context.Context, projectID string
 		"total":    total,
 		"has_more": results.NextCursor != nil,
 	}
-	if opts.Verbose && results.NextCursor != nil {
+	// The cursor is the pagination contract, not optional verbose metadata: a
+	// caller must be able to continue the listing without guessing that verbose
+	// unlocks the token.
+	if results.NextCursor != nil {
 		out["next_cursor"] = *results.NextCursor
 	}
 	return s.wrapResultCompact(out)

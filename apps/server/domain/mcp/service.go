@@ -114,6 +114,13 @@ type Service struct {
 	// (issue #1163). Configured by MCP_REQUIRE_PROJECT_SWITCH; false by default.
 	requireProjectSwitch bool
 
+	// allowedProjects restricts every MCP session to the deployment's optional
+	// project allowlist (issue #2035). Nil/empty means organization membership
+	// alone decides (existing behaviour); a configured set refuses any project
+	// outside it in authorizeProjectClaim, and project action=list advertises
+	// only the listed projects. Configured by MCP_PROJECT_ALLOWLIST.
+	allowedProjects map[string]struct{}
+
 	// Documents service (for document list/get/upload/delete tools)
 	documentsSvc *documents.Service
 
@@ -325,6 +332,7 @@ func NewService(p ServiceParams) *Service {
 		entityQueryTimeout:        cfg.MCP.EntityQueryTimeout,
 		entityQueryFullMaxLimit:   cfg.MCP.EntityQueryFullMaxLimit,
 		requireProjectSwitch:      cfg.MCP.RequireProjectSwitch,
+		allowedProjects:           projectAllowlistSet(cfg.MCP.AllowedProjectIDs()),
 		log:                       p.Log.With(logger.Scope("mcp.svc")),
 		documentsSvc:              p.DocumentsSvc,
 		storageSvc:                p.StorageSvc,

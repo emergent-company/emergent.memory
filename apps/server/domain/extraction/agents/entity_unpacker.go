@@ -28,6 +28,7 @@ Rules:
 - DO NOT merge entities unless they are unambiguously the same thing.
 - DO NOT invent facts. Only extract what the text says.
 - DO capture implied facts (e.g. "Monica's apartment" implies Monica lives there).
+- Keep each fact's qualifiers: who it applies to and does not, when, which case, conditions/exceptions, who decided it, and why. A scoped rule about one person, project, or repository must stay scoped instead of becoming a rule about everyone.
 - Include ALL named people, ALL named places, ALL events, ALL objects with names, ALL relationships between people.
 
 Output JSON: {"items": [{"name": "...", "kind": "...", "facts": ["...", "..."]}]}`

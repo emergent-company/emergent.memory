@@ -1225,3 +1225,84 @@ func TestCoerceArrayFromJSONString(t *testing.T) {
 	_, err = coerceArrayElements(`not json`, items)
 	assert.Error(t, err)
 }
+
+// TestValidatePropertiesLenientWithholdsOnlyOffendingProperties is the #1802
+// contract at the validation layer: an enum, a semantic format, a number that is
+// really prose and an array that is really a string each withhold that one
+// property, and every other property — including the entity's name — survives.
+// The strict path over the same input rejects the whole object, which is the
+// bug this test pins.
+func TestValidatePropertiesLenientWithholdsOnlyOffendingProperties(t *testing.T) {
+	schema := agents.ObjectSchema{
+		Name: "System",
+		Properties: map[string]agents.PropertyDef{
+			"name":                      {Type: "string"},
+			"status":                    {Type: "string", Enum: []any{"concept", "design", "built"}},
+			"email":                     {Type: "string", Format: "email"},
+			"max_service_temperature_c": {Type: "number"},
+			"related_technology":        {Type: "array"},
+		},
+		Required: []string{"fullName"},
+	}
+	props := map[string]any{
+		"name":                      "Pivot container",
+		"status":                    "design; CAD drawings complete in Fusion",
+		"email":                     "egil.utheim@gmail.com / egil.utheim@outlook.com",
+		"max_service_temperature_c": "stable in N2 to ~2,700-3,000 C",
+		"related_technology":        "Fusion 360",
+		"note":                      "unknown properties still pass through",
+	}
+
+	got, violations := validatePropertiesLenient(props, schema)
+
+	assert.Equal(t, "Pivot container", got["name"])
+	assert.Equal(t, "unknown properties still pass through", got["note"])
+	for _, field := range []string{"status", "email", "max_service_temperature_c", "related_technology"} {
+		assert.NotContains(t, got, field, "%s must be withheld, not stored unvalidated", field)
+		assert.Contains(t, strings.Join(violations, "\n"), field+":",
+			"the withheld %s must be named in the run's violations", field)
+	}
+	assert.Contains(t, strings.Join(violations, "\n"), "missing required field: fullName")
+	assert.Equal(t, 5, SchemaViolationCount(map[string]any{SchemaViolationsProperty: violations}))
+
+	_, err := validateProperties(props, schema)
+	assert.Error(t, err, "the strict path must still reject the object")
+}
+
+// A lenient write keeps values that do coerce, and canonicalises them exactly as
+// a strict write would: an enum value and a lower-cased email are stored, not
+// dropped, and a satisfied required field produces no violation.
+func TestValidatePropertiesLenientKeepsCoercibleValues(t *testing.T) {
+	schema := agents.ObjectSchema{
+		Properties: map[string]agents.PropertyDef{
+			"status": {Type: "string", Enum: []any{"concept", "design", "built"}},
+			"email":  {Type: "string", Format: "email"},
+			"count":  {Type: "integer"},
+		},
+		Required: []string{"status"},
+	}
+
+	got, violations := validatePropertiesLenient(map[string]any{
+		"status": "design",
+		"email":  " Alice@Example.com ",
+		"count":  "3",
+	}, schema)
+
+	assert.Empty(t, violations)
+	assert.Equal(t, "design", got["status"])
+	assert.Equal(t, "alice@example.com", got["email"])
+	assert.Equal(t, float64(3), got["count"])
+}
+
+// SchemaViolationCount reads both the in-memory []string the service writes and
+// the []any a JSON round-trip leaves on a re-read object.
+func TestSchemaViolationCountShapes(t *testing.T) {
+	assert.Equal(t, 2, SchemaViolationCount(map[string]any{
+		SchemaViolationsProperty: []string{"status: bad", "email: bad"},
+	}))
+	assert.Equal(t, 1, SchemaViolationCount(map[string]any{
+		SchemaViolationsProperty: []any{"status: bad"},
+	}))
+	assert.Equal(t, 0, SchemaViolationCount(nil))
+	assert.Equal(t, 0, SchemaViolationCount(map[string]any{"name": "clean"}))
+}

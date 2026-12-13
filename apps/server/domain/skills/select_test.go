@@ -31,6 +31,7 @@ func TestSelectForAgent(t *testing.T) {
 		declared []string
 		autoLoad bool
 		agent    string
+		excluded []string
 		want     []string
 	}{
 		{
@@ -76,11 +77,39 @@ func TestSelectForAgent(t *testing.T) {
 			autoLoad: true,
 			want:     nil,
 		},
+		{
+			name:     "an excluded learned skill is subtracted from the auto-loaded set",
+			autoLoad: true,
+			agent:    "diane",
+			excluded: []string{"diane.review"},
+			want:     []string{"diane.meetings"},
+		},
+		{
+			name:     "an excluded skill the author also declared still loads",
+			declared: []string{"diane.review"},
+			autoLoad: true,
+			agent:    "diane",
+			excluded: []string{"diane.review"},
+			want:     []string{"diane.review", "diane.meetings"},
+		},
+		{
+			name:     "an exclusion that matches nothing changes nothing",
+			autoLoad: true,
+			agent:    "diane",
+			excluded: []string{"someone-else.skill"},
+			want:     []string{"diane.meetings", "diane.review"},
+		},
+		{
+			name:     "wildcard is an explicit declaration, so an exclusion cannot empty it",
+			declared: []string{"*"},
+			excluded: []string{"diane.review"},
+			want:     []string{"alpha", "diane.meetings", "diane.review", "research"},
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := SelectForAgent(tc.declared, tc.autoLoad, tc.agent, all)
+			got := SelectForAgent(tc.declared, tc.autoLoad, tc.agent, tc.excluded, all)
 			if tc.want == nil {
 				assert.Empty(t, got)
 				return
@@ -96,7 +125,7 @@ func TestSelectForAgent_DoesNotMutateInputs(t *testing.T) {
 	all := []*Skill{{Name: "diane.meetings"}, {Name: "alpha"}}
 	before := append([]*Skill(nil), all...)
 
-	_ = SelectForAgent([]string{"alpha"}, true, "diane", all)
+	_ = SelectForAgent([]string{"alpha"}, true, "diane", []string{"diane.meetings"}, all)
 
 	assert.Equal(t, before, all, "the shared skill list must not be reordered in place")
 }

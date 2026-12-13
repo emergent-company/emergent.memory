@@ -82,6 +82,14 @@ type SkillMetadata struct {
 	// skills: active | stale | archived. Archived skills are not auto-loaded
 	// or semantically retrieved; they remain readable by name.
 	LifecycleState string `json:"lifecycle_state,omitempty"`
+	// Capture provenance, present on agent-created skills: the display name of
+	// the agent that wrote it, the run it learned from, and whether a person or
+	// an agent created it. The Skills page shows the author and run so a learned
+	// row can be traced back to the run that produced it.
+	Author    string `json:"author,omitempty"`
+	RunID     string `json:"run_id,omitempty"`
+	CreatedBy string `json:"created_by,omitempty"`
+
 	// Pinned skills are never aged by the curator; locked skills refuse
 	// agent-initiated writes.
 	Pinned bool `json:"pinned,omitempty"`
