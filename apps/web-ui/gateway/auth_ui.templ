@@ -10,17 +10,18 @@ import (
 
 // --- Sign-in page (task 4.1) ---
 
-// loginPage is the standalone sign-in screen rendered at /auth/login in
-// session mode. It is a full document on purpose (no appShell): a centered
-// brand + card on the app's dark canvas with the same anti-white-flash paint
-// guard the shell uses. The "Sign in" action links to /auth/start, which runs
-// the real OIDC redirect.
+// loginPage is the standalone sign-in screen, kept as the manual fallback at
+// /auth/login?manual=1: /auth/login itself redirects straight into the OIDC
+// flow, so this card renders only when the automatic hop is being bypassed (the
+// error page links here). It is a full document on purpose (no appShell): a
+// centered brand + card on the app's dark canvas with the same anti-white-flash
+// paint guard the shell uses. The "Sign in" action links to /auth/start, which
+// runs the real OIDC redirect.
 templ loginPage(sentryDSN string, sentryEnvironment string, sentryTracesSampleRate float64, sentryReplaySessionSampleRate float64, sentryReplayOnErrorSampleRate float64, returnTo string) {
 	{{
-		startHref := "/auth/start"
-		if returnTo != "" {
-			startHref = "/auth/start?return_to=" + url.QueryEscape(returnTo)
-		}
+		// Same next hop authLogin uses for its automatic redirect; shared so the
+		// manual card and the default path cannot drift.
+		startHref := authStartHref(returnTo)
 	}}
 	<!DOCTYPE html>
 	<html lang="en" data-theme="dark" class="group/html">
