@@ -198,11 +198,22 @@ func (s *Server) authLogin(c echo.Context) error {
 	if s.cfg.AuthMode != "session" {
 		return c.Redirect(http.StatusFound, "/")
 	}
-	if c.QueryParam("manual") != "1" {
-		return c.Redirect(http.StatusFound, authStartHref(safeLocalPath(c.QueryParam("return_to"))))
+	if c.QueryParam("manual") == "1" {
+		render.RenderPage(c.Response().Writer, c.Request(), loginPage(s.cfg.SentryDSN, s.cfg.SentryEnvironment, s.cfg.SentryTracesSampleRate, s.cfg.SentryReplaySessionSampleRate, s.cfg.SentryReplayOnErrorSampleRate, safeLocalPath(c.QueryParam("return_to"))))
+		return nil
 	}
-	render.RenderPage(c.Response().Writer, c.Request(), loginPage(s.cfg.SentryDSN, s.cfg.SentryEnvironment, s.cfg.SentryTracesSampleRate, s.cfg.SentryReplaySessionSampleRate, s.cfg.SentryReplayOnErrorSampleRate, safeLocalPath(c.QueryParam("return_to"))))
-	return nil
+	target := authStartHref(safeLocalPath(c.QueryParam("return_to")))
+	// An htmx request cannot follow the redirect chain: /auth/login hops to
+	// /auth/start and then to the identity provider, which is cross-origin, so a
+	// 302 surfaces to htmx as a CORS/network error (htmx:error) and its swap
+	// guard never runs. Answer 200 with HX-Redirect instead — htmx turns that
+	// into a full-page navigation, so an in-place request whose session expired
+	// still lands on the sign-in page rather than failing silently.
+	if c.Request().Header.Get("HX-Request") != "" {
+		c.Response().Header().Set("HX-Redirect", target)
+		return c.NoContent(http.StatusOK)
+	}
+	return c.Redirect(http.StatusFound, target)
 }
 
 // authStartHref is the sign-in entry point's next hop: /auth/start, carrying a

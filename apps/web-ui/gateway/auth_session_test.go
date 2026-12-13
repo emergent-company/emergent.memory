@@ -248,6 +248,58 @@ func TestAuthLoginManualRendersCard(t *testing.T) {
 	}
 }
 
+// TestAuthLoginHTMXUsesRedirectHeader asserts an htmx request is not answered
+// with a 302: /auth/login→/auth/start→IdP is cross-origin, so a followed
+// redirect reaches htmx as a CORS/network error and its swap guard never runs.
+// HX-Redirect (200) makes htmx do a full-page navigation instead, so an
+// in-place request whose session expired still lands on the sign-in page.
+func TestAuthLoginHTMXUsesRedirectHeader(t *testing.T) {
+	s := &Server{cfg: sessionCfg(), memory: &fakeMemory{}}
+	e := echo.New()
+	e.GET("/auth/login", s.authLogin)
+
+	req := httptest.NewRequest(http.MethodGet, "/auth/login?return_to=%2Fagents", nil)
+	req.Header.Set("HX-Request", "true")
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (HX-Redirect, not a 302)", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); loc != "" {
+		t.Errorf("Location = %q, want empty for an htmx request", loc)
+	}
+	if got := rec.Header().Get("HX-Redirect"); got != "/auth/start?return_to=%2Fagents" {
+		t.Errorf("HX-Redirect = %q, want /auth/start?return_to=%%2Fagents", got)
+	}
+}
+
+// TestOIDCErrorPageOffersBothRetries asserts the failure page links to a direct
+// retry (/auth/start) and the manual fallback (?manual=1), and that the message
+// stays HTML-escaped.
+func TestOIDCErrorPageOffersBothRetries(t *testing.T) {
+	e := echo.New()
+	rec := httptest.NewRecorder()
+	c := e.NewContext(httptest.NewRequest(http.MethodGet, "/auth/callback", nil), rec)
+
+	if err := oidcErrorPage(c, http.StatusBadRequest, `<script>"boom"</script>`); err != nil {
+		t.Fatal(err)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`href="/auth/start"`,
+		`href="/auth/login?manual=1"`,
+		"&lt;script&gt;",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("error page missing %q", want)
+		}
+	}
+	if strings.Contains(body, "<script>") {
+		t.Error("error page did not escape the message")
+	}
+}
+
 // requireSession is a no-op outside session mode (dev UI stays open).
 func TestRequireSessionDevModeOpen(t *testing.T) {
 	for _, mode := range []string{"", "dev"} {
