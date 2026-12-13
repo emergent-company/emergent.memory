@@ -285,10 +285,13 @@ esac
 # workflow hunk is .github/scripts/ios-release-xcode-path.patch because this
 # lane's token has no `workflows` permission, so the guard exits 3 while the
 # patch is waiting; 3 is NOT a pass, and this block reports PENDING, never
-# PASSED. Once a credential that can push .github/workflows/** applies the hunk,
-# the guard enforces the wording -- the versioned example cannot come back -- and
-# fails while the applied patch is still present, so the hand-off cannot be left
-# behind. Its fixture suite (--self-test) drives every exit path hermetically.
+# PASSED. The hand-off is executable, not a to-do nothing runs (#2106): the
+# guard's --apply applies the patch and removes it in one step, and its
+# --self-test applies the shipped patch to the shipped workflow and proves the
+# resulting tree passes the guard, so an actor with `workflows: write` has
+# nothing left but the commit and push. Once it lands, the guard enforces the
+# wording -- the versioned example cannot come back -- and fails while an
+# applied patch is still present, so the hand-off cannot be left behind.
 ios_release_xcode_path_pending=0
 echo "==> .github/scripts/ios-release-xcode-path.sh --self-test"
 if bash "$root/.github/scripts/ios-release-xcode-path.sh" --self-test; then
@@ -307,7 +310,7 @@ case "$ios_release_xcode_path_status" in
     echo "==> .github/scripts/ios-release-xcode-path.sh PASSED"
     ;;
   3)
-    echo "==> .github/scripts/ios-release-xcode-path.sh PENDING -- NOT a pass: .github/workflows/ios-release.yml still documents the stale Xcode 27.1 example; apply .github/scripts/ios-release-xcode-path.patch from a lane with workflows: write (#2098)"
+    echo "==> .github/scripts/ios-release-xcode-path.sh PENDING -- NOT a pass: .github/workflows/ios-release.yml still documents the stale Xcode 27.1 example; run 'bash .github/scripts/ios-release-xcode-path.sh --apply', commit the edited workflow and the deleted patch in one commit, and push from a lane with workflows: write (#2098)"
     ios_release_xcode_path_pending=1
     ;;
   *)
@@ -376,5 +379,5 @@ else
 fi
 
 if [ "$ios_release_xcode_path_pending" -eq 1 ]; then
-  echo "preflight: WARN: ios-release-xcode-path.sh is PENDING, so this run did NOT fix the ios-release xcode_path example -- .github/workflows/ios-release.yml still names Xcode 27.1; apply .github/scripts/ios-release-xcode-path.patch from a lane with workflows: write (#2098)"
+  echo "preflight: WARN: ios-release-xcode-path.sh is PENDING, so this run did NOT fix the ios-release xcode_path example -- .github/workflows/ios-release.yml still names Xcode 27.1; run 'bash .github/scripts/ios-release-xcode-path.sh --apply', commit, and push from a lane with workflows: write (#2098)"
 fi

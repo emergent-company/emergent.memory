@@ -20,10 +20,14 @@
 # permission -- a push touching .github/workflows/** is refused by the remote --
 # so the one-line hunk is handed off as
 # .github/scripts/ios-release-xcode-path.patch, the same route the promotion-*
-# patches take.
+# patches take. `--apply` is the other half of that hand-off: it applies the
+# patch to the working tree and deletes it in one step, so the only thing left
+# for an actor with `workflows: write` is the commit and the push. The pending
+# output names that command, so the hand-off is not an artifact nothing runs.
 #
 # Exit codes:
-#   0  the workflow satisfies the contract and no patch is left behind
+#   0  the workflow satisfies the contract and no patch is left behind (with
+#      --apply: the patch was applied and removed)
 #   3  the workflow still names a versioned bundle and the shipped patch
 #      applies to it: a PENDING hand-off, not a pass (all.sh prints PENDING,
 #      never PASSED)
@@ -31,15 +35,16 @@
 #      applies (the workflow moved under it), an input without the description,
 #      or a workflow that is already clean but still carries the patch
 #
-# Usage: ios-release-xcode-path.sh [--root DIR] [--self-test]
+# Usage: ios-release-xcode-path.sh [--root DIR] [--apply] [--self-test]
 set -euo pipefail
 
 script=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 root=
 self_test=false
+apply_patch=false
 
 usage() {
-  sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
+  awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
 }
 
 while [ "$#" -gt 0 ]; do
@@ -48,6 +53,10 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || { echo "ERROR: --root needs a value" >&2; exit 2; }
       root=$2
       shift 2
+      ;;
+    --apply)
+      apply_patch=true
+      shift
       ;;
     --self-test)
       self_test=true
@@ -106,6 +115,24 @@ patch_applies() {
   return 1
 }
 
+# The executable half of the hand-off. A PENDING guard that only names a patch
+# is a to-do nothing runs (#2106); --apply performs the edit and removes the
+# patch so the credentialed actor has nothing left but the commit and push.
+apply_pending_patch() {
+  if [ ! -f "$root/$patch_rel" ]; then
+    echo "FAIL [ios-release-xcode-path]: $patch_rel is absent -- nothing to apply (#2098)" >&2
+    return 1
+  fi
+  local patch_abs
+  patch_abs=$(cd "$root" && pwd)/$patch_rel
+  if ! (cd "$root" && patch -p1 --batch --forward --silent <"$patch_abs" >/dev/null 2>&1); then
+    echo "FAIL [ios-release-xcode-path]: $patch_rel does not apply to $workflow_rel -- regenerate it if the workflow moved, or delete it if the description is already fixed (#2098)" >&2
+    return 1
+  fi
+  rm -f "$root/$patch_rel"
+  echo "ok [ios-release-xcode-path]: applied $patch_rel to $workflow_rel and removed it; commit both halves and push from a credential with workflows: write (#2098)"
+}
+
 if [ "$self_test" = true ]; then
   scratch=$(mktemp -d)
   trap 'rm -rf "$scratch"' EXIT
@@ -150,11 +177,11 @@ on:
 EOF
   }
 
-  run_guard() {
-    local want=$1 out=$2
-    shift 2
+  run_guard_at() {
+    local dir=$1 want=$2 out=$3
+    shift 3
     local rc=0
-    bash "$script" --root "$scratch" "$@" >"$out" 2>&1 || rc=$?
+    bash "$script" --root "$dir" "$@" >"$out" 2>&1 || rc=$?
     if [ "$rc" != "$want" ]; then
       echo "self-test FAIL: expected exit $want, got $rc (case: $out)" >&2
       cat "$out" >&2
@@ -162,11 +189,21 @@ EOF
     fi
   }
 
+  run_guard() {
+    local want=$1 out=$2
+    shift 2
+    run_guard_at "$scratch" "$want" "$out" "$@"
+  }
+
   cp "$root/$patch_rel" "$scratch/$patch_rel"
   write_workflow "$stale"
   run_guard 3 "$scratch/pending.out"
   grep -Fq 'PENDING' "$scratch/pending.out" || {
     echo "self-test FAIL: exit 3 did not explain the pending hand-off" >&2
+    exit 1
+  }
+  grep -Fq -- '--apply' "$scratch/pending.out" || {
+    echo "self-test FAIL: the pending hand-off does not name the command that applies it" >&2
     exit 1
   }
 
@@ -194,7 +231,47 @@ EOF
   write_workflow_without_xcode_input
   run_guard 1 "$scratch/missing-input.out"
 
-  echo "self-test: OK (pending, clean, stale patch, inapplicable patch, no patch, no .app example, missing input)"
+  # --apply against the shipped workflow and the shipped patch: the hand-off is
+  # only real if it patches the tree it ships against and leaves a tree the
+  # guard passes. This is the state the credentialed actor commits.
+  applied=$scratch/applied
+  mkdir -p "$applied/.github/workflows" "$applied/.github/scripts"
+  cp "$root/$workflow_rel" "$applied/$workflow_rel"
+  cp "$root/$patch_rel" "$applied/$patch_rel"
+  run_guard_at "$applied" 0 "$scratch/apply.out" --apply
+  [ ! -f "$applied/$patch_rel" ] || {
+    echo "self-test FAIL: --apply left $patch_rel behind" >&2
+    exit 1
+  }
+  if grep -Fq 'Xcode_27' "$applied/$workflow_rel"; then
+    echo "self-test FAIL: --apply left the versioned example in $workflow_rel" >&2
+    exit 1
+  fi
+  grep -Fq '/Applications/Xcode.app' "$applied/$workflow_rel" || {
+    echo "self-test FAIL: --apply did not install the non-versioned example" >&2
+    exit 1
+  }
+  run_guard_at "$applied" 0 "$scratch/apply-guard.out"
+
+  # --apply refuses when there is no patch, and does not consume one that does
+  # not apply to the workflow in front of it.
+  run_guard_at "$applied" 1 "$scratch/apply-no-patch.out" --apply
+  refused=$scratch/refused
+  mkdir -p "$refused/.github/workflows" "$refused/.github/scripts"
+  cp "$root/$workflow_rel" "$refused/$workflow_rel"
+  printf '# a patch for some other tree\n' >"$refused/$patch_rel"
+  run_guard_at "$refused" 1 "$scratch/apply-refused.out" --apply
+  [ -f "$refused/$patch_rel" ] || {
+    echo "self-test FAIL: --apply removed a patch it could not apply" >&2
+    exit 1
+  }
+
+  echo "self-test: OK (pending, clean, stale patch, inapplicable patch, no patch, no .app example, missing input, apply, apply without patch, apply refusing an inapplicable patch)"
+  exit 0
+fi
+
+if [ "$apply_patch" = true ]; then
+  apply_pending_patch
   exit 0
 fi
 
@@ -220,7 +297,7 @@ if names_versioned_bundle "$description"; then
     echo "  description: $description" >&2
     exit 1
   fi
-  echo "PENDING [ios-release-xcode-path]: $workflow_rel still documents xcode_path with a versioned Xcode bundle; $patch_rel applies and is waiting for a credential with workflows: write (#2098)"
+  echo "PENDING [ios-release-xcode-path]: $workflow_rel still documents xcode_path with a versioned Xcode bundle; $patch_rel applies and is waiting for a credential with workflows: write -- run '$0 --apply' (or 'bash .github/scripts/ios-release-xcode-path.sh --apply'), then commit the edited workflow and the deleted patch in one commit (#2098)" >&2
   exit 3
 fi
 
