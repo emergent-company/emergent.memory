@@ -55,6 +55,14 @@ func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware) {
 	// retired row (requires schema:write scope for API tokens)
 	g.POST("/projects/:projectId/merges/:mergeId/unmerge", h.UnmergeType, authMiddleware.RequireAPITokenScopes("schema:write"))
 
+	// The shipped catalogue as it applies to this project, so an operator can see
+	// what a legacy or hand-authored type could converge onto.
+	g.GET("/projects/:projectId/catalog/types", h.GetCatalogueTypes)
+
+	// Ranked merge targets for a source type, with the property overlap a mapping
+	// would have to cover.
+	g.GET("/projects/:projectId/types/:typeName/merge/candidates", h.GetMergeCandidates)
+
 	// Relationship type CRUD (requires schema:write scope for API tokens)
 	g.GET("/projects/:projectId/relationship-types", h.ListRelationshipTypes)
 	g.POST("/projects/:projectId/relationship-types", h.CreateRelationshipType, authMiddleware.RequireAPITokenScopes("schema:write"))

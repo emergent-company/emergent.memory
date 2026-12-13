@@ -1964,6 +1964,24 @@ func init() {
 	// Compiled-types flags
 	schemasCompiledTypesCmd.Flags().BoolVar(&schemaVerboseFlag, "verbose", false, "Include schema version and shadowed status in output")
 
+	// Catalogue browse flags
+	schemasCatalogCmd.Flags().StringVar(&schemaCatalogQueryFlag, "query", "", "Case-insensitive substring filter over name, label, description, category and parent")
+	schemasCatalogCmd.Flags().StringVar(&schemaCatalogCategoryFlag, "category", "", "Catalogue category filter")
+	schemasCatalogCmd.Flags().BoolVar(&schemaCatalogInstalledFlag, "installed", false, "Only types the project holds live")
+	schemasCatalogCmd.Flags().IntVar(&schemaCatalogLimitFlag, "limit", 0, "Maximum number of types to return (0 = all)")
+
+	// Merge-candidate flags
+	schemasMergeCandidatesCmd.Flags().IntVar(&schemaCandidatesLimitFlag, "limit", 0, "Maximum number of candidates to return (default 10, maximum 100)")
+
+	// Merge flags
+	schemasMergeCmd.Flags().StringVar(&schemaMergeTargetFlag, "target", "", "Target type the source is folded into (required)")
+	schemasMergeCmd.Flags().StringArrayVar(&schemaMergeMappingsFlag, "map", nil, "Move a source property: from=to (repeatable)")
+	schemasMergeCmd.Flags().StringArrayVar(&schemaMergeDropsFlag, "drop", nil, "Drop a source property (repeatable)")
+	schemasMergeCmd.Flags().BoolVar(&schemaMergeForceFlag, "force", false, "Acknowledge an incomplete conversion instead of refusing it")
+	schemasMergeCmd.Flags().StringVar(&schemaMergeKeyConflictFlag, "on-key-conflict", "", "Object-key collision policy: fail (default) or suffix")
+	schemasMergeCmd.Flags().StringVar(&schemaMergeValueConflictFlag, "on-value-conflict", "", "Property-value collision policy: keep_target (default), overwrite or fail")
+	schemasMergeCmd.Flags().BoolVar(&schemaDryRunFlag, "dry-run", false, "Report the conversion without writing anything")
+
 	// Migrate (System B) flags
 	schemasMigrateCmd.Flags().StringArrayVar(&schemaMigrateRenameTypeFlag, "rename-type", nil, "Rename a type: OldName:NewName (repeatable)")
 	schemasMigrateCmd.Flags().StringArrayVar(&schemaMigrateRenamePropertyFlag, "rename-property", nil, "Rename a property: OldType.old_key:OldType.new_key (repeatable)")
@@ -2006,6 +2024,9 @@ func init() {
 	schemasCmd.AddCommand(schemasUninstallCmd)
 	schemasCmd.AddCommand(schemasDeleteCmd)
 	schemasCmd.AddCommand(schemasCompiledTypesCmd)
+	schemasCmd.AddCommand(schemasCatalogCmd)
+	schemasCmd.AddCommand(schemasMergeCandidatesCmd)
+	schemasCmd.AddCommand(schemasMergeCmd)
 	schemasCmd.AddCommand(schemasDiffCmd)
 	schemasCmd.AddCommand(schemasHistoryCmd)
 	schemasCmd.AddCommand(schemasMigrateCmd)

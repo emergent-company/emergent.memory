@@ -45,6 +45,13 @@ func (c *Client) SetContext(orgID, projectID string) {
 	c.projectID = projectID
 }
 
+// ProjectID returns the project the client is scoped to.
+func (c *Client) ProjectID() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.projectID
+}
+
 // SchemaRegistryEntry is one registered object type as the API reports it.
 type SchemaRegistryEntry struct {
 	ID                  string                 `json:"id"`
@@ -508,6 +515,139 @@ func (c *Client) MergeType(ctx context.Context, projectID, typeName string, req 
 		return nil, fmt.Errorf("failed to decode response: %w", err)
 	}
 
+	return &result, nil
+}
+
+// CatalogueTypesQuery narrows a catalogue browse. Zero values mean "no filter";
+// a zero Limit means "the whole matching catalogue".
+type CatalogueTypesQuery struct {
+	Query         string
+	Category      string
+	InstalledOnly bool
+	Limit         int
+}
+
+// CatalogueType is one shipped catalogue type as it applies to a project.
+type CatalogueType struct {
+	Name        string   `json:"name"`
+	Label       string   `json:"label,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Category    string   `json:"category,omitempty"`
+	Parent      string   `json:"parent,omitempty"`
+	Origin      string   `json:"origin"`
+	Installed   bool     `json:"installed"`
+	Projected   bool     `json:"projected,omitempty"`
+	Properties  []string `json:"properties"`
+}
+
+// CatalogueTypesResult is the shipped catalogue as it applies to one project.
+type CatalogueTypesResult struct {
+	Version string          `json:"version,omitempty"`
+	Total   int             `json:"total"`
+	Types   []CatalogueType `json:"types"`
+}
+
+// CatalogueTypes returns the shipped catalogue as it applies to a project,
+// marking which types the project already holds.
+// GET /api/schema-registry/projects/:projectId/catalog/types
+func (c *Client) CatalogueTypes(ctx context.Context, projectID string, query CatalogueTypesQuery) (*CatalogueTypesResult, error) {
+	params := url.Values{}
+	if query.Query != "" {
+		params.Set("query", query.Query)
+	}
+	if query.Category != "" {
+		params.Set("category", query.Category)
+	}
+	if query.InstalledOnly {
+		params.Set("installed", "true")
+	}
+	if query.Limit > 0 {
+		params.Set("limit", fmt.Sprintf("%d", query.Limit))
+	}
+	endpoint := c.base + "/api/schema-registry/projects/" + url.PathEscape(projectID) + "/catalog/types"
+	if encoded := params.Encode(); encoded != "" {
+		endpoint += "?" + encoded
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	if err := c.setHeaders(httpReq); err != nil {
+		return nil, err
+	}
+
+	resp, err := c.http.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		return nil, sdkerrors.ParseErrorResponse(resp)
+	}
+
+	var result CatalogueTypesResult
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %w", err)
+	}
+	return &result, nil
+}
+
+// MergeCandidate is one plausible target for a source type, with the property
+// overlap a merge onto it would have to cover.
+type MergeCandidate struct {
+	Name                     string   `json:"name"`
+	Label                    string   `json:"label,omitempty"`
+	Description              string   `json:"description,omitempty"`
+	Category                 string   `json:"category,omitempty"`
+	Parent                   string   `json:"parent,omitempty"`
+	Origin                   string   `json:"origin"`
+	Installed                bool     `json:"installed"`
+	SharedProperties         []string `json:"shared_properties"`
+	UnmappedSourceProperties []string `json:"unmapped_source_properties"`
+	AdditionalProperties     []string `json:"additional_properties,omitempty"`
+	PropertyOverlap          float64  `json:"property_overlap"`
+}
+
+// MergeCandidatesResult is the ranked shortlist for one source type.
+type MergeCandidatesResult struct {
+	Source           string           `json:"source"`
+	SourceOrigin     string           `json:"source_origin"`
+	SourceProperties []string         `json:"source_properties"`
+	Candidates       []MergeCandidate `json:"candidates"`
+}
+
+// MergeCandidates ranks the types a source type could be folded into.
+// GET /api/schema-registry/projects/:projectId/types/:typeName/merge/candidates
+func (c *Client) MergeCandidates(ctx context.Context, projectID, typeName string, limit int) (*MergeCandidatesResult, error) {
+	endpoint := c.base + "/api/schema-registry/projects/" + url.PathEscape(projectID) + "/types/" + url.PathEscape(typeName) + "/merge/candidates"
+	if limit > 0 {
+		endpoint += "?limit=" + url.QueryEscape(fmt.Sprintf("%d", limit))
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	if err := c.setHeaders(httpReq); err != nil {
+		return nil, err
+	}
+
+	resp, err := c.http.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		return nil, sdkerrors.ParseErrorResponse(resp)
+	}
+
+	var result MergeCandidatesResult
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %w", err)
+	}
 	return &result, nil
 }
 
