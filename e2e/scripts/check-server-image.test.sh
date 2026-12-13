@@ -131,6 +131,14 @@ expect_out() { # expect_out <literal> <label>
   fi
 }
 
+expect_no_out() { # expect_no_out <literal> <label>
+  if printf '%s\n' "$out" | grep -Fq -- "$1"; then
+    no "$2 (unexpected: $1)"
+  else
+    ok "$2"
+  fi
+}
+
 reset_case() {
   case_image=""
   case_label=""
@@ -224,6 +232,11 @@ expect_status 0 "an image absent after start is a warning, not a refusal"
 expect_out "still not present locally" "the post-start warning says it is unverified"
 
 # 11. No docker at all: warn and continue, because the check cannot exist.
+#     PATH is stripped to an empty directory on purpose. This is the docker-less
+#     host shape (a laptop, a docs runner) and it must not require coreutils:
+#     the guard reaches its `docker not found` warning before it resolves any
+#     path, or a runner whose bash rejects `cd ""` crashes here instead of
+#     warning (the preflight failure this case first shipped with).
 reset_case
 status=0
 out=$(PATH="$tmp/empty" \
@@ -232,6 +245,17 @@ out=$(PATH="$tmp/empty" \
   "$bash_bin" "$script" 2>&1) || status=$?
 expect_status 0 "a host without docker is not failed"
 expect_out "docker not found" "the host without docker is warned"
+expect_no_out "command not found" "the docker-less path needs no external command"
+
+# 11b. Usage still prints when PATH has no coreutils: argument handling is part
+#      of the same builtins-only prefix, so a bad flag must not crash either.
+status=0
+out=$(PATH="$tmp/empty" \
+  MEMORY_E2E_REPO_ROOT="$repo" \
+  MEMORY_SERVER_IMAGE="$default_image" \
+  "$bash_bin" "$script" --not-a-flag 2>&1) || status=$?
+expect_status 2 "an unknown argument is a usage error without coreutils"
+expect_out "usage: check-server-image.sh" "the usage line needs no external command"
 
 # 12. No git checkout: warn and continue (a tarball export has no revision to
 #     compare against).
@@ -293,4 +317,4 @@ if [ "$failures" -ne 0 ]; then
   printf 'FAIL [server-image]: %d of %d checks failed\n' "$failures" "$checks" >&2
   exit 1
 fi
-printf 'PASS [server-image]: %d checks\n' "$checks"
+printf 'PASS [server-image]: %s checks\n' "$checks"

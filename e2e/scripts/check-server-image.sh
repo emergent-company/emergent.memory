@@ -30,12 +30,16 @@
 #      MEMORY_E2E_ALLOW_IMAGE_MISMATCH=1 downgrades that to a warning.
 #   2  usage error.
 #
+# Path handling is pure bash on purpose. The hermetic suite runs this script
+# with PATH pointed at an empty directory to prove that a host without docker
+# is warned, not failed; calling `dirname` (or any other external command)
+# before the docker probe turns that case into a crash on runners whose bash
+# rejects `cd ""`. Keep the pre-probe prefix to builtins only.
+#
 # Usage: check-server-image.sh [--after-start]
 
 set -euo pipefail
 
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-root=${MEMORY_E2E_REPO_ROOT:-$(cd "$here/../.." && pwd)}
 default_image=ghcr.io/emergent-company/memory-server:latest
 image=${MEMORY_SERVER_IMAGE:-$default_image}
 
@@ -44,7 +48,7 @@ case "${1:-}" in
   "") ;;
   --after-start) after_start=yes ;;
   *)
-    printf 'usage: %s [--after-start]\n' "$(basename "$0")" >&2
+    printf 'usage: %s [--after-start]\n' "${0##*/}" >&2
     exit 2
     ;;
 esac
@@ -55,17 +59,25 @@ warn() { printf '  WARNING: %s\n' "$*" >&2; }
 # `server:build` is named in every remedy below because a warning without a
 # one-command fix is how the stale image survives review.
 remedy() {
-  cat >&2 <<EOF
-         build the server from this tree:      task -d e2e server:build
-         then run against that build:          MEMORY_SERVER_IMAGE=memory-server:local task -d e2e test:compose
-         or keep an older image on purpose:    MEMORY_E2E_ALLOW_IMAGE_MISMATCH=1
-EOF
+  printf '%s\n' \
+    '         build the server from this tree:      task -d e2e server:build' \
+    '         then run against that build:          MEMORY_SERVER_IMAGE=memory-server:local task -d e2e test:compose' \
+    '         or keep an older image on purpose:    MEMORY_E2E_ALLOW_IMAGE_MISMATCH=1' >&2
 }
 
 if ! command -v docker >/dev/null 2>&1; then
   warn "docker not found; cannot verify that ${image} was built from this checkout"
   exit 0
 fi
+
+# Only now may the script touch the filesystem's helper commands: with docker
+# present the host is normal enough that `cd`/`git`/`docker` all exist.
+script_dir=${BASH_SOURCE[0]%/*}
+if [ "$script_dir" = "${BASH_SOURCE[0]}" ]; then
+  script_dir=.
+fi
+here=$(cd "$script_dir" && pwd)
+root=${MEMORY_E2E_REPO_ROOT:-$(cd "$here/../.." && pwd)}
 
 if ! head_rev=$(git -C "$root" rev-parse HEAD 2>/dev/null); then
   warn "${root} is not a git checkout; cannot verify that ${image} was built from it"
