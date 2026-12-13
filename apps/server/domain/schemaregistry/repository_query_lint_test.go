@@ -30,13 +30,17 @@ var (
 	// lint (a `.Table(...)` chain in discoveryjobs) slipped past a lint that
 	// only looked inside backticks.
 	builderReadHead = regexp.MustCompile(`\.NewSelect\(\)`)
-	// builderTableRef matches the registry named as a builder's table.
+	// builderTableRef matches the registry named as a builder's table. Only a
+	// string literal matches: `.Table(name)` for a constant or variable holding
+	// the name is invisible (pinned in repository_query_lint_shapes_test.go).
 	builderTableRef = regexp.MustCompile(`\bTable\(\s*"` + regexp.QuoteMeta(registryTableName) + `"\s*\)`)
 	// builderModelRef matches a bun model of the registry entity, the shape the
 	// schemaregistry repository's existence/fetch reads use.
 	builderModelRef = regexp.MustCompile(`\bModel\(\s*(?:\(\*ProjectObjectSchemaRegistry\)\(nil\)|&ProjectObjectSchemaRegistry\{)`)
 	// builderModelVar matches `.Model(&x)` for a local declared as the registry
-	// entity; registryVarDecl finds those declarations.
+	// entity; registryVarDecl finds those declarations. Neither follows
+	// `.Model(p)` for a p declared *ProjectObjectSchemaRegistry, which stays
+	// invisible (pinned in repository_query_lint_shapes_test.go).
 	builderModelVar = regexp.MustCompile(`\bModel\(&([A-Za-z_]\w*)\)`)
 	registryVarDecl = regexp.MustCompile(`(?m)\bvar\s+([A-Za-z_]\w*)\s+ProjectObjectSchemaRegistry\b`)
 )

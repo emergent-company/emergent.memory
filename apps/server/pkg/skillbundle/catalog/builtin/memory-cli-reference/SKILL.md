@@ -4131,7 +4131,8 @@ content has changed since they were last installed are reported as outdated —
 use --force to overwrite them with the latest version.
 
 Use --global to also install into all known global agent skill directories that
-already exist on disk (e.g. ~/.opencode/skills, ~/.claude/skills, ~/.gemini/skills).
+already exist on disk (e.g. ~/.agents/skills, ~/.opencode/skills, ~/.claude/skills,
+~/.gemini/skills).
 
 After installing, any "memory-" prefixed skill directories in the target that
 are no longer present in the catalog are considered stale. Use --prune to
@@ -4146,7 +4147,7 @@ memory install-memory-skills [flags]
 ```
       --dir string   target directory (default: .agents/skills relative to cwd)
       --force        overwrite existing skill directories
-      --global       also install into known global agent skill dirs (e.g. ~/.opencode/skills, ~/.claude/skills)
+      --global       also install into known global agent skill dirs (e.g. ~/.agents/skills, ~/.opencode/skills, ~/.claude/skills)
   -h, --help         help for install-memory-skills
       --prune        remove stale memory-* skill directories not present in the catalog
 ```
