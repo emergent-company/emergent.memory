@@ -91,7 +91,7 @@ struct SnapshotComparison {
 enum SnapshotGolden {
     /// The committed golden directory: next to this file, inside the test
     /// target's source folder.
-    static var directory: URL {
+    nonisolated static var directory: URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .appendingPathComponent("__Snapshots__", isDirectory: true)
@@ -107,11 +107,11 @@ enum SnapshotGolden {
 
     /// `SNAPSHOT_RECORD=1` rewrites the goldens instead of comparing. Refused
     /// under CI: a pipeline that records its own expected pixels cannot fail.
-    static var isRecording: Bool {
+    nonisolated static var isRecording: Bool {
         ProcessInfo.processInfo.environment["SNAPSHOT_RECORD"] == "1"
     }
 
-    static var isCI: Bool {
+    nonisolated static var isCI: Bool {
         ProcessInfo.processInfo.environment["CI"] != nil
     }
 
@@ -123,14 +123,14 @@ enum SnapshotGolden {
     /// visible in the test report, and `no golden … for device <key>` names the
     /// recorded keys once any baseline exists (a half-recorded catalogue
     /// fails).
-    static var goldenTestEnabled: Bool {
+    nonisolated static var goldenTestEnabled: Bool {
         isRecording || hasGoldenForThisDevice
     }
 
     /// Whether any committed golden belongs to the simulator this test process
     /// is running on. Computed from the environment only (no `UIDevice`), so
     /// the test's `enabled(if:)` trait can evaluate it at discovery time.
-    static var hasGoldenForThisDevice: Bool {
+    nonisolated static var hasGoldenForThisDevice: Bool {
         guard let key = environmentDeviceKey() else { return true }
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         return names.contains { $0.hasSuffix("@\(key).png") }
@@ -152,7 +152,7 @@ enum SnapshotGolden {
     /// The key from the process environment alone, so the `enabled(if:)` trait
     /// can compute it outside the main actor. Nil when the process is not a
     /// simulator.
-    static func environmentDeviceKey() -> String? {
+    nonisolated static func environmentDeviceKey() -> String? {
         let environment = ProcessInfo.processInfo.environment
         guard let name = environment["SIMULATOR_DEVICE_NAME"],
               let version = environment["SIMULATOR_RUNTIME_VERSION"]
@@ -163,14 +163,14 @@ enum SnapshotGolden {
     /// Parallel testing runs the suite on a clone whose name — in `UIDevice` and
     /// in `SIMULATOR_DEVICE_NAME` — is `Clone 1 of iPhone 17 Pro`. A clone
     /// rasterises text identically, so it maps to the base device's key.
-    static func withoutClonePrefix(_ name: String) -> String {
+    nonisolated static func withoutClonePrefix(_ name: String) -> String {
         guard let range = name.range(of: #"^Clone [0-9]+ of "#, options: .regularExpression) else { return name }
         return String(name[range.upperBound...])
     }
 
     /// Hyphen-separated, no spaces or path separators: the key is a path
     /// component.
-    static func fileNameSafe(_ raw: String) -> String {
+    nonisolated static func fileNameSafe(_ raw: String) -> String {
         var result = ""
         var pendingSeparator = false
         for character in raw {

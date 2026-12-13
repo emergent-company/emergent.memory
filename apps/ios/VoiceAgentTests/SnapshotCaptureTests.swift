@@ -47,7 +47,7 @@ struct SnapshotCaptureTests {
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
         // Printed so a run on a new simulator runtime reports the key its
         // baselines must be recorded under.
-        print("SNAPSHOT device key \(SnapshotGolden.deviceKey) goldens \(SnapshotGolden.directory.path)")
+        print("SNAPSHOT device key \(SnapshotGolden.deviceKey()) goldens \(SnapshotGolden.directory.path)")
 
         for entry in entries {
             let image = try SnapshotRenderer.render(entry.build(), colorScheme: entry.colorScheme)
@@ -95,7 +95,7 @@ struct SnapshotCaptureTests {
     @MainActor
     @Test(.enabled(if: SnapshotGolden.goldenTestEnabled, "No golden baseline for this simulator yet; record one with SNAPSHOT_RECORD=1 — see __Snapshots__/README.md"))
     func goldenBaselines() throws {
-        let deviceKey = SnapshotGolden.deviceKey
+        let deviceKey = SnapshotGolden.deviceKey()
         print("SNAPSHOT device key \(deviceKey) goldens \(SnapshotGolden.directory.path)")
 
         for entry in snapshotCatalogAllSchemes() {
