@@ -112,6 +112,7 @@ var stateChangeTools = []string{
 	ToolNameAgentQuestionRespond,
 	ToolNameAgentHookCreate,
 	ToolNameWorkTransition,
+	ToolNameWorkClaim,
 }
 
 // credentialDeniedTools is the union a credential-denying profile bans. It is
