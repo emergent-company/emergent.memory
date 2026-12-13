@@ -95,16 +95,16 @@ Use --output json to receive the raw response.`,
 // printCatalogueTypes renders the catalogue browse as a compact table.
 func printCatalogueTypes(out io.Writer, result *sdkschemaregistry.CatalogueTypesResult) {
 	if result == nil {
-		fmt.Fprintln(out, "No catalogue types.")
+		_, _ = fmt.Fprintln(out, "No catalogue types.")
 		return
 	}
 	version := result.Version
 	if version == "" {
 		version = "unknown"
 	}
-	fmt.Fprintf(out, "Catalogue (version %s, %d types):\n", version, result.Total)
+	_, _ = fmt.Fprintf(out, "Catalogue (version %s, %d types):\n", version, result.Total)
 	if len(result.Types) == 0 {
-		fmt.Fprintln(out, "  (none)")
+		_, _ = fmt.Fprintln(out, "  (none)")
 		return
 	}
 	table := internalui.NewTable(internalui.TableConfig{Compact: true})
@@ -123,8 +123,8 @@ func printCatalogueTypes(out io.Writer, result *sdkschemaregistry.CatalogueTypes
 			strings.Join(t.Properties, ", "),
 		})
 	}
-	fmt.Fprint(out, table.Render())
-	fmt.Fprintln(out, "\nUse 'memory schemas merge-candidates <type>' to see what a project type could converge onto.")
+	_, _ = fmt.Fprint(out, table.Render())
+	_, _ = fmt.Fprintln(out, "\nUse 'memory schemas merge-candidates <type>' to see what a project type could converge onto.")
 }
 
 // ─────────────────────────────────────────────
@@ -165,12 +165,12 @@ listed for discovery and has to be installed before a merge can name it.`,
 // printMergeCandidates renders the ranked shortlist as a compact table.
 func printMergeCandidates(out io.Writer, result *sdkschemaregistry.MergeCandidatesResult) {
 	if result == nil {
-		fmt.Fprintln(out, "No candidates.")
+		_, _ = fmt.Fprintln(out, "No candidates.")
 		return
 	}
-	fmt.Fprintf(out, "Merge candidates for %s (%d source properties):\n", result.Source, len(result.SourceProperties))
+	_, _ = fmt.Fprintf(out, "Merge candidates for %s (%d source properties):\n", result.Source, len(result.SourceProperties))
 	if len(result.Candidates) == 0 {
-		fmt.Fprintln(out, "  (none)")
+		_, _ = fmt.Fprintln(out, "  (none)")
 		return
 	}
 	table := internalui.NewTable(internalui.TableConfig{Compact: true})
@@ -188,7 +188,7 @@ func printMergeCandidates(out io.Writer, result *sdkschemaregistry.MergeCandidat
 			strings.Join(candidate.UnmappedSourceProperties, ", "),
 		})
 	}
-	fmt.Fprint(out, table.Render())
+	_, _ = fmt.Fprint(out, table.Render())
 }
 
 // ─────────────────────────────────────────────
@@ -280,18 +280,18 @@ func parseMergeMappings(mappings, drops []string) ([]sdkschemaregistry.MergeProp
 // printMergeResult renders a merge report, applied or planned.
 func printMergeResult(out io.Writer, result *sdkschemaregistry.MergeTypeResult) {
 	if result == nil {
-		fmt.Fprintln(out, "No merge result.")
+		_, _ = fmt.Fprintln(out, "No merge result.")
 		return
 	}
 	mode := ""
 	if result.DryRun {
 		mode = " [dry run]"
 	}
-	fmt.Fprintf(out, "Merge %s -> %s%s\n", result.Source, result.Target, mode)
-	fmt.Fprintf(out, "  objects:        %d\n", result.ObjectCount)
-	fmt.Fprintf(out, "  history rows:   %d\n", result.HistoryRowCount)
+	_, _ = fmt.Fprintf(out, "Merge %s -> %s%s\n", result.Source, result.Target, mode)
+	_, _ = fmt.Fprintf(out, "  objects:        %d\n", result.ObjectCount)
+	_, _ = fmt.Fprintf(out, "  history rows:   %d\n", result.HistoryRowCount)
 	if result.Reembedded > 0 {
-		fmt.Fprintf(out, "  re-embedded:    %d\n", result.Reembedded)
+		_, _ = fmt.Fprintf(out, "  re-embedded:    %d\n", result.Reembedded)
 	}
 	if len(result.Mapping) > 0 {
 		parts := make([]string, 0, len(result.Mapping))
@@ -302,31 +302,31 @@ func printMergeResult(out io.Writer, result *sdkschemaregistry.MergeTypeResult) 
 			}
 			parts = append(parts, m.From+" -> "+m.To)
 		}
-		fmt.Fprintf(out, "  mapping:        %s\n", strings.Join(parts, ", "))
+		_, _ = fmt.Fprintf(out, "  mapping:        %s\n", strings.Join(parts, ", "))
 	}
 	if len(result.UnmappedSourceProperties) > 0 {
-		fmt.Fprintf(out, "  unmapped:       %s\n", strings.Join(result.UnmappedSourceProperties, ", "))
+		_, _ = fmt.Fprintf(out, "  unmapped:       %s\n", strings.Join(result.UnmappedSourceProperties, ", "))
 	}
 	if len(result.UndeclaredOnTarget) > 0 {
-		fmt.Fprintf(out, "  undeclared:     %s\n", strings.Join(result.UndeclaredOnTarget, ", "))
+		_, _ = fmt.Fprintf(out, "  undeclared:     %s\n", strings.Join(result.UndeclaredOnTarget, ", "))
 	}
 	if result.ValueConflictCount > 0 {
-		fmt.Fprintf(out, "  value conflicts: %d\n", result.ValueConflictCount)
+		_, _ = fmt.Fprintf(out, "  value conflicts: %d\n", result.ValueConflictCount)
 	}
 	if len(result.KeyConflicts) > 0 {
 		keys := make([]string, 0, len(result.KeyConflicts))
 		for _, conflict := range result.KeyConflicts {
 			keys = append(keys, conflict.Key)
 		}
-		fmt.Fprintf(out, "  key conflicts:  %s\n", strings.Join(keys, ", "))
+		_, _ = fmt.Fprintf(out, "  key conflicts:  %s\n", strings.Join(keys, ", "))
 	}
 	if result.ArchivedTypeName != "" {
-		fmt.Fprintf(out, "  archived as:    %s\n", result.ArchivedTypeName)
+		_, _ = fmt.Fprintf(out, "  archived as:    %s\n", result.ArchivedTypeName)
 	}
 	if result.MergeID != "" {
-		fmt.Fprintf(out, "  merge id:       %s\n", result.MergeID)
+		_, _ = fmt.Fprintf(out, "  merge id:       %s\n", result.MergeID)
 	}
 	if result.DryRun {
-		fmt.Fprintln(out, "\nDry run: nothing was written. Re-run without --dry-run to apply.")
+		_, _ = fmt.Fprintln(out, "\nDry run: nothing was written. Re-run without --dry-run to apply.")
 	}
 }
