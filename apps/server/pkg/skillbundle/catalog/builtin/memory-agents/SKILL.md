@@ -83,6 +83,26 @@ memory agents runs <agent-id> --limit 20
 memory agents update <agent-id> --name "New Name"
 ```
 
+### Configure triggers and concurrency
+The agent `config` object carries `triggerCondition` (when a scheduled agent
+should actually run) and `concurrency` (overlap policy). Set it with
+`--config` (inline JSON) or `--config-file <path>` on `agents create` and
+`agents update`:
+
+```bash
+memory agents update <agent-id> --config '{
+  "triggerCondition": {"mode": "all", "checks": [{"type": "pending_work_min", "params": {"source": "consolidation_pairs", "min": 1}}]},
+  "concurrency": {"maxConcurrentRuns": 1, "onOverlap": "skip"}
+}'
+```
+
+An update **replaces** the whole stored config, it does not merge: resubmit
+every section you want to keep. If the server rejects the object, the command
+prints the agent's current stored config alongside the error. `memory agents
+get <agent-id>` shows the stored `config` keys, including `triggerCondition`
+and `concurrency`. The global `--config` (CLI config file) must come before the
+subcommand; the local `--config` on these commands carries agent JSON.
+
 ### Delete an agent
 ```bash
 memory agents delete <agent-id>

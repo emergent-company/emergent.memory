@@ -6,7 +6,7 @@
       "type": "skill-md",
       "description": "Run, inspect, and configure AI agents in a Memory project — trigger runs, monitor status, list runs, respond to questions, manage agent definitions and schedules.",
       "url": "memory-agents/SKILL.md",
-      "digest": "sha256:5c24c74b538539dd8be6dda6fd9cd268c72738fa405914396392175c3f045141"
+      "digest": "sha256:bd6ca89eeeb4cdeba8a32c11211d9df7d653ea18650f67fb236f148f1aa3f7df"
     },
     {
       "name": "memory-blueprints",
@@ -27,7 +27,7 @@
       "type": "skill-md",
       "description": "Full Memory CLI command reference with all subcommands and flags. Use when you need exact command syntax, flag names, or usage examples for any `memory` CLI command.",
       "url": "memory-cli-reference/SKILL.md",
-      "digest": "sha256:91140291d620483ffc016fcf0efb05549f559d8a92fc157cff382e2077d33005"
+      "digest": "sha256:cb7d606915bef36fb5612b10e148e10d660576defbf5ffadb20cbedecdb57db3"
     },
     {
       "name": "memory-graph",
