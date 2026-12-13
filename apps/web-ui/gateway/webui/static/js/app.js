@@ -1118,10 +1118,11 @@
   /* A move swaps its response into #work-board, so anything that is not the
      board frame deletes the board. The status alone cannot tell "not a frame"
      apart — two ordinary failures answer 200:
-       - a session that expired under an open tab: requireSession 302s to
-         /auth/login, fetch follows the redirect, and htmx receives the sign-in
-         page at 200 with no sign that a redirect happened;
-       - the same shape from a proxy that substitutes its own page.
+       - a proxy that substitutes its own HTML page for the request (the
+         gateway itself no longer lands here: an htmx request whose session
+         expired gets 200 + HX-Redirect from /auth/login, so htmx navigates
+         instead of swapping — see authLogin);
+       - any other 200 body that is not the board.
      A 4xx/5xx body has the same problem ("502 Bad Gateway" contains no board),
      and htmx swaps error responses like any other.
 
@@ -1151,10 +1152,11 @@
       window.location.reload();
       return;
     }
-    // A whole document came back where a frame belongs — the sign-in page behind
-    // a followed redirect is the usual one. There is no board to keep and no
-    // frame to ask for, so load the page: the browser then applies the redirect
-    // the way it would have without htmx. Reaching the login page is the point.
+    // A whole document came back where a frame belongs — a proxy's substituted
+    // page is the usual one. There is no board to keep and no frame to ask for,
+    // so load the page and let the browser land wherever it lands. (An expired
+    // session no longer reaches this branch: /auth/login answers an htmx request
+    // with HX-Redirect, so htmx navigates before a swap.)
     if (/^\s*<(!doctype|html)/i.test(text)) {
       window.location.reload();
       return;
