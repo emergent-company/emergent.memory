@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/labstack/echo/v5"
@@ -91,5 +92,48 @@ func TestMeSessionPath(t *testing.T) {
 	}
 	if body.UserID != "u1" || body.ProjectID != "p1" || body.OrgID != "o1" {
 		t.Fatalf("session context not propagated: %+v", body)
+	}
+}
+
+func TestIssuerPublishesCLIClientID(t *testing.T) {
+	e := echo.New()
+	cfg := &config.Config{}
+	cfg.Zitadel.Domain = "zitadel.self-hosted.example.com"
+	cfg.Zitadel.CLIClientID = "self-hosted-cli-client"
+	h := authinfo.NewHandler(nil, cfg)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/auth/issuer", nil)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+
+	if err := h.Issuer(c); err != nil {
+		t.Fatalf("Issuer returned error: %v", err)
+	}
+
+	var body authinfo.IssuerResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if body.Issuer != "https://zitadel.self-hosted.example.com" {
+		t.Fatalf("issuer = %q", body.Issuer)
+	}
+	if body.CLIClientID != "self-hosted-cli-client" {
+		t.Fatalf("cli_client_id = %q, want self-hosted-cli-client", body.CLIClientID)
+	}
+}
+
+func TestIssuerOmitsUnconfiguredCLIClientID(t *testing.T) {
+	e := echo.New()
+	h := authinfo.NewHandler(nil, &config.Config{})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/auth/issuer", nil)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+
+	if err := h.Issuer(c); err != nil {
+		t.Fatalf("Issuer returned error: %v", err)
+	}
+	if body := rec.Body.String(); strings.Contains(body, "cli_client_id") {
+		t.Fatalf("response must omit cli_client_id when unconfigured: %s", body)
 	}
 }

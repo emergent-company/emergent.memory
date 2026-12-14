@@ -1,0 +1,138 @@
+---
+title: "Install skills in your agent"
+description: "Install the eleven built-in memory-* skills into Claude Code, Codex, Cursor, OpenCode, or any agent the skills CLI supports."
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Memory ships eleven built-in skills that teach a coding agent how to use the
+platform: `memory-graph`, `memory-query`, `memory-schemas`, `memory-agents`,
+`memory-blueprints`, `memory-branches`, `memory-journal`, `memory-providers`,
+`memory-onboard`, `memory-cli-reference` and `memory-issue-report`.
+
+They are published two ways: through the
+[agentskills.io](https://agentskills.io) discovery index the Memory API serves at
+`/.well-known/agent-skills/index.json`, and through the Claude Code plugin
+marketplace at [`.claude-plugin/marketplace.json`](https://github.com/emergent-company/emergent.memory/blob/dev/.claude-plugin/marketplace.json).
+Either path installs the same eleven skills. Pick one — you do not need the
+`memory` CLI for the first two.
+
+## 1. Preferred — install from the Memory host (no clone)
+
+```bash
+npx skills add api.memory.emergent-company.ai --skill 'memory-*' -g
+```
+
+This fetches the discovery index from the public host and downloads only the
+eleven `SKILL.md` artifacts. It does not clone the repository.
+
+Browse before installing:
+
+```bash
+npx skills add api.memory.emergent-company.ai --list
+```
+
+The host source is the one to prefer: it is versioned with the running server,
+so the skills always describe the API that host actually serves, and it is the
+fastest on a clean machine.
+
+Drop `-g` to install into the current project instead of globally (see
+[Scope rules](#scope-rules) below).
+
+## 2. Claude Code marketplace
+
+Inside Claude Code, register the marketplace and install its plugin:
+
+```text
+/plugin marketplace add emergent-company/emergent.memory
+/plugin install memory@emergent-memory
+```
+
+The second command installs the `memory` plugin — all eleven skills — from the
+`emergent-memory` marketplace. Updates arrive with `/plugin update memory`.
+
+## 3. Repo source
+
+```bash
+npx skills add emergent-company/emergent.memory
+```
+
+This reads `.claude-plugin/marketplace.json` and the skill directories it names
+from the repository. It works, but it **clones the whole monorepo (about
+1.2 GB)** and reads whatever commit `HEAD` points at, so prefer the host source
+unless you are working on the skills themselves.
+
+## 4. CLI-native
+
+The `memory` CLI embeds the same catalog and writes it to disk without Node:
+
+```bash
+# As part of project setup: `memory init` offers to install the skills
+# (answer no, or pass --skip-skills, to skip).
+memory init
+
+# Install into .agents/skills/ in the current directory
+memory install-memory-skills
+
+# Install into another directory
+memory install-memory-skills --dir ./my-agent/skills
+
+# Also install into every known global agent skill directory that already
+# exists on disk (~/.claude/skills, ~/.opencode/skills, ~/.gemini/skills, …)
+memory install-memory-skills --global
+
+# Update changed skills, and remove stale memory-* directories
+memory install-memory-skills --force
+memory install-memory-skills --prune
+```
+
+Already-installed skills are compared by content: an unchanged skill is reported
+as up to date and an outdated one is reported until you pass `--force`.
+`--global` never creates a global directory that does not already exist; the
+project `.agents/skills/` is always installed.
+
+## Scope rules
+
+| Scope | Where the skill lands | How to request it |
+|---|---|---|
+| **Project** | `.agents/skills/<name>/` in the repository you run the command from; when Claude Code is among the selected agents it also gets a `.claude/skills/<name>` link to it | Default for `npx skills add` and `memory install-memory-skills` |
+| **Global** | `~/.agents/skills/<name>/` for every project on the machine; when Claude Code is among the selected agents it also gets a `~/.claude/skills/<name>` link | `-g` on `npx skills add` (or choose "global" at the prompt); `memory install-memory-skills --global` for the known global directories |
+
+A project skill is visible to an agent working in that repository only. A
+global skill is visible everywhere on the machine, which is the right choice for
+the built-in `memory-*` set: it describes the platform, not one repository.
+`.agents/skills/` is the shared, tool-agnostic location; the
+`.claude/skills/` entries the installer creates are links to it, so the two
+never drift.
+
+<Aside type="note" title="Only the built-in set is published">
+
+These installers publish exactly the eleven built-in `memory-*` skills. The
+curated third-party catalog (pinned external skills that
+`memory skills catalog install --source curated` can add to a Memory server) is
+not part of the public discovery index or the marketplace, so `npx skills add`
+will never list or install it.
+
+</Aside>
+
+<Aside type="note" title="Requirements">
+
+`npx skills add` needs Node.js 22.20 or later. The CLI-native path needs only
+the `memory` CLI (see [installation](/user-guide/getting-started/self-hosted/)
+or run the CLI installer from the [README](https://github.com/emergent-company/emergent.memory#quickstart)).
+
+</Aside>
+
+## Verify the install
+
+```bash
+# What the skills CLI installed, in the current project
+npx skills list
+
+# What the Memory CLI installed
+ls .agents/skills
+ls ~/.agents/skills
+```
+
+Claude Code, Codex, Cursor and the other supported agents read the skills from
+those directories and list them by name and description.

@@ -121,7 +121,7 @@ func printProjectIndicator(cmd *cobra.Command, cfg *config.Config) {
 // skipping any project-scoped token. This is for commands that operate at the
 // account or org level (e.g. listing all projects, managing account tokens).
 func getAccountClient(cmd *cobra.Command) (*client.Client, error) {
-	configPath, _ := cmd.Flags().GetString("config")
+	configPath := configFilePath(cmd)
 	if configPath == "" {
 		configPath = config.DiscoverPath("")
 	}
@@ -152,7 +152,7 @@ func getAccountClient(cmd *cobra.Command) (*client.Client, error) {
 // instead. Returns an IsAuthError-compatible error when credentials are missing
 // or invalid for the target server.
 func getAccountClientForServer(cmd *cobra.Command, targetServerURL string) (*client.Client, error) {
-	configPath, _ := cmd.Flags().GetString("config")
+	configPath := configFilePath(cmd)
 	if configPath == "" {
 		configPath = config.DiscoverPath("")
 	}
@@ -200,7 +200,7 @@ func resolveProjectContext(cmd *cobra.Command, flagValue string) (string, error)
 	}
 
 	// Load config once; used for the project ID fallback and the picker.
-	configPath, _ := cmd.Flags().GetString("config")
+	configPath := configFilePath(cmd)
 	if configPath == "" {
 		configPath = config.DiscoverPath("")
 	}

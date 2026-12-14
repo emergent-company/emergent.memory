@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/emergent-company/emergent.memory/domain/graph"
@@ -486,6 +487,111 @@ func commentWork(ctx context.Context, deps WorkToolDeps, args map[string]any) (m
 		return map[string]any{"error": "comment: " + err.Error()}, nil
 	}
 	return map[string]any{"status": "recorded"}, nil
+}
+
+// BuildWorkClaimTool creates the rule-gated object-claim action tool. It is a
+// thin vocabulary over the same kb.work_leases (scope work_object) primitive the
+// run lifecycle uses: take only when the claim is free, hold this run's claim,
+// or hand it off. The tool never finalizes the run and never steals a claim held
+// by another run.
+func BuildWorkClaimTool(deps WorkToolDeps) (tool.Tool, error) {
+	return functiontool.New(
+		functiontool.Config{
+			Name:        ToolNameWorkClaim,
+			Description: "Act on this work item's execution claim. action=take only takes the claim when it is free (a claim held by another run is reported back, not stolen); action=hold keeps this run's claim and refreshes it; action=hand_off releases this run's claim and, when 'to' is given, routes the item to that agent. Allowed actions come from the agent's per-object-type work rules. This does not end the run.",
+		},
+		func(ctx agent.Context, args map[string]any) (map[string]any, error) {
+			return claimWork(ctx, deps, args)
+		},
+	)
+}
+
+// claimWork is the work_claim handler body, extracted for testability. A
+// disallowed action returns an error tool result (nil Go error) so the run can
+// continue; a claim held by another run is a normal "held" result because
+// "only take it when the claim is free" must be answerable without failing the
+// run.
+func claimWork(ctx context.Context, deps WorkToolDeps, args map[string]any) (map[string]any, error) {
+	raw, _ := args["action"].(string)
+	action, ok := ParseWorkClaimAction(raw)
+	if !ok {
+		return map[string]any{"error": fmt.Sprintf("work_claim: action must be one of take, hold, hand_off (got %q)", raw)}, nil
+	}
+	if deps.Repo == nil || deps.CanonicalID == "" {
+		return map[string]any{"error": "work_claim: no subject work object to claim"}, nil
+	}
+	rule := deps.WorkConfig.RuleFor(deps.SubjectObjectType)
+	if !rule.AllowsClaimAction(action) {
+		return map[string]any{"error": fmt.Sprintf("work_claim: action %q is not allowed by this agent's work rules", action)}, nil
+	}
+
+	switch action {
+	case WorkClaimActionTake, WorkClaimActionHold:
+		var (
+			claim *WorkObjectClaim
+			taken bool
+			err   error
+		)
+		if action == WorkClaimActionHold {
+			claim, taken, err = deps.Repo.HoldWorkObjectClaim(ctx, deps.ProjectID, deps.CanonicalID, deps.RunID)
+		} else {
+			claim, taken, err = deps.Repo.TakeWorkObjectClaim(ctx, deps.ProjectID, deps.CanonicalID, deps.RunID)
+		}
+		if err != nil {
+			return map[string]any{"error": "work_claim: " + err.Error()}, nil
+		}
+		if !taken {
+			holder, herr := deps.Repo.GetWorkObjectClaim(ctx, deps.ProjectID, deps.CanonicalID)
+			if herr != nil {
+				return map[string]any{"error": "work_claim: " + herr.Error()}, nil
+			}
+			result := map[string]any{"action": string(action), "status": "held"}
+			if holder != nil {
+				result["held_by_run_id"] = holder.HolderRunID
+				result["held_by_agent"] = holder.HolderAgentName
+				result["expires_at"] = holder.ExpiresAt
+			}
+			return result, nil
+		}
+		result := map[string]any{
+			"action":        string(action),
+			"status":        "taken",
+			"holder_run_id": claim.HolderRunID,
+			"expires_at":    claim.ExpiresAt,
+		}
+		if claim.HolderAgentName != "" {
+			result["holder_agent"] = claim.HolderAgentName
+		}
+		return result, nil
+
+	case WorkClaimActionHandOff:
+		released, err := deps.Repo.HandOffWorkObjectClaim(ctx, deps.ProjectID, deps.CanonicalID, deps.RunID)
+		if err != nil {
+			return map[string]any{"error": "work_claim: " + err.Error()}, nil
+		}
+		if !released {
+			return map[string]any{"action": string(action), "status": "not_holder"}, nil
+		}
+		result := map[string]any{"action": string(action), "status": "released", "released": true}
+		to, _ := args["to"].(string)
+		to = strings.TrimSpace(to)
+		if to == "" {
+			return result, nil
+		}
+		if deps.Store == nil {
+			result["warning"] = "claim released, but the object store is unavailable so the assignee was not set"
+			return result, nil
+		}
+		reassigned, rerr := deps.Store.ReassignWorkObject(ctx, deps.ProjectID, deps.CanonicalID, &to)
+		if rerr != nil {
+			result["warning"] = "claim released, but routing to " + to + " failed: " + rerr.Error()
+			return result, nil
+		}
+		result["reassigned"] = reassigned
+		result["to"] = to
+		return result, nil
+	}
+	return map[string]any{"error": fmt.Sprintf("work_claim: unhandled action %q", action)}, nil
 }
 
 // CreateWorkTask inserts a human-facing task into kb.tasks directly. It is the

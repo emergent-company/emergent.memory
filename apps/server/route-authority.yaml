@@ -1652,6 +1652,10 @@ routes:
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(agents:read)
     - method: GET
+      path: /api/projects/:projectId/agent-trigger-metadata
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(agents:read)
+    - method: GET
       path: /api/projects/:projectId/agents
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(agents:read)
@@ -2015,6 +2019,10 @@ routes:
       path: /api/schema-registry/projects/:projectId/catalog/types
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
+    - method: POST
+      path: /api/schema-registry/projects/:projectId/edge-types/:typeName/merge
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(schema:write)
     - method: POST
       path: /api/schema-registry/projects/:projectId/merges/:mergeId/unmerge
       level: project-member

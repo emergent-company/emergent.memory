@@ -121,6 +121,15 @@ var rootCmd = &cobra.Command{
 Manage projects, documents, graph objects, AI agents, and MCP integrations.
 
 For self-hosted deployments, use 'memory server' to install and manage your server.`,
+	// TraverseChildren parses the flags of each parent command before descending
+	// to the leaf. `agents create` and `agents update` define a local --config
+	// carrying agent JSON (issue #1952), which shadows the global persistent
+	// --config (CLI config file). Without traversal, Cobra merges the persistent
+	// flag into the leaf's flag set but skips it when a local flag of the same
+	// name exists, so `memory --config <file> agents ...` would hand the CLI
+	// config path to the agent-config parser and the global flag would stay
+	// unset. Parsing at the root first keeps the two values apart.
+	TraverseChildren: true,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		// --json is shorthand for --output json. Apply it to the global
 		// output variable as well as any command-group-local output flags
@@ -132,7 +141,7 @@ For self-hosted deployments, use 'memory server' to install and manage your serv
 			schemaOutputFlag = "json"
 		}
 
-		configPath, _ := cmd.Flags().GetString("config")
+		configPath := configFilePath(cmd)
 		if configPath == "" {
 			configPath = config.DiscoverPath("")
 		}

@@ -319,6 +319,13 @@ type ZitadelConfig struct {
 	// Introspection cache TTL
 	IntrospectCacheTTL time.Duration `env:"ZITADEL_INTROSPECT_CACHE_TTL" envDefault:"5m"`
 
+	// CLIClientID is the OAuth client ID of the memory-cli application on this
+	// instance's Zitadel. When set, GET /api/auth/issuer publishes it as
+	// cli_client_id so `memory login` can use the right client against a
+	// self-hosted Zitadel without the user exporting MEMORY_OAUTH_CLIENT_ID.
+	// Empty (the default) keeps the CLI on its hosted default.
+	CLIClientID string `env:"ZITADEL_CLI_CLIENT_ID"`
+
 	// Debug token for development (bypasses auth)
 	DebugToken string `env:"ZITADEL_DEBUG_TOKEN"`
 

@@ -637,6 +637,13 @@ Examples:
   memory agents create --name "my-agent" --project <id>
   memory agents create --name "cron-agent" --trigger-type schedule --cron "0 2 * * *"
   memory agents create --name "reaction-agent" --trigger-type reaction --reaction-events created,updated --reaction-object-types document
+  memory agents create --name "queue-drainer" --config '{"triggerCondition":{"mode":"all","checks":[{"type":"pending_work_min","params":{"source":"consolidation_pairs","min":1}}]},"concurrency":{"maxConcurrentRuns":1,"onOverlap":"skip"}}'
+
+--config (or --config-file) carries the agent config object validated by the
+server: triggerCondition, concurrency, and other runtime settings. On update
+--config REPLACES the stored config object rather than merging into it. Note
+that the global --config flag selects the CLI config file and must appear
+before the subcommand; the local --config on this command carries agent JSON.
 
 ```
 memory agents create [flags]
@@ -645,6 +652,8 @@ memory agents create [flags]
 ### Options
 
 ```
+      --config string                  Agent config JSON object (triggerCondition, concurrency, ...); REPLACES the stored config on update
+      --config-file string             Path to an agent config JSON object; REPLACES the stored config on update
       --cron string                    Cron schedule (standard 5-field, e.g. '0 2 * * *')
       --description string             Agent description
       --enabled string                 Enable agent (true/false)
@@ -1517,7 +1526,17 @@ Update an agent
 
 ### Synopsis
 
-Update an existing agent (partial update)
+Update an existing agent.
+
+Other fields are a partial update: only the flags you pass are sent. --config
+and --config-file are the exception — the server stores config as one JSON
+object, so a config update REPLACES the whole stored config rather than
+merging into it. Resubmit every section (e.g. triggerCondition and
+concurrency) you want to keep.
+
+When the server rejects a config write (HTTP 400 names the offending check),
+the command prints the agent's current stored config so you can rebuild a
+valid replacement.
 
 ```
 memory agents update [id] [flags]
@@ -1526,6 +1545,8 @@ memory agents update [id] [flags]
 ### Options
 
 ```
+      --config string           Agent config JSON object (triggerCondition, concurrency, ...); REPLACES the stored config on update
+      --config-file string      Path to an agent config JSON object; REPLACES the stored config on update
       --cron string             New cron schedule
       --description string      New description
       --enabled string          Enable/disable (true/false)
@@ -4131,7 +4152,8 @@ content has changed since they were last installed are reported as outdated —
 use --force to overwrite them with the latest version.
 
 Use --global to also install into all known global agent skill directories that
-already exist on disk (e.g. ~/.opencode/skills, ~/.claude/skills, ~/.gemini/skills).
+already exist on disk (e.g. ~/.agents/skills, ~/.opencode/skills, ~/.claude/skills,
+~/.gemini/skills).
 
 After installing, any "memory-" prefixed skill directories in the target that
 are no longer present in the catalog are considered stale. Use --prune to
@@ -4146,7 +4168,7 @@ memory install-memory-skills [flags]
 ```
       --dir string   target directory (default: .agents/skills relative to cwd)
       --force        overwrite existing skill directories
-      --global       also install into known global agent skill dirs (e.g. ~/.opencode/skills, ~/.claude/skills)
+      --global       also install into known global agent skill dirs (e.g. ~/.agents/skills, ~/.opencode/skills, ~/.claude/skills)
   -h, --help         help for install-memory-skills
       --prune        remove stale memory-* skill directories not present in the catalog
 ```

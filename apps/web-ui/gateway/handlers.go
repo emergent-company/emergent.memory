@@ -100,6 +100,18 @@ type Server struct {
 	// sleeping ten seconds (the TTL comparison is the staleness argument, so a
 	// dropped expiry check must have a test that fails).
 	sessionCacheClock func() time.Time
+	// Trigger-metadata cache backing the schedules form's pending-work picker:
+	// each project's registered check/work-source snapshot lives
+	// ~triggerMetadataTTL so a form render costs one GetAgentTriggerMetadata per
+	// TTL, not one per request. Nil map = cold cache. Guarded by
+	// triggerMetadataMu; triggerMetadataGroup coalesces concurrent misses per
+	// project (see schedules_metadata.go).
+	triggerMetadataMu    sync.Mutex
+	triggerMetadataCache map[string]triggerMetadataEntry
+	triggerMetadataGroup singleflight.Group
+	// triggerMetadataClock supplies the time that cache stamps and compares
+	// against. Nil means time.Now; a test steps past the TTL with it.
+	triggerMetadataClock func() time.Time
 	// schemaWritePolicy optionally gates schema mutation routes. Nil means every
 	// gateway-authenticated caller is allowed (memory enforces token scopes on
 	// the mutation endpoints); a deployment or test can inject a stricter policy.

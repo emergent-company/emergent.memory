@@ -498,6 +498,7 @@ templ workRulesTable(rules []workRuleRow) {
 				@table.TableHeadRow() {
 					@table.TableHeadCell("Agent")
 					@table.TableHeadCell("Object type")
+					@table.TableHeadCell("Conditions")
 					@table.TableHeadCell("Triggers")
 					@table.TableHeadCell("Transitions")
 					@table.TableHeadCell("Actions")
@@ -529,6 +530,9 @@ templ workRuleTableRow(r workRuleRow) {
 		}
 		@table.TableCell("", nil) {
 			@ui.Badge(ui.BadgeProps{Label: r.ObjectType, Variant: ui.BadgeGhost, Size: ui.BadgeSizeXS})
+		}
+		@table.TableCell("", nil) {
+			@ruleConditionsCell(r)
 		}
 		@table.TableCell("", nil) {
 			if len(r.Rule.Triggers) == 0 {
@@ -580,6 +584,25 @@ templ workRuleMobileCard(r workRuleRow) {
 				@ui.Badge(ui.BadgeProps{Label: t.Status, Variant: ui.BadgeInfo, Size: ui.BadgeSizeXS})
 			}
 		</div>
+		<div class="mt-2">
+			@ruleConditionsCell(r)
+		</div>
+	</div>
+}
+
+// ruleConditionsCell renders the rule's selection policy: one predicate per
+// line, in the same "path operator value" shape as the edit form so a reader
+// compares them like-for-like. An unconditioned rule says "all" — visibly
+// different from a rule that merely happens to accept every object today.
+templ ruleConditionsCell(r workRuleRow) {
+	<div class="flex flex-col gap-0.5" data-testid={ "rule-conditions-" + r.AgentID + "-" + r.ObjectType }>
+		if len(r.Rule.Match) == 0 {
+			@ui.Badge(ui.BadgeProps{Label: "all", Variant: ui.BadgeGhost, Size: ui.BadgeSizeXS})
+		} else {
+			for _, m := range r.Rule.Match {
+				<span class="break-words font-mono text-[11px]">{ matchPredicateText(m) }</span>
+			}
+		}
 	</div>
 }
 
@@ -695,6 +718,9 @@ templ WorkRulePage(data workRuleFormData) {
 
 				@form.FormControl("work-rule-fields", "Writable fields", form.LabelAbove, "Comma-separated property names. Empty allows every field.", "", nil) {
 					<input id="work-rule-fields" name="ruleFields" type="text" value={ ruleFieldsText(data.Rule) } placeholder="title, description" class="input w-full"/>
+				}
+				@form.FormControl("work-rule-claim-actions", "Claim actions", form.LabelAbove, "Comma-separated: take (only when free), hold (keep it), hand_off (release and route it on). Empty grants none; the automatic claim is unaffected.", "", nil) {
+					<input id="work-rule-claim-actions" name="ruleClaimActions" type="text" value={ ruleClaimActionsText(data.Rule) } placeholder="take, hold, hand_off" class="input w-full"/>
 				}
 				@form.FormControl("work-rule-triggers", "Triggers", form.LabelAbove, "One per line: status | prompt. The prompt becomes the run's user message.", "", nil) {
 					<textarea id="work-rule-triggers" name="ruleTriggers" rows="4" placeholder="ready | Claim this item and do the work." class="textarea w-full">{ ruleTriggersText(data.Rule) }</textarea>

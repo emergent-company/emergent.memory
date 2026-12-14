@@ -12,9 +12,6 @@ import (
 	"github.com/emergent-company/emergent.memory/apps/server/pkg/sdk"
 )
 
-// oauthClientID is the client ID for the memory-cli OAuth app.
-var oauthClientID = cliauth.OAuthClientID()
-
 // Client wraps the SDK client for CLI usage
 type Client struct {
 	SDK       *sdk.Client
@@ -124,7 +121,7 @@ func loadOAuthCredentials() (*oauthResult, error) {
 		if err != nil {
 			return nil, fmt.Errorf("credentials expired and could not refresh — run 'memory login'")
 		}
-		tokenResp, err := cliauth.RefreshToken(oidcConfig, creds.RefreshToken, oauthClientID)
+		tokenResp, err := cliauth.RefreshToken(oidcConfig, creds.RefreshToken, creds.OAuthClientID())
 		if err != nil {
 			return nil, fmt.Errorf("credentials expired and refresh failed — run 'memory login'")
 		}

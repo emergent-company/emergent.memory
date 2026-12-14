@@ -14,6 +14,21 @@ type Credentials struct {
 	ExpiresAt    time.Time `json:"expires_at"`
 	UserEmail    string    `json:"user_email,omitempty"`
 	IssuerURL    string    `json:"issuer_url,omitempty"`
+	// ClientID is the OAuth client ID the tokens were issued to. It is stored
+	// so refresh, status, doctor and logout keep using the same client on a
+	// self-hosted Zitadel (whose memory-cli client ID differs from the hosted
+	// one) even when MEMORY_OAUTH_CLIENT_ID is not exported.
+	ClientID string `json:"client_id,omitempty"`
+}
+
+// OAuthClientID resolves the client ID for token operations against this
+// credential set: the stored login client first, then the environment/hosted
+// defaults.
+func (c *Credentials) OAuthClientID() string {
+	if c == nil {
+		return OAuthClientID()
+	}
+	return ResolveOAuthClientID(c.ClientID)
 }
 
 func (c *Credentials) IsExpired() bool {

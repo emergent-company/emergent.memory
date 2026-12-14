@@ -5,6 +5,7 @@
 //   - idempotency: running twice without --force skips existing skills
 //   - --force: overwrites existing skill directories
 //   - manifest validity: each memory-* skill has a parseable SKILL.md
+//   - --global: installs into ~/.agents/skills, the canonical global store
 //
 // These tests complement the broader TestCLIInstalled_SkillsInstall* tests
 // in install_test.go by specifically targeting the embedded-skills code path
@@ -205,5 +206,52 @@ func TestInstallMemorySkills_SkillManifestsValid(t *testing.T) {
 			}
 			rl.Printf("  %s: SKILL.md valid", entry.Name())
 		})
+	}
+}
+
+// TestInstallMemorySkills_Global_InstallsIntoHomeAgentsSkills verifies that
+// `--global` installs into ~/.agents/skills when it already exists on disk —
+// the canonical global store used by `npx skills add -g -a opencode` and by
+// OpenCode itself — while leaving the existing ~/.claude/skills behaviour
+// unchanged (issue #2112).
+func TestInstallMemorySkills_Global_InstallsIntoHomeAgentsSkills(t *testing.T) {
+	rl := newRunLog(t)
+	t.Cleanup(rl.Close)
+	rl.Describe("Verify install-memory-skills --global installs into ~/.agents/skills",
+		"Seed HOME with ~/.agents/skills and ~/.claude/skills",
+		"Run `memory install-memory-skills --global --force` from an unrelated cwd",
+		"Assert both global dirs contain memory-* skill directories",
+	)
+	logStatusPreamble(t)
+
+	home := t.TempDir()
+	agentsSkills := filepath.Join(home, ".agents", "skills")
+	claudeSkills := filepath.Join(home, ".claude", "skills")
+	for _, dir := range []string{agentsSkills, claudeSkills} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("could not seed %s: %v", dir, err)
+		}
+	}
+
+	rl.Section("Run install-memory-skills with --global")
+	out := mustRunCLIInDirWithHome(t, t.TempDir(), home, "install-memory-skills", "--global", "--force")
+	rl.CLI("memory install-memory-skills --global --force", out)
+
+	rl.Section("Assert ~/.agents/skills and ~/.claude/skills received the skills")
+	for _, dir := range []string{agentsSkills, claudeSkills} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("could not read %s: %v", dir, err)
+		}
+		count := 0
+		for _, e := range entries {
+			if e.IsDir() && strings.HasPrefix(e.Name(), "memory-") {
+				count++
+			}
+		}
+		if count == 0 {
+			t.Errorf("expected memory-* skill directories in %s, found none", dir)
+		}
+		rl.Printf("memory-* skills installed in %s: %d", dir, count)
 	}
 }
