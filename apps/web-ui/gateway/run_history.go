@@ -48,6 +48,20 @@ type runToolItem struct {
 	ToolOutput map[string]any `json:"tool_output,omitempty"`
 }
 
+// runEndItem is a synthetic terminal lifecycle item appended to a failed run's
+// transcript so the failure reason reaches the chat transcript, the session
+// detail page and the chat renderer's failed-run banner. Completed, cancelled
+// and skipped runs emit no synthetic lifecycle item.
+type runEndItem struct {
+	Kind         string `json:"kind"`
+	RunID        string `json:"run_id,omitempty"`
+	StepNumber   int    `json:"step_number"`
+	CreatedAt    string `json:"created_at,omitempty"`
+	CompletedAt  string `json:"completed_at,omitempty"`
+	RunStatus    string `json:"run_status"`
+	ErrorMessage string `json:"error_message,omitempty"`
+}
+
 // runTimelineItems synthesizes the run's transcript as timeline items in
 // chronological order. answered keeps a question's stored response so the
 // builder can annotate ask_user items directly (per-run, precise).
@@ -60,7 +74,9 @@ type runToolItem struct {
 //   - agent questions with no matching ask_user tool call are appended as
 //     synthetic ask_user items so a paused run never loses its prompt,
 //   - answered ask_user items are annotated with tool_output.response so the
-//     card renders in its static "Answered" state.
+//     card renders in its static "Answered" state,
+//   - a failed run gets a synthetic terminal run_end item carrying the redacted
+//     failure reason, so the transcript surfaces why the run failed.
 func runTimelineItems(full *AgentRunFull, questions []AgentQuestionItem) []json.RawMessage {
 	if full == nil {
 		return nil
@@ -239,6 +255,32 @@ func runTimelineItems(full *AgentRunFull, questions []AgentQuestionItem) []json.
 	for _, e := range entries {
 		items = append(items, e.raw)
 	}
+
+	// 5. a failed run gets a synthetic terminal run_end appended last so the
+	// failure renders in the transcript (the synthesized run timeline otherwise
+	// carries no lifecycle items). Completed, cancelled and skipped runs stay
+	// byte-identical — no run_end is synthesized for them.
+	if run != nil && runStatusFailed(run.Status) {
+		completedAt := ""
+		endCreated := latest
+		if run.CompletedAt != nil && strings.TrimSpace(*run.CompletedAt) != "" {
+			completedAt = strings.TrimSpace(*run.CompletedAt)
+			endCreated = timeKey(completedAt)
+		}
+		if endCreated == "" {
+			endCreated = timeKey(fallbackCreated)
+		}
+		lastStep++
+		items = append(items, mustJSON(runEndItem{
+			Kind:         "run_end",
+			RunID:        runID,
+			StepNumber:   lastStep,
+			CreatedAt:    string(endCreated),
+			CompletedAt:  completedAt,
+			RunStatus:    "failed",
+			ErrorMessage: runFailureText(run.Status, run.ErrorMessage, run.FailureClass, run.Summary),
+		}))
+	}
 	return items
 }
 
@@ -252,10 +294,11 @@ func (s *Server) runTimeline(ctx context.Context, runID string) (*ConversationHi
 }
 
 // runTimelineWithRun builds the run timeline AND returns the run's own DTO.
-// runTimelineItems emits only message/tool_call items — never run_start/run_end —
-// so the timeline alone carries no run status; the run-scoped events poller needs
-// the DTO to fingerprint the run's live status (a status-only transition must
-// still broadcast). One GetRunFull + GetRunQuestions is shared by both callers.
+// runTimelineItems emits message/tool_call items plus a synthetic run_end on
+// failure, never run_start; the timeline alone therefore carries no live run
+// status, so the run-scoped events poller needs the DTO to fingerprint the
+// run's live status (a status-only transition must still broadcast). One
+// GetRunFull + GetRunQuestions is shared by both callers.
 func (s *Server) runTimelineWithRun(ctx context.Context, runID string) (*ConversationHistory, *ScheduledAgentRun, error) {
 	full, err := s.memory.GetRunFull(ctx, runID)
 	if err != nil {

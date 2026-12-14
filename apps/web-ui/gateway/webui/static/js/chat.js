@@ -2193,9 +2193,10 @@
   // empty-bucket render cannot clobber the refresh-derived "Waiting on you"
   // header with a bare working state.
   //
-  // A run-scope timeline carries no run_start/run_end items (runTimelineItems
-  // emits only message/tool_call), so newestRunStatus is always empty there —
-  // the refresh-derived bucket is the sole authority. Treat an active run (a
+  // A run-scope timeline carries no run_start item (runTimelineItems emits
+  // message/tool_call plus a synthetic failed run_end only), so an active run's
+  // newestRunStatus is empty there — the refresh-derived bucket is the sole
+  // authority. Treat an active run (a
   // "running"/"needs_input" bucket, or any run-scope page) as still working and
   // release the stale state only for a conversation scope with no active run;
   // otherwise a live run's header, placeholder, composer and liveRunId would
