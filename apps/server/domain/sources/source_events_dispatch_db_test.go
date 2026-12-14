@@ -193,8 +193,8 @@ func TestSourceEventDispatcher(t *testing.T) {
 
 // TestSourceEventDispatcherDedupesUnderFailClosedRLS drives the ingress as a
 // non-superuser, non-BYPASSRLS role so the 00291 policies are actually
-// enforced. Two identical deliveries must still produce exactly one run and
-// one event row: the dedupe INSERT must carry the project GUC or WITH CHECK
+// enforced. Two identical deliveries must still produce exactly one event row
+// and no run: the dedupe INSERT must carry the project GUC or WITH CHECK
 // refuses it (a 500 on every retry), and the claim/trigger reads must carry it
 // or they silently see zero rows.
 func TestSourceEventDispatcherDedupesUnderFailClosedRLS(t *testing.T) {
@@ -269,7 +269,7 @@ func TestSourceEventDispatcherDedupesUnderFailClosedRLS(t *testing.T) {
 
 	require.NoError(t, deliver(), "the dedupe INSERT must be allowed with the project GUC")
 	require.NoError(t, deliver(), "the retry must be a dedupe no-op, not a 500")
-	require.Equal(t, 1, countSourceRuns(t, db, agentID), "two identical deliveries must enqueue exactly one run")
+	require.Zero(t, countSourceRuns(t, db, agentID), "two identical deliveries must not enqueue a run")
 
 	var events int
 	require.NoError(t, db.DB.NewRaw(`SELECT count(*) FROM kb.source_events WHERE source_id = ?`, sourceID).Scan(ctx, &events))

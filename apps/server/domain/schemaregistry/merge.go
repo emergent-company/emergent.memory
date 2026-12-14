@@ -1203,8 +1203,11 @@ func remapProperties(
 			continue
 		}
 		if existing, held := properties[m.to]; held && !jsonValuesEqual(existing, value) {
+			// A different value already under the destination is a conflict under
+			// every policy; overwrite resolves it by writing the source value below
+			// instead of keeping the destination's, but the report still counts it.
+			conflicts = append(conflicts, mergePropertyConflict{from: m.from, to: m.to})
 			if valuePolicy == MergeValueConflictKeepTarget || valuePolicy == MergeValueConflictFail {
-				conflicts = append(conflicts, mergePropertyConflict{from: m.from, to: m.to})
 				// keep_target: the destination keeps the value it holds.
 				delete(properties, m.from)
 				changed = true
