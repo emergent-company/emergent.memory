@@ -419,7 +419,7 @@ case "$environment_policy_status" in
     echo "==> .github/scripts/check-environment-policy.py --tree PASSED"
     ;;
   3)
-    echo "==> .github/scripts/check-environment-policy.py --tree PENDING -- NOT a pass: the signing workflow comments still claim the old policy; run 'python3 .github/scripts/check-environment-policy.py --apply' from a lane with workflows: write (#2062)"
+    echo "==> .github/scripts/check-environment-policy.py --tree PENDING -- NOT a pass: the signing workflow comments still claim the old policy; from a lane with workflows: write run a trusted guard copy from the protected main branch (never the branch-controlled .github/scripts copy): git show origin/main:.github/scripts/check-environment-policy.py > /tmp/check-environment-policy.py && python3 /tmp/check-environment-policy.py --apply --root . (#2062)"
     environment_policy_pending=1
     ;;
   *)
@@ -476,7 +476,7 @@ else
 fi
 
 if [ "$environment_policy_pending" -eq 1 ]; then
-  echo "preflight: WARN: check-environment-policy.py --tree is PENDING (intentionally non-blocking until the privileged hand-off runs), so this run did NOT fix the signing workflow comments -- .github/workflows/{ios-release,mac-release,mac-dev}.yml still claim the old \`main\`/\`v*\` policy; run 'python3 .github/scripts/check-environment-policy.py --apply' from a lane with workflows: write (#2062)"
+  echo "preflight: WARN: check-environment-policy.py --tree is PENDING (intentionally non-blocking until the privileged hand-off runs), so this run did NOT fix the signing workflow comments -- .github/workflows/{ios-release,mac-release,mac-dev}.yml still claim the old \`main\`/\`v*\` policy; from a lane with workflows: write run a trusted guard copy from the protected main branch (never the branch-controlled .github/scripts copy): git show origin/main:.github/scripts/check-environment-policy.py > /tmp/check-environment-policy.py && python3 /tmp/check-environment-policy.py --apply --root . (#2062)"
 fi
 
 if [ "$ios_release_xcode_path_pending" -eq 1 ]; then

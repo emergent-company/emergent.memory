@@ -48,13 +48,19 @@ the stale claim must be gone: a file that carries both the note and the old
 as a pass, and fails once the workflow no longer matches the patch.
 
 Because a credential that cannot push `.github/workflows/**` can still push
-`.github/scripts/**`, the patch is untrusted input to the credentialed lane that
-applies it. Both `--tree` and `--apply` validate the patch before honouring it:
-it must touch only the three signing workflows, every changed line must be a
-comment line, and the result must carry the policy note with the stale claim
-gone. A patch with any other hunk is rejected (exit 1, never PENDING).
-`--apply` is the executable half of the hand-off: it validates, installs the
-comment change, and deletes the patch, leaving only the commit and push.
+`.github/scripts/**`, both the patch and this guard on an untrusted branch are
+untrusted input to the credentialed lane that applies them. Both `--tree` and
+`--apply` validate the patch before honouring it: it must touch only the three
+signing workflows, every changed line must be a comment line, and the result
+must carry the policy note with the stale claim gone. A patch with any other
+hunk is rejected (exit 1, never PENDING). `--apply` is the executable half of
+the hand-off: it validates, installs the comment change, and deletes the patch,
+leaving only the commit and push. In the `workflows: write` lane, run the guard
+extracted from the protected `main` branch, never the branch-controlled copy:
+
+  git show origin/main:.github/scripts/check-environment-policy.py \
+    > /tmp/check-environment-policy.py
+  python3 /tmp/check-environment-policy.py --apply --root .
 
   GH_TOKEN=<admin-token> python3 .github/scripts/check-environment-policy.py \
       --live --repo emergent-company/emergent.memory
@@ -404,9 +410,12 @@ def tree_check(root, patch):
     return 3, (
         "PENDING: the signing workflow comments still claim the old "
         f"`main`/`v*` policy and {patch} applies cleanly and changes only "
-        "workflow comments; apply it from a credential with workflows: write "
-        "via `python3 .github/scripts/check-environment-policy.py --apply` "
-        "(#2062)"
+        "workflow comments; from a credential with workflows: write, run a "
+        "trusted copy of this guard from the protected main branch, never "
+        "the branch-controlled .github/scripts copy: "
+        "git show origin/main:.github/scripts/check-environment-policy.py "
+        "> /tmp/check-environment-policy.py && "
+        "python3 /tmp/check-environment-policy.py --apply --root . (#2062)"
     )
 
 

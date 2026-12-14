@@ -441,43 +441,55 @@ fi
 
 # ---------------------------------------------------------------------------
 # Relative --root and --patch resolve against the tree, not the process cwd:
-# validation, apply and patch removal must all address the same file.
+# validation, apply and patch removal must all address the same file. Only
+# meaningful while the shipped patch is still pending (the hand-off deletes it).
 # ---------------------------------------------------------------------------
-mkdir -p "$tmp/rel-parent/rel-tree" "$tmp/rel-parent/.github/scripts"
-cp -R "$real_root/.github" "$tmp/rel-parent/rel-tree/.github"
-printf 'decoy\n' > "$tmp/rel-parent/.github/scripts/signing-environment-policy.patch"
-out=$(cd "$tmp/rel-parent" && python3 "$guard" --tree --root rel-tree 2>&1)
-status=$?
-expect_status 3 "a relative --root resolves the default patch against that root"
-out=$(cd "$tmp/rel-parent/rel-tree" && python3 "$guard" --tree --patch .github/scripts/signing-environment-policy.patch 2>&1)
-status=$?
-expect_status 3 "a relative --patch resolves against the root"
-out=$(cd "$tmp/rel-parent" && python3 "$guard" --apply --root rel-tree --patch .github/scripts/signing-environment-policy.patch 2>&1)
-status=$?
-expect_status 0 "relative --root/--patch applies the patch inside that root"
-if [[ ! -e "$tmp/rel-parent/rel-tree/.github/scripts/signing-environment-policy.patch" ]] &&
-  [[ -f "$tmp/rel-parent/.github/scripts/signing-environment-policy.patch" ]]; then
-  ok "relative --apply removes the patch in --root, not a cwd-relative one"
-else
-  out=""
-  no "relative --apply removed the wrong patch file"
+if [[ -f "$patch_file" ]]; then
+  mkdir -p "$tmp/rel-parent/rel-tree" "$tmp/rel-parent/.github/scripts"
+  cp -R "$real_root/.github" "$tmp/rel-parent/rel-tree/.github"
+  printf 'decoy\n' > "$tmp/rel-parent/.github/scripts/signing-environment-policy.patch"
+  out=$(cd "$tmp/rel-parent" && python3 "$guard" --tree --root rel-tree 2>&1)
+  status=$?
+  expect_status 3 "a relative --root resolves the default patch against that root"
+  out=$(cd "$tmp/rel-parent" && python3 "$guard" --tree --root rel-tree --patch .github/scripts/signing-environment-policy.patch 2>&1)
+  status=$?
+  expect_status 3 "a relative --patch resolves against --root, not cwd"
+  out=$(cd "$tmp/rel-parent" && python3 "$guard" --apply --root rel-tree --patch .github/scripts/signing-environment-policy.patch 2>&1)
+  status=$?
+  expect_status 0 "relative --root/--patch applies the patch inside that root"
+  if [[ ! -e "$tmp/rel-parent/rel-tree/.github/scripts/signing-environment-policy.patch" ]] &&
+    [[ -f "$tmp/rel-parent/.github/scripts/signing-environment-policy.patch" ]]; then
+    ok "relative --apply removes the patch in --root, not a cwd-relative one"
+  else
+    out=""
+    no "relative --apply removed the wrong patch file"
+  fi
 fi
 
 # ---------------------------------------------------------------------------
 # Wiring: a guard nobody runs is a guard nobody wires.
 # ---------------------------------------------------------------------------
 if grep -Fq "check-environment-policy.py" "$all_sh" && \
-  grep -Fq "check-environment-policy.py --apply" "$all_sh"; then
-  ok "the guard is wired into scripts/preflight/all.sh and its remediation names --apply"
+  grep -Fq "origin/main:.github/scripts/check-environment-policy.py" "$all_sh" &&
+  grep -Fq "/tmp/check-environment-policy.py --apply --root ." "$all_sh"; then
+  ok "the guard is wired into scripts/preflight/all.sh and its remediation names the trusted-copy --apply"
 else
   out=""
-  no "the guard wiring or --apply remediation is missing from scripts/preflight/all.sh"
+  no "the guard wiring or trusted-copy --apply remediation is missing from scripts/preflight/all.sh"
 fi
-if grep -Fq "check-environment-policy.py --apply" "$real_root/SECURITY.md"; then
-  ok "SECURITY.md names the validated --apply command"
+if grep -Fq "origin/main:.github/scripts/check-environment-policy.py" "$real_root/SECURITY.md" &&
+  grep -Fq "/tmp/check-environment-policy.py --apply --root ." "$real_root/SECURITY.md"; then
+  ok "SECURITY.md names the trusted-copy --apply command"
 else
   out=""
-  no "SECURITY.md does not name the validated --apply command"
+  no "SECURITY.md does not name the trusted-copy --apply command"
+fi
+if grep -Fq "trusted copy of this guard" "$guard" &&
+  grep -Fq "origin/main:.github/scripts/check-environment-policy.py" "$guard"; then
+  ok "the emitted PENDING message names the trusted-copy command"
+else
+  out=""
+  no "the emitted PENDING message does not name the trusted-copy command"
 fi
 
 if (( failures > 0 )); then
