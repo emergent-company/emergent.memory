@@ -180,7 +180,7 @@ func TestCheckAgentSandboxes_FreePlanDenied(t *testing.T) {
 	st.rows["org-free"] = &OrgEntitlement{OrgID: "org-free", Plan: PlanFree, Features: map[string]any{}, Source: SourceSignup}
 	svc := newServiceWithStore(st, cloudConfig(""), testLogger())
 
-	assertAppError(t, svc.CheckAgentSandboxes(context.Background(), "proj-1"), http.StatusPaymentRequired, "plan_required")
+	_ = assertAppError(t, svc.CheckAgentSandboxes(context.Background(), "proj-1"), http.StatusPaymentRequired, "plan_required")
 }
 
 func TestCheckAgentSandboxes_PaidPlanAllowed(t *testing.T) {
@@ -218,7 +218,7 @@ func TestCheckAgentSandboxes_ExplicitFalseOverridesPaid(t *testing.T) {
 	}
 	svc := newServiceWithStore(st, cloudConfig(""), testLogger())
 
-	assertAppError(t, svc.CheckAgentSandboxes(context.Background(), "proj-1"), http.StatusPaymentRequired, "plan_required")
+	_ = assertAppError(t, svc.CheckAgentSandboxes(context.Background(), "proj-1"), http.StatusPaymentRequired, "plan_required")
 }
 
 func TestCheckAgentSandboxes_LookupFailureFailsClosed(t *testing.T) {
@@ -228,12 +228,12 @@ func TestCheckAgentSandboxes_LookupFailureFailsClosed(t *testing.T) {
 	svc := newServiceWithStore(st, cloudConfig(""), testLogger())
 
 	err := svc.CheckAgentSandboxes(context.Background(), "proj-1")
-	assertAppError(t, err, http.StatusServiceUnavailable, "service_unavailable")
+	_ = assertAppError(t, err, http.StatusServiceUnavailable, "service_unavailable")
 
 	st2 := newFakeStore()
 	st2.orgIDErr = errors.New("db unavailable")
 	svc2 := newServiceWithStore(st2, cloudConfig(""), testLogger())
-	assertAppError(t, svc2.CheckAgentSandboxes(context.Background(), "proj-1"), http.StatusServiceUnavailable, "service_unavailable")
+	_ = assertAppError(t, svc2.CheckAgentSandboxes(context.Background(), "proj-1"), http.StatusServiceUnavailable, "service_unavailable")
 }
 
 func TestCheckAgentSandboxes_ProjectNotFound(t *testing.T) {
@@ -241,7 +241,7 @@ func TestCheckAgentSandboxes_ProjectNotFound(t *testing.T) {
 	st.orgIDErr = sql.ErrNoRows
 	svc := newServiceWithStore(st, cloudConfig(""), testLogger())
 
-	assertAppError(t, svc.CheckAgentSandboxes(context.Background(), "missing"), http.StatusNotFound, "not_found")
+	_ = assertAppError(t, svc.CheckAgentSandboxes(context.Background(), "missing"), http.StatusNotFound, "not_found")
 	if _, err := svc.StatusForProject(context.Background(), "missing"); err == nil {
 		t.Fatal("StatusForProject should 404 for a missing project")
 	}
@@ -262,7 +262,7 @@ func TestProvisionDefaultForOrg_RecordsFreeSignup(t *testing.T) {
 		t.Fatalf("new org row = %+v, want free plan", row)
 	}
 	st.orgID = "org-new"
-	assertAppError(t, svc.CheckAgentSandboxes(context.Background(), "p1"), http.StatusPaymentRequired, "plan_required")
+	_ = assertAppError(t, svc.CheckAgentSandboxes(context.Background(), "p1"), http.StatusPaymentRequired, "plan_required")
 }
 
 func TestGrantForOrg_OperatorOverrideEnablesFreeOrg(t *testing.T) {
@@ -319,7 +319,7 @@ func TestGrantForOrg_OrgNotFound(t *testing.T) {
 	svc := newServiceWithStore(st, cloudConfig(""), testLogger())
 
 	_, err := svc.GrantForOrg(context.Background(), "missing", UpdateRequest{Plan: PlanPaid})
-	assertAppError(t, err, http.StatusNotFound, "not_found")
+	_ = assertAppError(t, err, http.StatusNotFound, "not_found")
 }
 
 func TestStatusForOrg_CloudFreeShape(t *testing.T) {
