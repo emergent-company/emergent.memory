@@ -1350,6 +1350,95 @@
     }
   });
 
+  /* ---------- work board type preference (#2134) ---------- */
+  /* The board draws one object type at a time, and the type strip is a set of
+     ordinary links. Remember the last type the reader picked per project so a
+     later visit to the bare /work/board (no ?type=) opens where they left off
+     instead of back at the first board type. localStorage is shared across
+     scopes on the origin, so the key is per project, like column widths. */
+  var BOARD_TYPE_STORAGE_KEY = "memory.workboard.type.v1";
+
+  function boardTypeStorageKey() {
+    var scope = window.MemoryScope && window.MemoryScope.base ? window.MemoryScope.base : "global";
+    return BOARD_TYPE_STORAGE_KEY + ":" + scope;
+  }
+
+  function boardTypeStored() {
+    try {
+      var value = localStorage.getItem(boardTypeStorageKey());
+      return value ? String(value).trim() : "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function persistBoardType(name) {
+    if (!name) return;
+    try { localStorage.setItem(boardTypeStorageKey(), name); } catch (e) {}
+  }
+
+  function boardTypeTabName(tab) {
+    if (!tab) return "";
+    var testid = tab.getAttribute("data-testid") || "";
+    var prefix = "work-type-tab-";
+    if (testid.indexOf(prefix) === 0) return testid.slice(prefix.length);
+    var href = tab.getAttribute("href") || "";
+    if (!href) return "";
+    try {
+      return new URL(href, window.location.href).searchParams.get("type") || "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  /* initBoardTypePreference persists the type the server actually drew and,
+     when a bare board was opened with no ?type=, restores the remembered type
+     if this project still offers it. A stale remembered type (the type was
+     removed from the schema) falls back to the drawn default instead of
+     redirecting to a type the board cannot show, and the stored value is
+     repaired to the shown default. Query params such as the execution filter
+     are preserved. */
+  function initBoardTypePreference() {
+    var tabs = document.querySelectorAll('[data-testid="work-board-type-tabs"] [role="tab"]');
+    if (!tabs.length) return;
+    var available = {};
+    for (var i = 0; i < tabs.length; i++) {
+      var name = boardTypeTabName(tabs[i]);
+      if (name) available[name] = true;
+    }
+    var activeTab = document.querySelector('[data-testid="work-board-type-tabs"] [role="tab"][aria-selected="true"]');
+    var active = boardTypeTabName(activeTab);
+    var url;
+    try {
+      url = new URL(window.location.href);
+    } catch (e) {
+      return;
+    }
+    var requested = (url.searchParams.get("type") || "").trim();
+    if (requested) {
+      if (active) persistBoardType(active);
+      return;
+    }
+    var stored = boardTypeStored();
+    if (stored && available[stored] && stored !== active) {
+      url.searchParams.set("type", stored);
+      window.location.replace(url.toString());
+      return;
+    }
+    if (active && stored !== active) persistBoardType(active);
+  }
+
+  document.addEventListener("click", function (ev) {
+    // htmx's boosted-link handler calls preventDefault before this bubble
+    // listener runs, so the click still counts as picking the type.
+    if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    var tab = ev.target && ev.target.closest
+      ? ev.target.closest('[data-testid="work-board-type-tabs"] [role="tab"]')
+      : null;
+    if (!tab) return;
+    persistBoardType(boardTypeTabName(tab));
+  });
+
   /* ---------- work board column resize (#1484) ---------- */
   /* The desktop matrix sizes its status columns with grid-template-columns, so
      a column cannot be dragged while the template is the server's
@@ -1568,9 +1657,13 @@
   // app.js is loaded before the board exists in some shells (a deferred script
   // still runs after DOMContentLoaded); both paths are covered.
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", initBoardColumnResize);
+    document.addEventListener("DOMContentLoaded", function () {
+      initBoardColumnResize();
+      initBoardTypePreference();
+    });
   } else {
     initBoardColumnResize();
+    initBoardTypePreference();
   }
   // The board is re-rendered two ways, and both must re-apply the persisted
   // column widths and the per-lane scroll offsets once the new markup is in place:
@@ -1604,6 +1697,9 @@
   });
 
   document.addEventListener("htmx:after:swap", function (ev) {
+    // Boosted navigation swaps #main-content, not #work-board, so a new board
+    // arriving in place still needs the type preference restored/applied.
+    initBoardTypePreference();
     var ctx = ev.detail && ev.detail.ctx;
     var target = ctx && (ctx.target || ctx.sourceElement);
     if (!target || !target.closest) return;
