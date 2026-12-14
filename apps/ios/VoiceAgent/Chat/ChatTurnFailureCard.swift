@@ -58,5 +58,7 @@ struct ChatTurnFailureCard: View {
         .padding(3 * .grid)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.bg2, in: RoundedRectangle(cornerRadius: .cornerRadiusSmall))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(ChatAccessibility.failureBanner)
     }
 }

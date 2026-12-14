@@ -46,6 +46,7 @@ struct AgentRowView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier(ChatAccessibility.agentRow(agent.name))
     }
 }
 
