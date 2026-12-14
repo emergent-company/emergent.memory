@@ -24,8 +24,11 @@
 # patch and deletes it in one step, so the only thing left for an actor with
 # `workflows: write` is the commit and the push. The pending output names that
 # command, so the hand-off is not an artifact nothing runs. Because a credential
-# that cannot push .github/workflows/** can still push .github/scripts/**, the
-# patch is untrusted input to that credentialed lane: --apply refuses a patch
+# that cannot push .github/workflows/** can still push .github/scripts/**, both
+# the patch and a script taken from an untrusted branch are untrusted input to
+# the credentialed lane: the pending output requires running a copy of this
+# script extracted from the protected `main` branch with `--root .`, never the
+# branch-controlled copy. --apply refuses a patch
 # whose only target is not $workflow_rel, applies it to a scratch copy, and
 # installs the result only when the sole change to the workflow is the
 # xcode_path description (one hunk replacing that one line with a
@@ -84,7 +87,15 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-root=${root:-$(cd "$(dirname "$script")/../.." && pwd)}
+if [ -z "$root" ]; then
+  root=$(cd "$(dirname "$script")/../.." && pwd)
+else
+  root_arg=$root
+  if ! root=$(cd "$root_arg" && pwd); then
+    echo "ERROR: --root '$root_arg' is not a directory" >&2
+    exit 2
+  fi
+fi
 workflow_rel=.github/workflows/ios-release.yml
 patch_rel=.github/scripts/ios-release-xcode-path.patch
 
@@ -312,8 +323,38 @@ EOF
     echo "self-test FAIL: exit 3 did not explain the pending hand-off" >&2
     exit 1
   }
-  grep -Fq -- '--apply' "$scratch/pending.out" || {
-    echo "self-test FAIL: the pending hand-off does not name the command that applies it" >&2
+  grep -Fq -- 'origin/main:.github/scripts/ios-release-xcode-path.sh' "$scratch/pending.out" &&
+    grep -Fq -- '/tmp/ios-release-xcode-path.sh --apply --root .' "$scratch/pending.out" || {
+    echo "self-test FAIL: the pending hand-off does not name the trusted-copy --apply command" >&2
+    exit 1
+  }
+
+  # The trusted-copy remediation runs the script from /tmp with `--root .`
+  # from inside the repo, so a relative --root must work for PENDING and --apply.
+  relative=$scratch/relative
+  mkdir -p "$relative/.github/workflows" "$relative/.github/scripts"
+  cp "$root/$workflow_rel" "$relative/$workflow_rel"
+  cp "$root/$patch_rel" "$relative/$patch_rel"
+  rc=0
+  (cd "$relative" && bash "$script" --root . >"$scratch/relative-pending.out" 2>&1) || rc=$?
+  if [ "$rc" -ne 3 ]; then
+    echo "self-test FAIL: relative --root . PENDING exited $rc, want 3" >&2
+    cat "$scratch/relative-pending.out" >&2
+    exit 1
+  fi
+  rc=0
+  (cd "$relative" && bash "$script" --apply --root . >"$scratch/relative-apply.out" 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "self-test FAIL: relative --root . --apply exited $rc, want 0" >&2
+    cat "$scratch/relative-apply.out" >&2
+    exit 1
+  fi
+  [ ! -f "$relative/$patch_rel" ] || {
+    echo "self-test FAIL: relative --root . --apply left $patch_rel behind" >&2
+    exit 1
+  }
+  ! grep -Fq 'Xcode_27' "$relative/$workflow_rel" || {
+    echo "self-test FAIL: relative --root . --apply left the versioned example" >&2
     exit 1
   }
 
@@ -503,7 +544,7 @@ if names_versioned_bundle "$description"; then
     echo "  description: $description" >&2
     exit 1
   fi
-  echo "PENDING [ios-release-xcode-path]: $workflow_rel still documents xcode_path with a versioned Xcode bundle; $patch_rel applies and is waiting for a credential with workflows: write -- run '$0 --apply' (or 'bash .github/scripts/ios-release-xcode-path.sh --apply'), then commit the edited workflow and the deleted patch in one commit (#2098)" >&2
+  echo "PENDING [ios-release-xcode-path]: $workflow_rel still documents xcode_path with a versioned Xcode bundle; $patch_rel applies and is waiting for a credential with workflows: write -- run a trusted copy of this script from the protected main branch, never the branch-controlled .github/scripts copy: git show origin/main:.github/scripts/ios-release-xcode-path.sh > /tmp/ios-release-xcode-path.sh && bash /tmp/ios-release-xcode-path.sh --apply --root ., then commit the edited workflow and the deleted patch in one commit (#2098)" >&2
   exit 3
 fi
 

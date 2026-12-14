@@ -47,6 +47,21 @@ the stale claim must be gone: a file that carries both the note and the old
 `.github/workflows/**`; `--tree` reports that hand-off as PENDING (exit 3), never
 as a pass, and fails once the workflow no longer matches the patch.
 
+Because a credential that cannot push `.github/workflows/**` can still push
+`.github/scripts/**`, both the patch and this guard on an untrusted branch are
+untrusted input to the credentialed lane that applies them. Both `--tree` and
+`--apply` validate the patch before honouring it: it must touch only the three
+signing workflows, every changed line must be a comment line, and the result
+must carry the policy note with the stale claim gone. A patch with any other
+hunk is rejected (exit 1, never PENDING). `--apply` is the executable half of
+the hand-off: it validates, installs the comment change, and deletes the patch,
+leaving only the commit and push. In the `workflows: write` lane, run the guard
+extracted from the protected `main` branch, never the branch-controlled copy:
+
+  git show origin/main:.github/scripts/check-environment-policy.py \
+    > /tmp/check-environment-policy.py
+  python3 /tmp/check-environment-policy.py --apply --root .
+
   GH_TOKEN=<admin-token> python3 .github/scripts/check-environment-policy.py \
       --live --repo emergent-company/emergent.memory
 
@@ -58,22 +73,31 @@ Exit codes (--live):
 
 Exit codes (--tree):
   0  the signing workflows carry the policy note and no patch is left behind
-  1  a workflow comment drifted, or the pending patch no longer applies
+  1  a workflow comment drifted, the pending patch no longer applies, or the
+     patch changes anything other than comment lines in the signing workflows
   3  PENDING hand-off: the comment still claims the old policy and the shipped
-     patch applies cleanly -- NOT a pass
+     patch applies cleanly and changes only comments -- NOT a pass
+
+Exit codes (--apply):
+  0  the validated patch was applied to the signing workflows and removed
+  1  the patch is absent, invalid, or changes anything other than comments
 
 Usage:
   check-environment-policy.py --self-test
   check-environment-policy.py --live [--repo OWNER/NAME]
   check-environment-policy.py --tree [--root DIR] [--patch PATH]
+  check-environment-policy.py --apply [--root DIR] [--patch PATH]
 """
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 
 # environment -> (branch names, tag patterns) that legitimately deploy.
 EXPECTED = {
@@ -92,6 +116,7 @@ STALE_CLAIM = "admits only `main` and `v*`"
 # `signing` admits this branch (#2065); --live verifies it is protected.
 DEV_BRANCH = "dev"
 DEFAULT_PATCH = ".github/scripts/signing-environment-policy.patch"
+SIGNING_PATHS = {f"{WORKFLOW_DIR}/{name}" for name in SIGNING_WORKFLOWS}
 
 
 class CannotVerify(Exception):
@@ -214,8 +239,146 @@ def _comment_text(text):
     return " ".join(comments)
 
 
+def _resolve_paths(root, patch):
+    """Normalize ``root`` and resolve ``patch`` once against it.
+
+    A relative ``--root`` or ``--patch`` must mean the same file for the
+    existence check, ``git apply --numstat`` (run with cwd=``root``), ``patch
+    -i`` and the removal after a successful apply. Resolving against the
+    process cwd in some steps and against ``root`` in others could validate one
+    tree and delete a patch from another.
+    """
+    root = os.path.abspath(root)
+    if not patch:
+        patch = os.path.join(root, DEFAULT_PATCH)
+    elif not os.path.isabs(patch):
+        patch = os.path.join(root, patch)
+    return root, patch
+
+
+def _patch_targets(root, patch):
+    """Return the paths the patch touches, or ``None`` when it cannot parse."""
+    proc = subprocess.run(
+        ["git", "apply", "--numstat", "-z", "--", patch],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return None
+    targets = []
+    for record in proc.stdout.split("\0"):
+        parts = record.split("\t")
+        if len(parts) >= 3 and parts[2]:
+            targets.append(parts[2])
+    return targets
+
+
+def _changed_lines(orig_lines, cand_lines):
+    """Return the removed/added line contents between two files."""
+    changed = []
+    in_hunk = False
+    for line in difflib.unified_diff(orig_lines, cand_lines, lineterm=""):
+        if line.startswith("@@"):
+            in_hunk = True
+            continue
+        if not in_hunk:
+            continue
+        if line.startswith("+") or line.startswith("-"):
+            changed.append(line[1:])
+    return changed
+
+
+def _validated_candidates(root, patch):
+    """Apply ``patch`` to a scratch copy and return the workflow texts.
+
+    The patch is untrusted input: `.github/scripts/**` is pushable without
+    `workflows: write`, so a contributor could append a workflow permission,
+    trigger or secret-printing step to the hand-off. Refuse unless it touches
+    only the three signing workflows, every changed line is a comment line, and
+    the result carries the policy note with the stale claim gone. Raises
+    ValueError with the reason on any refusal; nothing in ``root`` is touched.
+    """
+    root, patch = _resolve_paths(root, patch)
+    if not os.path.exists(patch):
+        raise ValueError(f"{patch} is absent")
+    targets = _patch_targets(root, patch)
+    if targets is None:
+        raise ValueError(f"{patch} cannot be parsed as a patch")
+    if not targets:
+        raise ValueError(f"{patch} touches no file")
+    outside = sorted({t for t in targets if t not in SIGNING_PATHS})
+    if outside:
+        raise ValueError(
+            f"{patch} touches files other than the signing workflows: "
+            f"{', '.join(outside)}"
+        )
+    scratch = tempfile.mkdtemp()
+    try:
+        os.makedirs(os.path.join(scratch, WORKFLOW_DIR), exist_ok=True)
+        original = {}
+        for name in SIGNING_WORKFLOWS:
+            rel = f"{WORKFLOW_DIR}/{name}"
+            source = os.path.join(root, rel)
+            try:
+                with open(source, encoding="utf-8") as handle:
+                    original[name] = handle.read()
+            except OSError as exc:
+                raise ValueError(f"{name}: cannot read: {exc}")
+            shutil.copyfile(source, os.path.join(scratch, rel))
+        proc = subprocess.run(
+            [
+                "patch",
+                "-p1",
+                "--batch",
+                "--forward",
+                "--silent",
+                "-d",
+                scratch,
+                "-i",
+                os.path.abspath(patch),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip() or "patch did not apply"
+            raise ValueError(f"{patch} does not apply: {detail}")
+        candidates = {}
+        for name in SIGNING_WORKFLOWS:
+            try:
+                with open(
+                    os.path.join(scratch, WORKFLOW_DIR, name), encoding="utf-8"
+                ) as handle:
+                    candidate = handle.read()
+            except OSError as exc:
+                raise ValueError(
+                    f"{patch} cannot produce a readable {WORKFLOW_DIR}/{name} "
+                    f"(deletion or rename refused): {exc}"
+                )
+            candidates[name] = candidate
+            for line in _changed_lines(
+                original[name].splitlines(), candidate.splitlines()
+            ):
+                if not line.lstrip().startswith("#"):
+                    raise ValueError(
+                        f"{patch} changes a non-comment line in "
+                        f"{WORKFLOW_DIR}/{name}: {line.strip()!r}"
+                    )
+            comments = _comment_text(candidate)
+            if POLICY_NOTE not in comments or STALE_CLAIM in comments:
+                raise ValueError(
+                    f"{patch} leaves {WORKFLOW_DIR}/{name} without the policy "
+                    "note or still claiming the old policy"
+                )
+        return candidates
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
 def tree_check(root, patch):
     """Return ``(exit_code, message)`` for the workflow comments at ``root``."""
+    root, patch = _resolve_paths(root, patch)
     drifted = []
     for name in SIGNING_WORKFLOWS:
         path = os.path.join(root, WORKFLOW_DIR, name)
@@ -240,22 +403,59 @@ def tree_check(root, patch):
             f"`main`/`v*` policy and {patch} is absent; document the intended "
             "`main`/`dev`/`v*` policy in the workflow"
         )
-    proc = subprocess.run(
-        ["git", "apply", "--check", patch],
-        cwd=root,
-        capture_output=True,
-        text=True,
+    try:
+        _validated_candidates(root, patch)
+    except ValueError as exc:
+        return 1, f"the signing workflow patch is invalid: {exc}"
+    return 3, (
+        "PENDING: the signing workflow comments still claim the old "
+        f"`main`/`v*` policy and {patch} applies cleanly and changes only "
+        "workflow comments; from a credential with workflows: write, run a "
+        "trusted copy of this guard from the protected main branch, never "
+        "the branch-controlled .github/scripts copy: "
+        "git show origin/main:.github/scripts/check-environment-policy.py "
+        "> /tmp/check-environment-policy.py && "
+        "python3 /tmp/check-environment-policy.py --apply --root . (#2062)"
     )
-    if proc.returncode == 0:
-        return 3, (
-            "PENDING: the signing workflow comments still claim the old "
-            f"`main`/`v*` policy and {patch} applies cleanly; apply it from a "
-            "credential with workflows: write (#2062)"
-        )
-    detail = (proc.stderr or proc.stdout).strip()
-    return 1, (
-        "the signing workflows lack the policy note or still claim the old "
-        f"policy, and the shipped patch no longer applies: {detail}"
+
+
+def apply_patch(root, patch):
+    """Validate and apply the hand-off patch, then delete it."""
+    root, patch = _resolve_paths(root, patch)
+    try:
+        candidates = _validated_candidates(root, patch)
+    except ValueError as exc:
+        return 1, f"refusing to apply {patch}: {exc}"
+    # Stage every replacement next to its target before installing any of
+    # them, so a write failure cannot leave a partially rewritten tree.
+    staged = []
+    try:
+        for name, text in candidates.items():
+            target = os.path.join(root, WORKFLOW_DIR, name)
+            mode = os.stat(target).st_mode & 0o777
+            fd, temp = tempfile.mkstemp(
+                dir=os.path.dirname(target), prefix=f".{name}.", suffix=".tmp"
+            )
+            staged.append((temp, target))
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            os.chmod(temp, mode)
+    except OSError as exc:
+        for temp, _ in staged:
+            try:
+                os.remove(temp)
+            except OSError:
+                pass
+        return 1, f"could not stage the updated workflows: {exc}"
+    for temp, target in staged:
+        os.replace(temp, target)
+    try:
+        os.remove(patch)
+    except OSError as exc:
+        return 1, f"applied the patch but could not remove {patch}: {exc}"
+    return 0, (
+        "applied the comment-only policy patch to the signing workflows and "
+        "removed it; commit and push from a credential with workflows: write"
     )
 
 
@@ -553,6 +753,134 @@ def _tree_self_test():
                 failures.append(f"{label}: exit {code}, want {want}: {message}")
         finally:
             shutil.rmtree(root, ignore_errors=True)
+
+    # The patch is untrusted input: a non-comment hunk in a signing workflow,
+    # or a target outside them, must be rejected (exit 1, never PENDING), and
+    # --apply must leave the tree untouched when it refuses.
+    def malicious_patch(extra_hunk=True):
+        chunks = []
+        for name in SIGNING_WORKFLOWS:
+            after = [fixed, "permissions: write-all\n"] if (
+                extra_hunk and name == SIGNING_WORKFLOWS[0]
+            ) else [fixed]
+            chunks.append(
+                "".join(
+                    difflib.unified_diff(
+                        [stale],
+                        after,
+                        fromfile=f"a/{WORKFLOW_DIR}/{name}",
+                        tofile=f"b/{WORKFLOW_DIR}/{name}",
+                    )
+                )
+            )
+        if not extra_hunk:
+            chunks = [
+                "".join(
+                    difflib.unified_diff(
+                        [stale],
+                        [fixed],
+                        fromfile=f"a/{WORKFLOW_DIR}/other.yml",
+                        tofile=f"b/{WORKFLOW_DIR}/other.yml",
+                    )
+                )
+            ]
+        return "".join(chunks)
+
+    root, patch = make_tree("stale")
+    try:
+        with open(patch, "w", encoding="utf-8") as handle:
+            handle.write(malicious_patch())
+        code, message = tree_check(root, patch)
+        if code != 1 or "non-comment line" not in message:
+            failures.append(
+                f"non-comment hunk: exit {code}, want 1 naming the non-comment "
+                f"line: {message}"
+            )
+        before = {}
+        for name in SIGNING_WORKFLOWS:
+            with open(
+                os.path.join(root, WORKFLOW_DIR, name), encoding="utf-8"
+            ) as handle:
+                before[name] = handle.read()
+        code, message = apply_patch(root, patch)
+        if code != 1:
+            failures.append(f"apply refuses non-comment hunk: exit {code}, want 1")
+        if not os.path.exists(patch):
+            failures.append("apply removed a patch it refused")
+        for name in SIGNING_WORKFLOWS:
+            with open(
+                os.path.join(root, WORKFLOW_DIR, name), encoding="utf-8"
+            ) as handle:
+                after = handle.read()
+            if after != before[name]:
+                failures.append(f"apply mutated {name} while refusing the patch")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    root, patch = make_tree("stale")
+    try:
+        with open(patch, "w", encoding="utf-8") as handle:
+            handle.write(malicious_patch(extra_hunk=False))
+        code, message = tree_check(root, patch)
+        if code != 1 or "other than the signing workflows" not in message:
+            failures.append(
+                f"out-of-scope target: exit {code}, want 1 naming the target: "
+                f"{message}"
+            )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    # A deletion patch must be refused cleanly, not crash the guard.
+    name = SIGNING_WORKFLOWS[0]
+    root, patch = make_tree("stale")
+    try:
+        with open(patch, "w", encoding="utf-8") as handle:
+            handle.write(
+                f"diff --git a/{WORKFLOW_DIR}/{name} b/{WORKFLOW_DIR}/{name}\n"
+                "deleted file mode 100644\n"
+                f"--- a/{WORKFLOW_DIR}/{name}\n"
+                "+++ /dev/null\n"
+                "@@ -1 +0,0 @@\n"
+                f"-{stale}"
+            )
+        try:
+            code, message = tree_check(root, patch)
+        except Exception as exc:  # noqa: BLE001 - the self-test asserts no crash
+            failures.append(f"deletion patch crashed tree_check: {exc!r}")
+        else:
+            if code != 1 or "deletion or rename" not in message:
+                failures.append(
+                    f"deletion patch: exit {code}, want 1 naming deletion: "
+                    f"{message}"
+                )
+        try:
+            code, message = apply_patch(root, patch)
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f"deletion patch crashed apply_patch: {exc!r}")
+        else:
+            if code != 1:
+                failures.append(f"apply deletion patch: exit {code}, want 1")
+        if not os.path.exists(patch):
+            failures.append("apply removed a deletion patch it refused")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    root, patch = make_tree("stale")
+    try:
+        with open(patch, "w", encoding="utf-8") as handle:
+            handle.write(patch_text())
+        code, message = apply_patch(root, patch)
+        if code != 0:
+            failures.append(f"apply valid patch: exit {code}, want 0: {message}")
+        if os.path.exists(patch):
+            failures.append("apply valid patch: patch was not removed")
+        code, message = tree_check(root, patch)
+        if code != 0:
+            failures.append(
+                f"tree after apply: exit {code}, want 0: {message}"
+            )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
     return failures
 
 
@@ -576,10 +904,11 @@ def self_test():
             print("self-test FAILED:", failure, file=sys.stderr)
         return 1
     print(
-        f"self-test OK: {len(_FIXTURES)} live fixtures and 6 tree fixtures passed "
+        f"self-test OK: {len(_FIXTURES)} live fixtures and 6 tree fixtures plus "
+        "patch-scope/apply checks passed "
         "(unset policy, protected-only, protected-plus-custom, missing ref, "
         "extra ref, per-environment table, stale claim, pending/completed patch "
-        "hand-off)"
+        "hand-off, untrusted patch refusal, deletion refusal)"
     )
     return 0
 
@@ -588,6 +917,7 @@ def main(argv):
     args = list(argv)
     live = False
     tree = False
+    apply = False
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     root = os.path.dirname(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -601,10 +931,14 @@ def main(argv):
             live = True
         elif arg == "--tree":
             tree = True
+        elif arg == "--apply":
+            apply = True
         elif arg == "--root":
             if not args:
-                print("usage: check-environment-policy.py --tree [--root DIR]",
-                      file=sys.stderr)
+                print(
+                    "usage: check-environment-policy.py --tree [--root DIR]",
+                    file=sys.stderr,
+                )
                 return 2
             root = args.pop(0)
         elif arg == "--patch":
@@ -627,15 +961,21 @@ def main(argv):
         else:
             print(f"check-environment-policy: unknown argument: {arg}", file=sys.stderr)
             return 2
+    if apply:
+        code, message = apply_patch(root, patch)
+        stream = sys.stdout if code == 0 else sys.stderr
+        print(f"check-environment-policy: {message}", file=stream)
+        return code
     if tree:
-        code, message = tree_check(root, patch or os.path.join(root, DEFAULT_PATCH))
+        code, message = tree_check(root, patch)
         stream = sys.stdout if code in (0, 3) else sys.stderr
         print(f"check-environment-policy: {message}", file=stream)
         return code
     if not live:
         print(
             "usage: check-environment-policy.py --self-test | --live "
-            "[--repo OWNER/NAME] | --tree [--root DIR] [--patch PATH]",
+            "[--repo OWNER/NAME] | --tree [--root DIR] [--patch PATH] | "
+            "--apply [--root DIR] [--patch PATH]",
             file=sys.stderr,
         )
         return 2

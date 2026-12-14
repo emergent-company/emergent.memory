@@ -122,11 +122,34 @@ The signing workflows' own comments are kept in step by the same guard's
 `--tree` mode. This repository's lane token has no `workflows` permission, so
 the comment hunk ships as `.github/scripts/signing-environment-policy.patch`;
 preflight reports that hand-off as PENDING (never as a pass) until a credential
-with `workflows: write` applies the patch and deletes it. Preflight treats that
-PENDING state as intentionally non-blocking — this lane cannot change
-`.github/workflows/**`, and failing every PR for the hand-off would pressure
-maintainers to drop the guard — but it prints a warning on every run, and every
-other exit code fails the required job.
+with `workflows: write` applies the patch and deletes it. Because
+`.github/scripts/**` is pushable without `workflows: write`, both the patch and
+the branch-controlled guard are untrusted input to that credentialed lane:
+both `--tree` and `--apply` reject a patch that touches anything other than
+comment lines in the three signing workflows (exit 1, never PENDING), and the
+remediation is the validated `--apply` run from a trusted guard copy extracted
+from the protected `main` branch — never the branch-controlled
+`.github/scripts/check-environment-policy.py`:
+
+```bash
+git show origin/main:.github/scripts/check-environment-policy.py > /tmp/check-environment-policy.py
+python3 /tmp/check-environment-policy.py --apply --root .
+```
+
+The same rule applies to the `ios-release-xcode-path.sh` hand-off: in the
+`workflows: write` lane run a copy extracted from the protected `main` branch,
+never the branch-controlled script:
+
+```bash
+git show origin/main:.github/scripts/ios-release-xcode-path.sh > /tmp/ios-release-xcode-path.sh
+bash /tmp/ios-release-xcode-path.sh --apply --root .
+```
+
+Preflight treats that PENDING state as intentionally
+non-blocking — this lane cannot change `.github/workflows/**`, and failing
+every PR for the hand-off would pressure maintainers to drop the guard — but
+it prints a warning on every run, and every other exit code fails the required
+job.
 
 The jobs that read them declare the environment: `ios-release.yml` `build`,
 `mac-release.yml` `build` and `mac-dev.yml` `build` (`signing`), and

@@ -310,7 +310,7 @@ case "$ios_release_xcode_path_status" in
     echo "==> .github/scripts/ios-release-xcode-path.sh PASSED"
     ;;
   3)
-    echo "==> .github/scripts/ios-release-xcode-path.sh PENDING -- NOT a pass: .github/workflows/ios-release.yml still documents the stale Xcode 27.1 example; run 'bash .github/scripts/ios-release-xcode-path.sh --apply', commit the edited workflow and the deleted patch in one commit, and push from a lane with workflows: write (#2098)"
+    echo "==> .github/scripts/ios-release-xcode-path.sh PENDING -- NOT a pass: .github/workflows/ios-release.yml still documents the stale Xcode 27.1 example; from a lane with workflows: write run a trusted script copy from the protected main branch (never the branch-controlled .github/scripts copy): git show origin/main:.github/scripts/ios-release-xcode-path.sh > /tmp/ios-release-xcode-path.sh && bash /tmp/ios-release-xcode-path.sh --apply --root ., commit the edited workflow and the deleted patch in one commit (#2098)"
     ios_release_xcode_path_pending=1
     ;;
   *)
@@ -402,9 +402,11 @@ fi
 # The --tree half of the same guard: the signing workflows' comments must state
 # the policy the live check enforces. This lane's token has no `workflows`
 # permission, so the comment hunk is .github/scripts/signing-environment-policy.patch
-# and exit 3 is a PENDING hand-off, never a pass. PENDING is intentionally
-# non-blocking in this job until the privileged hand-off runs: this lane cannot
-# change `.github/workflows/**`, and failing every PR for that would pressure
+# and exit 3 is a PENDING hand-off, never a pass. The patch is untrusted input
+# to the credentialed lane: --tree and --apply reject any hunk beyond comment
+# lines in the signing workflows. PENDING is intentionally non-blocking in this
+# job until the privileged hand-off runs: this lane cannot change
+# `.github/workflows/**`, and failing every PR for that would pressure
 # maintainers to drop the check. Every other exit code fails the job.
 environment_policy_pending=0
 echo "==> .github/scripts/check-environment-policy.py --tree"
@@ -417,7 +419,7 @@ case "$environment_policy_status" in
     echo "==> .github/scripts/check-environment-policy.py --tree PASSED"
     ;;
   3)
-    echo "==> .github/scripts/check-environment-policy.py --tree PENDING -- NOT a pass: the signing workflow comments still claim the old policy; apply .github/scripts/signing-environment-policy.patch from a lane with workflows: write (#2062)"
+    echo "==> .github/scripts/check-environment-policy.py --tree PENDING -- NOT a pass: the signing workflow comments still claim the old policy; from a lane with workflows: write run a trusted guard copy from the protected main branch (never the branch-controlled .github/scripts copy): git show origin/main:.github/scripts/check-environment-policy.py > /tmp/check-environment-policy.py && python3 /tmp/check-environment-policy.py --apply --root . (#2062)"
     environment_policy_pending=1
     ;;
   *)
@@ -474,11 +476,11 @@ else
 fi
 
 if [ "$environment_policy_pending" -eq 1 ]; then
-  echo "preflight: WARN: check-environment-policy.py --tree is PENDING (intentionally non-blocking until the privileged hand-off runs), so this run did NOT fix the signing workflow comments -- .github/workflows/{ios-release,mac-release,mac-dev}.yml still claim the old \`main\`/\`v*\` policy; apply .github/scripts/signing-environment-policy.patch from a lane with workflows: write (#2062)"
+  echo "preflight: WARN: check-environment-policy.py --tree is PENDING (intentionally non-blocking until the privileged hand-off runs), so this run did NOT fix the signing workflow comments -- .github/workflows/{ios-release,mac-release,mac-dev}.yml still claim the old \`main\`/\`v*\` policy; from a lane with workflows: write run a trusted guard copy from the protected main branch (never the branch-controlled .github/scripts copy): git show origin/main:.github/scripts/check-environment-policy.py > /tmp/check-environment-policy.py && python3 /tmp/check-environment-policy.py --apply --root . (#2062)"
 fi
 
 if [ "$ios_release_xcode_path_pending" -eq 1 ]; then
-  echo "preflight: WARN: ios-release-xcode-path.sh is PENDING, so this run did NOT fix the ios-release xcode_path example -- .github/workflows/ios-release.yml still names Xcode 27.1; run 'bash .github/scripts/ios-release-xcode-path.sh --apply', commit, and push from a lane with workflows: write (#2098)"
+  echo "preflight: WARN: ios-release-xcode-path.sh is PENDING, so this run did NOT fix the ios-release xcode_path example -- .github/workflows/ios-release.yml still names Xcode 27.1; from a lane with workflows: write run a trusted script copy from the protected main branch (never the branch-controlled .github/scripts copy): git show origin/main:.github/scripts/ios-release-xcode-path.sh > /tmp/ios-release-xcode-path.sh && bash /tmp/ios-release-xcode-path.sh --apply --root ., commit, and push (#2098)"
 fi
 
 if [ "$cli_release_windows_pending" -eq 1 ]; then

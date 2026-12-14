@@ -323,13 +323,15 @@ if [[ -f "$patch_file" ]]; then
   status=$?
   expect_status 3 "the shipped patch applies to the real workflows (PENDING)"
 
-  if (cd "$tmp/patch-tree" && git apply .github/scripts/signing-environment-policy.patch); then
-    ok "the shipped patch applies cleanly to the real workflows"
+  out=$(python3 "$guard" --apply --root "$tmp/patch-tree" 2>&1)
+  status=$?
+  expect_status 0 "the shipped patch passes --apply validation and applies cleanly to the real workflows"
+  if [[ ! -e "$tmp/patch-tree/.github/scripts/signing-environment-policy.patch" ]]; then
+    ok "--apply removes the applied patch"
   else
     out=""
-    no "the shipped patch does not apply to the real workflows"
+    no "--apply leaves the applied patch behind"
   fi
-  rm -f "$tmp/patch-tree/.github/scripts/signing-environment-policy.patch"
   out=$(python3 "$guard" --tree --root "$tmp/patch-tree" 2>&1)
   status=$?
   expect_status 0 "applying the shipped patch satisfies --tree (hand-off completes CI)"
@@ -349,13 +351,145 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Wiring: a guard nobody runs is a guard nobody wires.
+# Untrusted hand-off patches: `.github/scripts/**` is pushable without
+# `workflows: write`, so a patch that carries a non-comment hunk (a permission,
+# trigger or secret-printing step) or touches another file must be refused,
+# never reported as PENDING, and --apply must leave the tree untouched.
 # ---------------------------------------------------------------------------
-if grep -Fq "check-environment-policy.py" "$all_sh"; then
-  ok "the guard is wired into scripts/preflight/all.sh"
+mkdir -p "$tmp/bad-root/.github/workflows" "$tmp/bad-root/.github/scripts"
+for name in ios-release.yml mac-release.yml mac-dev.yml; do
+  printf '# branch policy admits only `main` and `v*` tags (#1232)\n' \
+    > "$tmp/bad-root/.github/workflows/$name"
+done
+cat > "$tmp/bad-root/.github/scripts/signing-environment-policy.patch" <<'PATCH'
+--- a/.github/workflows/ios-release.yml
++++ b/.github/workflows/ios-release.yml
+@@ -1 +1,3 @@
+ # branch policy admits only `main` and `v*` tags (#1232)
++# must admit exactly branch `main`, branch `dev` and tag `v*`
++permissions: write-all
+PATCH
+out=$(python3 "$guard" --tree --root "$tmp/bad-root" 2>&1)
+status=$?
+expect_status 1 "--tree refuses a patch with a non-comment workflow hunk"
+expect_out "non-comment line" "the refusal names the non-comment line"
+if printf '%s' "$out" | grep -Fq "PENDING"; then
+  no "--tree reports a malicious patch as PENDING"
+else
+  ok "--tree never reports a malicious patch as PENDING"
+fi
+before=$(cat "$tmp/bad-root/.github/workflows/ios-release.yml")
+out=$(python3 "$guard" --apply --root "$tmp/bad-root" 2>&1)
+status=$?
+expect_status 1 "--apply refuses a patch with a non-comment workflow hunk"
+if [[ -f "$tmp/bad-root/.github/scripts/signing-environment-policy.patch" ]] &&
+  [[ "$(cat "$tmp/bad-root/.github/workflows/ios-release.yml")" == "$before" ]]; then
+  ok "--apply leaves the workflow and patch untouched on refusal"
 else
   out=""
-  no "the guard is not wired into scripts/preflight/all.sh"
+  no "--apply mutated the tree or removed the patch while refusing it"
+fi
+
+for name in ios-release.yml mac-release.yml mac-dev.yml; do
+  printf '# branch policy admits only `main` and `v*` tags (#1232)\n' \
+    > "$tmp/bad-root/.github/workflows/$name"
+done
+cat > "$tmp/bad-root/.github/scripts/signing-environment-policy.patch" <<'PATCH'
+--- a/.github/workflows/other.yml
++++ b/.github/workflows/other.yml
+@@ -1 +1 @@
+-# old
++# new
+PATCH
+out=$(python3 "$guard" --tree --root "$tmp/bad-root" 2>&1)
+status=$?
+expect_status 1 "--tree refuses a patch that touches a file outside the signing workflows"
+expect_out "other than the signing workflows" "the refusal names the out-of-scope target"
+
+# A deletion patch is refused cleanly (no traceback), never PENDING, and leaves
+# the tree and patch untouched.
+for name in ios-release.yml mac-release.yml mac-dev.yml; do
+  printf '# branch policy admits only `main` and `v*` tags (#1232)\n' \
+    > "$tmp/bad-root/.github/workflows/$name"
+done
+cat > "$tmp/bad-root/.github/scripts/signing-environment-policy.patch" <<'PATCH'
+diff --git a/.github/workflows/ios-release.yml b/.github/workflows/ios-release.yml
+deleted file mode 100644
+--- a/.github/workflows/ios-release.yml
++++ /dev/null
+@@ -1 +0,0 @@
+-# branch policy admits only `main` and `v*` tags (#1232)
+PATCH
+out=$(python3 "$guard" --tree --root "$tmp/bad-root" 2>&1)
+status=$?
+expect_status 1 "--tree refuses a deletion patch"
+if printf '%s' "$out" | grep -Fq "Traceback"; then
+  no "--tree crashed on a deletion patch"
+else
+  ok "--tree refuses a deletion patch without a traceback"
+fi
+out=$(python3 "$guard" --apply --root "$tmp/bad-root" 2>&1)
+status=$?
+expect_status 1 "--apply refuses a deletion patch"
+if [[ -f "$tmp/bad-root/.github/scripts/signing-environment-policy.patch" ]] &&
+  [[ -f "$tmp/bad-root/.github/workflows/ios-release.yml" ]]; then
+  ok "refused deletion patch leaves the workflow and patch in place"
+else
+  out=""
+  no "refused deletion patch removed the workflow or the patch"
+fi
+
+# ---------------------------------------------------------------------------
+# Relative --root and --patch resolve against the tree, not the process cwd:
+# validation, apply and patch removal must all address the same file. Only
+# meaningful while the shipped patch is still pending (the hand-off deletes it).
+# ---------------------------------------------------------------------------
+if [[ -f "$patch_file" ]]; then
+  mkdir -p "$tmp/rel-parent/rel-tree" "$tmp/rel-parent/.github/scripts"
+  cp -R "$real_root/.github" "$tmp/rel-parent/rel-tree/.github"
+  printf 'decoy\n' > "$tmp/rel-parent/.github/scripts/signing-environment-policy.patch"
+  out=$(cd "$tmp/rel-parent" && python3 "$guard" --tree --root rel-tree 2>&1)
+  status=$?
+  expect_status 3 "a relative --root resolves the default patch against that root"
+  out=$(cd "$tmp/rel-parent" && python3 "$guard" --tree --root rel-tree --patch .github/scripts/signing-environment-policy.patch 2>&1)
+  status=$?
+  expect_status 3 "a relative --patch resolves against --root, not cwd"
+  out=$(cd "$tmp/rel-parent" && python3 "$guard" --apply --root rel-tree --patch .github/scripts/signing-environment-policy.patch 2>&1)
+  status=$?
+  expect_status 0 "relative --root/--patch applies the patch inside that root"
+  if [[ ! -e "$tmp/rel-parent/rel-tree/.github/scripts/signing-environment-policy.patch" ]] &&
+    [[ -f "$tmp/rel-parent/.github/scripts/signing-environment-policy.patch" ]]; then
+    ok "relative --apply removes the patch in --root, not a cwd-relative one"
+  else
+    out=""
+    no "relative --apply removed the wrong patch file"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# Wiring: a guard nobody runs is a guard nobody wires.
+# ---------------------------------------------------------------------------
+if grep -Fq "check-environment-policy.py" "$all_sh" && \
+  grep -Fq "origin/main:.github/scripts/check-environment-policy.py" "$all_sh" &&
+  grep -Fq "/tmp/check-environment-policy.py --apply --root ." "$all_sh"; then
+  ok "the guard is wired into scripts/preflight/all.sh and its remediation names the trusted-copy --apply"
+else
+  out=""
+  no "the guard wiring or trusted-copy --apply remediation is missing from scripts/preflight/all.sh"
+fi
+if grep -Fq "origin/main:.github/scripts/check-environment-policy.py" "$real_root/SECURITY.md" &&
+  grep -Fq "/tmp/check-environment-policy.py --apply --root ." "$real_root/SECURITY.md"; then
+  ok "SECURITY.md names the trusted-copy --apply command"
+else
+  out=""
+  no "SECURITY.md does not name the trusted-copy --apply command"
+fi
+if grep -Fq "trusted copy of this guard" "$guard" &&
+  grep -Fq "origin/main:.github/scripts/check-environment-policy.py" "$guard"; then
+  ok "the emitted PENDING message names the trusted-copy command"
+else
+  out=""
+  no "the emitted PENDING message does not name the trusted-copy command"
 fi
 
 if (( failures > 0 )); then
