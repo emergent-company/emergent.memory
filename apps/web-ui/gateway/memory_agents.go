@@ -216,3 +216,26 @@ func (m *MemoryClient) EnableRuntimeAgent(ctx context.Context, projectID, agentI
 	path := "/api/projects/" + url.PathEscape(projectID) + "/agents/" + url.PathEscape(agentID) + "/enable"
 	return m.doH(ctx, http.MethodPost, path, nil, m.documentHeaders(ctx), nil)
 }
+
+// SandboxEntitlement mirrors memory's resolved entitlement status for the
+// current project's organization (GET /api/projects/:projectId/entitlements).
+type SandboxEntitlement struct {
+	OrgID             string `json:"orgId,omitempty"`
+	Plan              string `json:"plan"`
+	Source            string `json:"source,omitempty"`
+	SandboxEnabled    bool   `json:"sandboxEnabled"`
+	DeploymentEnabled bool   `json:"deploymentEnabled"`
+	Standalone        bool   `json:"standalone"`
+	RequiredPlan      string `json:"requiredPlan,omitempty"`
+	UpgradeURL        string `json:"upgradeUrl,omitempty"`
+	Reason            string `json:"reason,omitempty"`
+	Note              string `json:"note,omitempty"`
+}
+
+func (m *MemoryClient) GetSandboxEntitlement(ctx context.Context) (*SandboxEntitlement, error) {
+	var env successEnvelope[SandboxEntitlement]
+	if err := m.do(ctx, http.MethodGet, "/api/projects/"+m.projectIDFor(ctx)+"/entitlements", nil, &env); err != nil {
+		return nil, err
+	}
+	return &env.Data, nil
+}

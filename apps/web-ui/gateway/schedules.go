@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -52,7 +53,9 @@ func (s *Server) uiSchedules(c echo.Context) error {
 		{key: "deleted", msg: "Schedule deleted."},
 		{key: "triggered", msg: "Run triggered."},
 	})
-	return s.page(c, pageTitle("Schedules"), SchedulesPage(schedules, defs, err, flashMsg, flashErr))
+	ent, entErr := s.memory.GetSandboxEntitlement(ctx)
+	captureError(entErr)
+	return s.page(c, pageTitle("Schedules"), SchedulesPage(schedules, defs, err, flashMsg, flashErr, ent))
 }
 
 // scheduleDetailData is the payload for ScheduleDetailPage: the scheduled
@@ -66,6 +69,9 @@ type scheduleDetailData struct {
 	// WorkSources is the pending-work picker, resolved from the server's
 	// trigger registry; empty falls back to the v1 list in the template.
 	WorkSources []scheduleWorkSourceOption
+	// Entitlement is the organization's resolved plan status, used to disable
+	// Run now (and explain the upgrade path) for a sandboxed schedule.
+	Entitlement *SandboxEntitlement
 	LoadErr     error
 	FlashMsg    string
 	FlashErr    error
@@ -94,6 +100,9 @@ func (s *Server) uiSchedule(c echo.Context) error {
 	defs, err := s.memory.ListAgentDefinitions(ctx)
 	captureError(err)
 	data.Defs = defs
+	ent, entErr := s.memory.GetSandboxEntitlement(ctx)
+	captureError(entErr)
+	data.Entitlement = ent
 	// Runs are best-effort: a failure leaves the section empty rather than
 	// failing the whole page.
 	runs, err := s.memory.ListScheduledAgentRuns(ctx, id)
@@ -267,6 +276,9 @@ func (s *Server) uiScheduleDelete(c echo.Context) error {
 // memory refusing the run) surfaces its error via ?err=1.
 func (s *Server) uiScheduleTrigger(c echo.Context) error {
 	id := c.Param("id")
+	if err := s.scheduleSandboxBlockError(c.Request().Context(), id); err != nil {
+		return redirectWithError(c, "/schedules", err)
+	}
 	res, err := s.memory.TriggerScheduledAgent(c.Request().Context(), id)
 	if err != nil {
 		return redirectWithError(c, "/schedules", err)
@@ -299,6 +311,44 @@ func (s *Server) uiScheduleToggle(c echo.Context) error {
 }
 
 // --- schedules display helpers (used by SchedulesPage) ---
+
+// scheduleSandboxBlocked reports whether a schedule's linked agent definition
+// enables a sandbox while the organization's plan does not grant sandboxes.
+// Unknown entitlement (nil) does not block the control; the backend still
+// enforces the entitlement on trigger.
+func scheduleSandboxBlocked(defs []AgentDefinitionSummary, a ScheduledAgent, ent *SandboxEntitlement) bool {
+	if ent == nil || ent.SandboxEnabled || a.AgentDefinitionID == nil {
+		return false
+	}
+	for _, d := range defs {
+		if d.ID == *a.AgentDefinitionID {
+			return d.SandboxEnabled
+		}
+	}
+	return false
+}
+
+// scheduleSandboxBlockError pre-checks the schedule's linked definition against
+// the plan entitlement so the Run now control rejects legibly before asking
+// memory to start the run (memory enforces the same rule server-side).
+func (s *Server) scheduleSandboxBlockError(ctx context.Context, id string) error {
+	schedule, err := s.memory.GetScheduledAgent(ctx, id)
+	if err != nil || schedule == nil || schedule.AgentDefinitionID == nil {
+		return nil
+	}
+	ent, err := s.memory.GetSandboxEntitlement(ctx)
+	if err != nil || ent == nil || ent.SandboxEnabled {
+		return nil
+	}
+	defs, err := s.memory.ListAgentDefinitions(ctx)
+	if err != nil {
+		return nil
+	}
+	if scheduleSandboxBlocked(defs, *schedule, ent) {
+		return fmt.Errorf("%s", sandboxPlanRequirementMessage(ent))
+	}
+	return nil
+}
 
 // scheduleDefinitionName resolves the linked agent definition's name for
 // display ("" when the id is unknown or unset).

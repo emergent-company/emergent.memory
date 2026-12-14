@@ -68,6 +68,19 @@ func TestMapExecutorError_GenericError(t *testing.T) {
 
 // TestMapExecutorError_WrappedBudgetExceeded verifies errors.As unwrapping works for
 // a BudgetExceededError wrapped inside another error.
+// TestMapExecutorError_PassesThroughPlanRequired verifies the entitlement
+// seam's typed 402 survives mapExecutorError unchanged (code, message, details).
+func TestMapExecutorError_PassesThroughPlanRequired(t *testing.T) {
+	inner := apperror.New(http.StatusPaymentRequired, "plan_required", "Agent sandboxes require a paid plan.").
+		WithDetails(map[string]any{"feature": "agent_sandboxes"})
+	appErr := mapExecutorError(inner)
+	require.NotNil(t, appErr)
+	assert.Equal(t, http.StatusPaymentRequired, appErr.HTTPStatus)
+	assert.Equal(t, "plan_required", appErr.Code)
+	assert.Equal(t, "Agent sandboxes require a paid plan.", appErr.Message)
+	assert.Equal(t, "agent_sandboxes", appErr.Details["feature"])
+}
+
 func TestMapExecutorError_WrappedBudgetExceeded(t *testing.T) {
 	inner := &BudgetExceededError{ProjectID: "p1"}
 	// Wrap it using apperror so errors.As still finds the underlying type.

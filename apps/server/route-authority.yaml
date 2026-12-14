@@ -1763,6 +1763,10 @@ routes:
       path: /api/projects/:projectId/device-tokens
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
+    - method: GET
+      path: /api/projects/:projectId/entitlements
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
     - method: POST
       path: /api/projects/:projectId/forget
       level: project-member
@@ -2337,6 +2341,14 @@ routes:
       note: RequireAuth, RequireSuperadmin
     - method: DELETE
       path: /api/superadmin/organizations/:id
+      level: superadmin-full
+      note: RequireAuth, RequireSuperadmin, RequireSuperadminFull
+    - method: GET
+      path: /api/superadmin/organizations/:orgId/entitlement
+      level: superadmin-any
+      note: RequireAuth, RequireSuperadmin
+    - method: PUT
+      path: /api/superadmin/organizations/:orgId/entitlement
       level: superadmin-full
       note: RequireAuth, RequireSuperadmin, RequireSuperadminFull
     - method: GET

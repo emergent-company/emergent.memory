@@ -641,10 +641,12 @@ type fakeMemory struct {
 	lastDeletedCat   string
 	lastDeletedKey   string
 
-	sandboxConfig *AgentSandboxConfig // returned by GetAgentSandboxConfig
-	providers     []SandboxProvider   // returned by ListSandboxProviders
-	providersErr  error               // failure for ListSandboxProviders
-	images        []SandboxImage      // returned by ListSandboxImages
+	sandboxConfig         *AgentSandboxConfig // returned by GetAgentSandboxConfig
+	sandboxEntitlement    *SandboxEntitlement // nil => default entitled
+	sandboxEntitlementErr error
+	providers             []SandboxProvider // returned by ListSandboxProviders
+	providersErr          error             // failure for ListSandboxProviders
+	images                []SandboxImage    // returned by ListSandboxImages
 
 	scheduledAgents          []ScheduledAgent               // returned by ListScheduledAgents
 	listScheduledAgentsCalls int                            // number of ListScheduledAgents invocations
@@ -1104,6 +1106,18 @@ func (f *fakeMemory) GetAgentRun(ctx context.Context, runID string) (*AgentRun, 
 		return r, nil
 	}
 	return nil, fmt.Errorf("memory 404 not_found: run %s not found", runID)
+}
+
+func (f *fakeMemory) GetSandboxEntitlement(ctx context.Context) (*SandboxEntitlement, error) {
+	if f.sandboxEntitlementErr != nil {
+		return nil, f.sandboxEntitlementErr
+	}
+	if f.sandboxEntitlement != nil {
+		return f.sandboxEntitlement, nil
+	}
+	// Default: entitled, so existing sandbox tests keep exercising the normal
+	// form path; plan-gating tests set sandboxEntitlement explicitly.
+	return &SandboxEntitlement{Plan: "paid", SandboxEnabled: true, DeploymentEnabled: true}, nil
 }
 
 func (f *fakeMemory) GetAgentSandboxConfig(ctx context.Context, id string) (*AgentSandboxConfig, error) {

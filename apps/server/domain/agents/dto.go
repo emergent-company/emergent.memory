@@ -448,9 +448,13 @@ type AgentDefinitionSummaryDTO struct {
 	ToolCount        int             `json:"toolCount"`
 	Skills           []string        `json:"skills"`
 	HasSandboxConfig bool            `json:"hasSandboxConfig"`
-	UIConfig         json.RawMessage `json:"uiConfig,omitempty"`
-	CreatedAt        time.Time       `json:"createdAt"`
-	UpdatedAt        time.Time       `json:"updatedAt"`
+	// SandboxEnabled reports whether the definition's workspace config is both
+	// present and enabled, so a client can tell that starting a run will need
+	// an agent sandbox (and therefore a plan that grants sandboxes).
+	SandboxEnabled bool            `json:"sandboxEnabled"`
+	UIConfig       json.RawMessage `json:"uiConfig,omitempty"`
+	CreatedAt      time.Time       `json:"createdAt"`
+	UpdatedAt      time.Time       `json:"updatedAt"`
 	// EffectiveModel is the model this definition would run with: the per-agent
 	// override when set, otherwise the project's resolved generative default
 	// (project config → provider-credential generative model). Empty when the
@@ -813,6 +817,10 @@ func groupPolicyString(p ToolPolicy, present bool) string {
 
 // ToSummaryDTO converts an AgentDefinition entity to AgentDefinitionSummaryDTO
 func (d *AgentDefinition) ToSummaryDTO() *AgentDefinitionSummaryDTO {
+	sandboxEnabled := false
+	if cfg, err := sandbox.ParseAgentSandboxConfig(d.SandboxConfig); err == nil && cfg != nil && cfg.Enabled {
+		sandboxEnabled = true
+	}
 	s := &AgentDefinitionSummaryDTO{
 		ID:               d.ID,
 		ProjectID:        d.ProjectID,
@@ -824,6 +832,7 @@ func (d *AgentDefinition) ToSummaryDTO() *AgentDefinitionSummaryDTO {
 		ToolCount:        len(d.Tools),
 		Skills:           d.Skills,
 		HasSandboxConfig: len(d.SandboxConfig) > 0,
+		SandboxEnabled:   sandboxEnabled,
 		UIConfig:         d.UIConfig,
 		CreatedAt:        d.CreatedAt,
 		UpdatedAt:        d.UpdatedAt,

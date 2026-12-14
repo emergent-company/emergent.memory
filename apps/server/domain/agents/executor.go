@@ -1679,6 +1679,23 @@ func (ae *AgentExecutor) persistPreCreatedOrderer(dbCtx context.Context, run *Ag
 	run.OrderedByUserID = ordered
 }
 
+// CheckSandboxEntitlement reports whether the project's organization is
+// entitled to provision an agent sandbox for the given definition. It returns
+// nil when no sandbox is needed (definition has no enabled workspace config) or
+// when the entitlement seam allows it, and the typed *apperror.Error from the
+// entitlement seam otherwise. Callers check this before creating a run row so a
+// plan refusal is a typed 402 rather than a pending run.
+func (ae *AgentExecutor) CheckSandboxEntitlement(ctx context.Context, projectID string, agentDef *AgentDefinition) error {
+	if ae == nil || ae.provisioner == nil || !ae.wsEnabled || agentDef == nil || len(agentDef.SandboxConfig) == 0 {
+		return nil
+	}
+	cfg, err := sandbox.ParseAgentSandboxConfig(agentDef.SandboxConfig)
+	if err != nil || cfg == nil || !cfg.Enabled {
+		return nil
+	}
+	return ae.provisioner.CheckSandboxAccess(ctx, projectID)
+}
+
 // Execute runs an agent from scratch using the provided request.
 func (ae *AgentExecutor) Execute(ctx context.Context, req ExecuteRequest) (*ExecuteResult, error) {
 	startTime := time.Now()
@@ -1694,6 +1711,11 @@ func (ae *AgentExecutor) Execute(ctx context.Context, req ExecuteRequest) (*Exec
 	// Budget pre-flight check — hard stop when either spending window (week or
 	// month) has reached its cap. CheckBudgetExceeded covers both.
 	if err := ae.ensureBudgetAvailable(ctx, req.ProjectID, ae.resolveAgentID(req), "execute"); err != nil {
+		return nil, err
+	}
+	// Plan entitlement pre-flight for sandboxed runs: fail before any run row
+	// exists so the caller gets the typed payment/plan error.
+	if err := ae.CheckSandboxEntitlement(ctx, req.ProjectID, req.AgentDefinition); err != nil {
 		return nil, err
 	}
 
@@ -2003,6 +2025,20 @@ func (ae *AgentExecutor) ExecuteWithRun(ctx context.Context, run *AgentRun, req 
 		if run != nil {
 			if repoErr := ae.repo.FailRunWithSteps(dbCtx, run.ID, err.Error(), run.StepCount); repoErr != nil {
 				ae.log.Error("failed to mark run terminal after budget block",
+					slog.String("run_id", run.ID),
+					slog.String("error", repoErr.Error()),
+				)
+			}
+		}
+		return nil, err
+	}
+	// Sandbox plan entitlement pre-flight: a pre-created run (A2A, worker pool)
+	// is finalized immediately rather than left pending for a sandbox it may
+	// never provision.
+	if err := ae.CheckSandboxEntitlement(ctx, req.ProjectID, req.AgentDefinition); err != nil {
+		if run != nil {
+			if repoErr := ae.repo.FailRunWithSteps(dbCtx, run.ID, err.Error(), run.StepCount); repoErr != nil {
+				ae.log.Error("failed to mark run terminal after sandbox entitlement refusal",
 					slog.String("run_id", run.ID),
 					slog.String("error", repoErr.Error()),
 				)
@@ -2455,6 +2491,11 @@ func (ae *AgentExecutor) Resume(ctx context.Context, priorRun *AgentRun, req Exe
 
 	// Resuming spends tokens exactly like a fresh run, so it is gated too.
 	if err := ae.ensureBudgetAvailable(ctx, req.ProjectID, ae.resolveAgentID(req), "resume"); err != nil {
+		return nil, err
+	}
+	// Sandbox entitlement pre-flight for resumed runs: refuse before creating a
+	// new run row if the organization has lost access to sandboxes.
+	if err := ae.CheckSandboxEntitlement(ctx, req.ProjectID, req.AgentDefinition); err != nil {
 		return nil, err
 	}
 
@@ -3603,6 +3644,12 @@ func (ae *AgentExecutor) provisionWorkspace(ctx context.Context, run *AgentRun, 
 	}
 	if req.AgentDefinition == nil || len(req.AgentDefinition.SandboxConfig) == 0 {
 		return nil, nil
+	}
+
+	// Defense in depth: the provisioner also checks this before contacting a
+	// provider, but check here too so no provider attempt or retry is reached.
+	if err := ae.CheckSandboxEntitlement(ctx, req.ProjectID, req.AgentDefinition); err != nil {
+		return nil, err
 	}
 
 	// Shared-sandbox path: a delegating run handed us a lease on its live

@@ -45,6 +45,7 @@ import (
 	"github.com/emergent-company/emergent.memory/domain/documents"
 	"github.com/emergent-company/emergent.memory/domain/email"
 	"github.com/emergent-company/emergent.memory/domain/embeddingpolicies"
+	"github.com/emergent-company/emergent.memory/domain/entitlements"
 	"github.com/emergent-company/emergent.memory/domain/events"
 	"github.com/emergent-company/emergent.memory/domain/extraction"
 	"github.com/emergent-company/emergent.memory/domain/feedback"
@@ -164,6 +165,7 @@ func coreFxOptions() fx.Option {
 		chunking.Module,
 		chunks.Module,
 		orgs.Module,
+		entitlements.Module,
 		projects.Module,
 		autoprovision.Module,
 		users.Module,

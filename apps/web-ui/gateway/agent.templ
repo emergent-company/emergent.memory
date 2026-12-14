@@ -1294,10 +1294,23 @@ templ agentSandboxForm(data agentSandboxData) {
 					BodyClass: "memory-density-comfortable",
 				}) {
 					<div class="flex flex-col gap-4">
+				if !sandboxEntitled(data.Entitlement) {
+					<div class="flex flex-col gap-1.5" data-testid="sandbox-plan-requirement">
+						@ui.Alert(ui.AlertProps{
+							Type:    ui.AlertWarning,
+							Style:   ui.AlertStyleSoft,
+							Icon:    "lucide--lock",
+							Message: sandboxPlanRequirementText(),
+						})
+						if u := sandboxUpgradeURL(data.Entitlement); u != "" {
+							<a class="link link-primary text-sm self-start" href={ templ.URL(u) } target="_blank" rel="noopener noreferrer">Upgrade your plan</a>
+						}
+					</div>
+				}
 				@form.FormControl("agent-sandbox-enabled", "", form.LabelAbove, "Enable a sandboxed workspace for this agent.", "", nil) {
 					<label class="label flex w-full justify-between gap-3">
 						<span class="text-sm font-medium">Enable sandbox</span>
-						<input id="agent-sandbox-enabled" name="enabled" type="checkbox" checked?={ sandboxConfigEnabled(data.Config) } class="checkbox"/>
+						<input id="agent-sandbox-enabled" name="enabled" type="checkbox" checked?={ sandboxConfigEnabled(data.Config) } disabled?={ !sandboxEntitled(data.Entitlement) } class="checkbox"/>
 					</label>
 				}
 				@form.FormControl("agent-sandbox-provider", "Provider", form.LabelAbove, "Sandbox runtime. Auto picks a healthy provider.", "", nil) {
