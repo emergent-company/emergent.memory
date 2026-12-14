@@ -5681,6 +5681,33 @@ Commands for managing schemas in the Memory platform
       --project string   Project ID (overrides config/env)
 ```
 
+## memory schemas catalog
+
+Browse the shipped object-type catalogue as it applies to the project
+
+### Synopsis
+
+Browse the shipped object-type catalogue: the vocabulary a project should
+converge onto. Each row names whether the project already holds the type
+("installed") or holds it only as a projected ancestor ("projected").
+
+Filter with --query (case-insensitive substring), --category, or --installed.
+Use --output json to receive the raw response.
+
+```
+memory schemas catalog [flags]
+```
+
+### Options
+
+```
+      --category string   Catalogue category filter
+  -h, --help              help for catalog
+      --installed         Only types the project holds live
+      --limit int         Maximum number of types to return (0 = all)
+      --query string      Case-insensitive substring filter over name, label, description, category and parent
+```
+
 ## memory schemas compiled-types
 
 Show compiled object and relationship types for the current project
@@ -5895,6 +5922,65 @@ memory schemas list [flags]
 ```
       --available   Show schemas available in the registry (not yet installed) instead of installed schemas
   -h, --help        help for list
+```
+
+## memory schemas merge-candidates
+
+List plausible merge targets for an object type
+
+### Synopsis
+
+List the shipped catalogue types and project-authored types a source type
+could be merged into, ranked by property overlap. Each candidate reports the
+properties it shares with the source (which keep their names) and the source
+properties a mapping would still have to cover ("mapping required").
+
+A merge target must be live in the project: an uninstalled catalogue candidate is
+listed for discovery and has to be installed before a merge can name it.
+
+```
+memory schemas merge-candidates <type-name> [flags]
+```
+
+### Options
+
+```
+  -h, --help        help for merge-candidates
+      --limit int   Maximum number of candidates to return (default 10, maximum 100)
+```
+
+## memory schemas merge
+
+Merge an object type into another through an explicit property mapping
+
+### Synopsis
+
+Fold a source object type into a target type the project declares: every
+object of the source is retyped, its properties are rewritten through the
+mapping, and the source row is retired (archived, with its definition history
+kept).
+
+Use --map from=to to move a property and --drop name to discard one. Every source
+property the target does not already offer must be mapped or dropped, or the
+merge refuses; --force acknowledges an incomplete conversion instead. Run with
+--dry-run first: the response lists the properties the mapping still has to cover
+and any key or value conflicts.
+
+```
+memory schemas merge <source-type> [flags]
+```
+
+### Options
+
+```
+      --drop stringArray           Drop a source property (repeatable)
+      --dry-run                    Report the conversion without writing anything
+      --force                      Acknowledge an incomplete conversion instead of refusing it
+  -h, --help                       help for merge
+      --map stringArray            Move a source property: from=to (repeatable)
+      --on-key-conflict string     Object-key collision policy: fail (default) or suffix
+      --on-value-conflict string   Property-value collision policy: keep_target (default), overwrite or fail
+      --target string              Target type the source is folded into (required)
 ```
 
 ## memory schemas migrate

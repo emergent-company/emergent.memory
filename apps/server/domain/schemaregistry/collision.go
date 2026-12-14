@@ -52,6 +52,9 @@ import (
 // each case-folded name, and each type's definition in the same shape the
 // registry stores ({"type":"object","properties":...,"required":...}).
 type Catalogue struct {
+	// Version is the shipped dataset's version string. It is empty for a
+	// fixture that builds the maps by hand.
+	Version string
 	// Spelling maps lower(type name) to the catalogue's spelling.
 	Spelling map[string]string
 	// Definitions maps a catalogue spelling to its registry-shaped definition.
@@ -60,6 +63,10 @@ type Catalogue struct {
 	// reserved root). The ancestry reconciliation uses it to project a missing
 	// ancestor with the chain above it.
 	Parents map[string]string
+	// Types is the catalogue's browse metadata (label, category, description),
+	// in the shipped order. It is empty for a fixture that builds the maps by
+	// hand; the discovery reads then fall back to the definitions.
+	Types []catalog.Type
 }
 
 // CatalogueFrom builds the repair's Catalogue from the shipped catalogue. The
@@ -70,9 +77,11 @@ func CatalogueFrom(cat *catalog.Catalog) Catalogue {
 	// ancestor stores and one the install path writes are the same bytes (D10).
 	view := schemas.NewCatalogueView(cat)
 	return Catalogue{
+		Version:     cat.Version,
 		Spelling:    view.Spelling,
 		Definitions: view.Definitions,
 		Parents:     view.Parents,
+		Types:       cat.Types,
 	}
 }
 
