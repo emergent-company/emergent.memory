@@ -352,24 +352,53 @@ func (r *Repository) ActiveJobForProject(ctx context.Context, projectID uuid.UUI
 }
 
 // ProjectDocumentIDs returns the ids of a project's analysable documents,
-// newest first, capped at limit. It mirrors the document listing's canonical
-// filters: HEAD rows only (superseded versions are history) and no documents
-// deleted at the source. Documents with no content are skipped — there is
-// nothing for the model to read and they would only pad the prompt.
+// capped at limit, ordered so repeated project-wide runs walk the corpus instead
+// of re-reading the same head: never-discovered documents first, then the least
+// recently discovered (by the completed_at of the newest completed discovery
+// job whose config.document_ids contains the document), newest first within a
+// tie. Only completed jobs count as coverage; a failed or cancelled run leaves
+// its documents preferred for the next run. The cap itself is unchanged — the
+// ordering is what lets the caller's "run it again to cover the rest" reach the
+// tail of a corpus larger than the per-run cap (issue #1795).
+//
+// It mirrors the document listing's canonical filters: HEAD rows only
+// (superseded versions are history) and no documents deleted at the source.
+// Documents with no content are skipped — there is nothing for the model to
+// read and they would only pad the prompt.
 func (r *Repository) ProjectDocumentIDs(ctx context.Context, projectID uuid.UUID, limit int) ([]uuid.UUID, error) {
 	ids := []uuid.UUID{}
-	query := r.db.NewSelect().
-		Table("kb.documents").
-		Column("id").
-		Where("project_id = ?", projectID).
-		Where("supersedes_id IS NULL").
-		Where("source_status IS DISTINCT FROM ?", "deleted_from_source").
-		Where("COALESCE(content, '') <> ''").
-		Order("created_at DESC")
+	sql := `
+		WITH discovered AS (
+			SELECT elem.document_id AS document_id,
+			       MAX(j.completed_at) AS last_discovered_at
+			FROM kb.discovery_jobs j
+			CROSS JOIN LATERAL jsonb_array_elements_text(
+				CASE WHEN jsonb_typeof(j.config->'document_ids') = 'array'
+				     THEN j.config->'document_ids'
+				     ELSE '[]'::jsonb
+				END
+			) AS elem(document_id)
+			WHERE j.project_id = ?
+			  AND j.status = ?
+			GROUP BY elem.document_id
+		)
+		SELECT d.id
+		FROM kb.documents d
+		LEFT JOIN discovered ON discovered.document_id = d.id::text
+		WHERE d.project_id = ?
+		  AND d.supersedes_id IS NULL
+		  AND d.source_status IS DISTINCT FROM ?
+		  AND COALESCE(d.content, '') <> ''
+		ORDER BY (discovered.document_id IS NOT NULL) ASC,
+		         discovered.last_discovered_at ASC NULLS FIRST,
+		         d.created_at DESC,
+		         d.id DESC`
+	args := []any{projectID, StatusCompleted, projectID, "deleted_from_source"}
 	if limit > 0 {
-		query = query.Limit(limit)
+		sql += ` LIMIT ?`
+		args = append(args, limit)
 	}
-	if err := query.Scan(ctx, &ids); err != nil {
+	if err := r.db.NewRaw(sql, args...).Scan(ctx, &ids); err != nil {
 		r.log.Error("failed to list project documents", logger.Error(err))
 		return nil, apperror.ErrInternal.WithInternal(err)
 	}

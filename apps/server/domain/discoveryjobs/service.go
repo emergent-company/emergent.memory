@@ -429,8 +429,9 @@ func sleepWithContext(ctx context.Context, d time.Duration) bool {
 // StartDiscovery starts a new discovery job.
 //
 // Scope decides what is analysed. "documents" (the default) uses the ids in
-// the request; "project" resolves the project's own newest documents
-// server-side, so the "all documents" action cannot be turned into an
+// the request; "project" resolves the project's own documents server-side
+// (never-discovered first, so repeated runs walk the corpus — see
+// ProjectDocumentIDs), so the "all documents" action cannot be turned into an
 // arbitrary-id request. Project runs are capped by documentCap() and the
 // response reports the project total, so a caller can tell the user the run
 // covered a subset rather than silently skipping documents.
