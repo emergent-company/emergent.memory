@@ -48,6 +48,12 @@ func DeriveReactionConfig(def *AgentDefinition) *ReactionConfig {
 			needsUpdated = true
 			continue
 		}
+		if ruleHasPropertyCondition(r.Match) {
+			// A rule conditioned on a property is woken when a fact changes
+			// that property (a failing check mirroring checks_state, for
+			// example); the source never dispatches that reaction itself.
+			needsUpdated = true
+		}
 		needsStatusChanged = true
 	}
 	if pickups == 0 {
@@ -71,4 +77,21 @@ func DeriveReactionConfig(def *AgentDefinition) *ReactionConfig {
 		}
 	}
 	return rc
+}
+
+// ruleHasPropertyCondition reports whether any predicate names a property other
+// than the built-in status/assignee columns, i.e. a fact a producer can update
+// in place without a status transition.
+func ruleHasPropertyCondition(matches []ReactionPropertyMatch) bool {
+	for _, match := range matches {
+		path := strings.TrimSpace(match.Path)
+		if path == "" || path == "/" {
+			continue
+		}
+		if path == "/status" || path == "/assignee" {
+			continue
+		}
+		return true
+	}
+	return false
 }

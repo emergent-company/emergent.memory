@@ -8,9 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-
-	"github.com/emergent-company/emergent.memory/domain/agents"
 	"github.com/emergent-company/emergent.memory/domain/githubapp"
 	"github.com/emergent-company/emergent.memory/domain/graph"
 )
@@ -55,9 +52,6 @@ type checksUpdate struct {
 	state       string
 	conclusion  string
 	failedNames []string
-	// dispatch is true only for an authoritative suite failure/timed_out on an
-	// item that is still allowed to rework.
-	dispatch bool
 }
 
 func observationFromCheckSuite(p *githubapp.WebhookPayload) (checkObservation, bool) {
@@ -158,23 +152,10 @@ func checksReworkConclusion(conclusion string) bool {
 	}
 }
 
-// checkStatusAllowsRework refuses terminal board states. An unknown/custom
-// non-terminal status is allowed through: the reworker itself asserts the
-// agent definition's configured review status, so a custom name is not lost and
-// a mid-flight item is refused there rather than here.
-func checkStatusAllowsRework(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "", "done", "cancelled", "canceled", "blocked", "revision":
-		return false
-	default:
-		return true
-	}
-}
-
-// buildChecksUpdate collapses one completed check event into the props a board
-// item should carry. Only the suite conclusion can dispatch rework: one PR
-// produces many check runs, and a ten-job matrix must not enqueue ten reworks.
-func buildChecksUpdate(obs checkObservation, issueStatus string, existing map[string]any) checksUpdate {
+// buildChecksUpdate collapses one completed check event into the facts a board
+// item should carry. It never decides that work should start: the written
+// checks_state is a fact a work rule may match.
+func buildChecksUpdate(obs checkObservation, _ string, existing map[string]any) checksUpdate {
 	upd := checksUpdate{conclusion: obs.conclusion}
 	prevHead, _ := existing[checksHeadSHAProperty].(string)
 	prevState, _ := existing[checksStateProperty].(string)
@@ -194,7 +175,6 @@ func buildChecksUpdate(obs checkObservation, issueStatus string, existing map[st
 			}
 			upd.failedNames = capCheckNames(failed)
 		}
-		upd.dispatch = checksReworkConclusion(obs.conclusion) && checkStatusAllowsRework(issueStatus)
 	case "check_run":
 		names := prevFailed
 		switch {
@@ -430,13 +410,6 @@ func (d *SourceEventDispatcher) mirrorCheckState(ctx context.Context, src *Sourc
 		issueStatus = *issue.Status
 	}
 	upd := buildChecksUpdate(obs, issueStatus, issue.Properties)
-	if upd.dispatch && !strings.EqualFold(issueStatus, d.issueReviewStatus(ctx, src, issue)) {
-		// Only an item actually sitting in this agent's review lane may be sent
-		// back for rework. A mid-flight run or a custom terminal status is left
-		// alone; the reworker would refuse it anyway, but the same decision
-		// belongs before the dispatch.
-		upd.dispatch = false
-	}
 	props := make(map[string]any, len(issue.Properties)+6)
 	for k, value := range issue.Properties {
 		props[k] = value
@@ -452,64 +425,13 @@ func (d *SourceEventDispatcher) mirrorCheckState(ctx context.Context, src *Sourc
 		props["status"] = issueStatus
 	}
 
-	// Preserve the item's current status: mirroring CI must never move an item
-	// on its own. The rework transition below is the only status write.
+	// CI is a fact mirror: it preserves the item's status and never dispatches,
+	// retries or requests rework itself. A work rule that matches the written
+	// checks_state owns any reaction, in the agent's work configuration.
 	if _, _, err := d.workObjects.CreateOrUpdateByExternalRef(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
 		Type: "GitHubIssue", Name: issue.Name, Status: issue.Status, Properties: props,
 	}, nil, issueRef); err != nil {
 		return fmt.Errorf("sources: mirror pull request check state: %w", err)
 	}
-
-	if !upd.dispatch || d.reworker == nil {
-		return nil
-	}
-	feedback := checkReworkFeedback(link, obs, upd)
-	if err := d.reworker.RequestWorkItemChanges(ctx, src.ProjectID.String(), issue.CanonicalID.String(), "ci", feedback); err != nil {
-		// A conflict is expected when the item already moved out of review, a
-		// peer lane owns the issue, or a duplicate suite delivery lost the race.
-		// The mirror above is still useful, so never fail the delivery for it.
-		if d.log != nil {
-			d.log.Warn("sources: could not dispatch rework for failing checks",
-				"issue", link.IssueNumber, "repo", link.Repo, "head", obs.headSHA, "error", err)
-		}
-	}
 	return nil
-}
-
-// issueReviewStatus resolves the review status the issue's agent definition uses.
-// Status names are configurable, so a hard-coded "review" would miss a custom
-// lane; when the agent cannot be resolved the built-in default is the safe
-// fallback (a false negative only postpones a rework to the next review verdict).
-func (d *SourceEventDispatcher) issueReviewStatus(ctx context.Context, src *Source, issue *graph.GraphObject) string {
-	const fallback = "review"
-	if d == nil || d.agents == nil || d.repo == nil || src == nil || issue == nil {
-		return fallback
-	}
-	projectID := src.ProjectID.String()
-	var agent *agents.Agent
-	if triggerID, _ := issue.Properties["source_trigger_id"].(string); triggerID != "" {
-		if id, err := uuid.Parse(triggerID); err == nil {
-			if trigger, terr := d.repo.FindSourceTriggerByID(ctx, src.ProjectID, id); terr == nil && trigger != nil {
-				agent, _ = d.agents.FindByID(ctx, trigger.AgentID.String(), &projectID)
-			}
-		}
-	}
-	if agent == nil && issue.Assignee != nil && strings.TrimSpace(*issue.Assignee) != "" {
-		agent, _ = d.agents.FindByName(ctx, projectID, strings.TrimSpace(*issue.Assignee))
-	}
-	if agent == nil {
-		return fallback
-	}
-	def, err := d.agents.ResolveDefinitionForAgent(ctx, agent)
-	if err != nil || def == nil {
-		return fallback
-	}
-	if status := strings.TrimSpace(def.EffectiveWorkStatus(issue.Type).Review); status != "" {
-		return status
-	}
-	return fallback
-}
-
-func checkReworkFeedback(link *SourceIssuePRLink, obs checkObservation, upd checksUpdate) string {
-	return failedChecksReworkFeedback(link, obs.headSHA, upd.failedNames, obs.conclusion)
 }
