@@ -217,6 +217,7 @@ struct ChatsView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("chats.new")
+                .accessibilityIdentifier(ChatAccessibility.newChat)
             }
         }
     }

@@ -172,6 +172,9 @@ struct ChatMessageBubble: View {
                         MarkdownRenderer(text: trimmed, showsCaret: isStreaming)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier(ChatAccessibility.reply)
+                            .accessibilityValue(isStreaming ? "streaming" : "complete")
                         if !isStreaming {
                             // The reply's action row, as on the web: copy the
                             // reply as plain reading text, never its markdown

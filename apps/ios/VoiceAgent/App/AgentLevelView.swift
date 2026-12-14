@@ -87,6 +87,9 @@ struct AgentLevelView: View {
     private var chatsTab: some View {
         ChatsView(agentName: agentName, agent: agent, agentID: agent?.id ?? "", path: $path)
             .onAppear { Log.nav.info("chats tab appear") }
-            .tabItem { Label("chats.title", systemImage: "bubble.left.and.bubble.right") }
+            .tabItem {
+                Label("chats.title", systemImage: "bubble.left.and.bubble.right")
+                    .accessibilityIdentifier(ChatAccessibility.chatsTab)
+            }
     }
 }

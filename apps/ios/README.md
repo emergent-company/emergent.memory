@@ -261,13 +261,20 @@ tools/ios-debug-mac.sh sim --base https://… --token emt_…  # a real instance
 
 # The same scenarios as assertions, over a real socket, in the test host.
 tools/ios-debug-mac.sh test VoiceAgentTests/ChatSimIntegrationTests --chatsim
+
+# And as assertions on the rendered UI: XCUITest drives the real composer
+# against the same chatsim (uninstalls the app first, like `sim`).
+tools/ios-debug-mac.sh test --uitests
 ```
 
 `sim` seeds the connection through the app's legacy single-connection path, so
 it needs no build flag: `simctl launch` passes `-alfred.apiBaseURL` and
 `-alfred.apiKey`, and `MemoryProjectStore` synthesizes the connection on first
 launch. It uninstalls first for that reason — the migration persists, so
-reinstalling over a stored project list would ignore the new base.
+reinstalling over a stored project list would ignore the new base. The
+`VoiceAgentUITests` target uses the same launch arguments (and skips unless
+`CHATSIM_BASE` is set), driving the UI through stable `accessibilityIdentifier`s
+rather than localized labels.
 
 Scenarios live in `python3 apps/ios/tools/chatsim.py --list`; each one is JSON,
 and `POST /__scenario` swaps it without restarting the server or rebuilding the

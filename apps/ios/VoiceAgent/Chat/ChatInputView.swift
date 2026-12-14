@@ -198,6 +198,7 @@ struct ChatInputView: View {
         .foregroundStyle(.fg1)
         #endif
         .padding()
+        .accessibilityIdentifier(ChatAccessibility.composer)
     }
 
     /// ⌘↩ always stages the message, even when the composer is idle: the
@@ -232,6 +233,7 @@ struct ChatInputView: View {
         #endif
             .accessibilityLabel("chat.send")
             .accessibilityHint("chat.send.hint")
+            .accessibilityIdentifier(ChatAccessibility.send)
     }
 
     /// Stop/interrupt while a reply is in flight. The activity store is settled
