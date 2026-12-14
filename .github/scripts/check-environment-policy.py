@@ -233,6 +233,23 @@ def _comment_text(text):
     return " ".join(comments)
 
 
+def _resolve_paths(root, patch):
+    """Normalize ``root`` and resolve ``patch`` once against it.
+
+    A relative ``--root`` or ``--patch`` must mean the same file for the
+    existence check, ``git apply --numstat`` (run with cwd=``root``), ``patch
+    -i`` and the removal after a successful apply. Resolving against the
+    process cwd in some steps and against ``root`` in others could validate one
+    tree and delete a patch from another.
+    """
+    root = os.path.abspath(root)
+    if not patch:
+        patch = os.path.join(root, DEFAULT_PATCH)
+    elif not os.path.isabs(patch):
+        patch = os.path.join(root, patch)
+    return root, patch
+
+
 def _patch_targets(root, patch):
     """Return the paths the patch touches, or ``None`` when it cannot parse."""
     proc = subprocess.run(
@@ -276,6 +293,7 @@ def _validated_candidates(root, patch):
     the result carries the policy note with the stale claim gone. Raises
     ValueError with the reason on any refusal; nothing in ``root`` is touched.
     """
+    root, patch = _resolve_paths(root, patch)
     if not os.path.exists(patch):
         raise ValueError(f"{patch} is absent")
     targets = _patch_targets(root, patch)
@@ -322,10 +340,16 @@ def _validated_candidates(root, patch):
             raise ValueError(f"{patch} does not apply: {detail}")
         candidates = {}
         for name in SIGNING_WORKFLOWS:
-            with open(
-                os.path.join(scratch, WORKFLOW_DIR, name), encoding="utf-8"
-            ) as handle:
-                candidate = handle.read()
+            try:
+                with open(
+                    os.path.join(scratch, WORKFLOW_DIR, name), encoding="utf-8"
+                ) as handle:
+                    candidate = handle.read()
+            except OSError as exc:
+                raise ValueError(
+                    f"{patch} cannot produce a readable {WORKFLOW_DIR}/{name} "
+                    f"(deletion or rename refused): {exc}"
+                )
             candidates[name] = candidate
             for line in _changed_lines(
                 original[name].splitlines(), candidate.splitlines()
@@ -348,6 +372,7 @@ def _validated_candidates(root, patch):
 
 def tree_check(root, patch):
     """Return ``(exit_code, message)`` for the workflow comments at ``root``."""
+    root, patch = _resolve_paths(root, patch)
     drifted = []
     for name in SIGNING_WORKFLOWS:
         path = os.path.join(root, WORKFLOW_DIR, name)
@@ -387,18 +412,34 @@ def tree_check(root, patch):
 
 def apply_patch(root, patch):
     """Validate and apply the hand-off patch, then delete it."""
+    root, patch = _resolve_paths(root, patch)
     try:
         candidates = _validated_candidates(root, patch)
     except ValueError as exc:
         return 1, f"refusing to apply {patch}: {exc}"
-    for name, text in candidates.items():
-        try:
-            with open(
-                os.path.join(root, WORKFLOW_DIR, name), "w", encoding="utf-8"
-            ) as handle:
+    # Stage every replacement next to its target before installing any of
+    # them, so a write failure cannot leave a partially rewritten tree.
+    staged = []
+    try:
+        for name, text in candidates.items():
+            target = os.path.join(root, WORKFLOW_DIR, name)
+            mode = os.stat(target).st_mode & 0o777
+            fd, temp = tempfile.mkstemp(
+                dir=os.path.dirname(target), prefix=f".{name}.", suffix=".tmp"
+            )
+            staged.append((temp, target))
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(text)
-        except OSError as exc:
-            return 1, f"could not write {WORKFLOW_DIR}/{name}: {exc}"
+            os.chmod(temp, mode)
+    except OSError as exc:
+        for temp, _ in staged:
+            try:
+                os.remove(temp)
+            except OSError:
+                pass
+        return 1, f"could not stage the updated workflows: {exc}"
+    for temp, target in staged:
+        os.replace(temp, target)
     try:
         os.remove(patch)
     except OSError as exc:
@@ -780,6 +821,41 @@ def _tree_self_test():
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
+    # A deletion patch must be refused cleanly, not crash the guard.
+    name = SIGNING_WORKFLOWS[0]
+    root, patch = make_tree("stale")
+    try:
+        with open(patch, "w", encoding="utf-8") as handle:
+            handle.write(
+                f"diff --git a/{WORKFLOW_DIR}/{name} b/{WORKFLOW_DIR}/{name}\n"
+                "deleted file mode 100644\n"
+                f"--- a/{WORKFLOW_DIR}/{name}\n"
+                "+++ /dev/null\n"
+                "@@ -1 +0,0 @@\n"
+                f"-{stale}"
+            )
+        try:
+            code, message = tree_check(root, patch)
+        except Exception as exc:  # noqa: BLE001 - the self-test asserts no crash
+            failures.append(f"deletion patch crashed tree_check: {exc!r}")
+        else:
+            if code != 1 or "deletion or rename" not in message:
+                failures.append(
+                    f"deletion patch: exit {code}, want 1 naming deletion: "
+                    f"{message}"
+                )
+        try:
+            code, message = apply_patch(root, patch)
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f"deletion patch crashed apply_patch: {exc!r}")
+        else:
+            if code != 1:
+                failures.append(f"apply deletion patch: exit {code}, want 1")
+        if not os.path.exists(patch):
+            failures.append("apply removed a deletion patch it refused")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
     root, patch = make_tree("stale")
     try:
         with open(patch, "w", encoding="utf-8") as handle:
@@ -823,7 +899,7 @@ def self_test():
         "patch-scope/apply checks passed "
         "(unset policy, protected-only, protected-plus-custom, missing ref, "
         "extra ref, per-environment table, stale claim, pending/completed patch "
-        "hand-off, untrusted patch refusal)"
+        "hand-off, untrusted patch refusal, deletion refusal)"
     )
     return 0
 
@@ -877,14 +953,12 @@ def main(argv):
             print(f"check-environment-policy: unknown argument: {arg}", file=sys.stderr)
             return 2
     if apply:
-        code, message = apply_patch(
-            root, patch or os.path.join(root, DEFAULT_PATCH)
-        )
+        code, message = apply_patch(root, patch)
         stream = sys.stdout if code == 0 else sys.stderr
         print(f"check-environment-policy: {message}", file=stream)
         return code
     if tree:
-        code, message = tree_check(root, patch or os.path.join(root, DEFAULT_PATCH))
+        code, message = tree_check(root, patch)
         stream = sys.stdout if code in (0, 3) else sys.stderr
         print(f"check-environment-policy: {message}", file=stream)
         return code

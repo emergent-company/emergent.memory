@@ -406,6 +406,63 @@ status=$?
 expect_status 1 "--tree refuses a patch that touches a file outside the signing workflows"
 expect_out "other than the signing workflows" "the refusal names the out-of-scope target"
 
+# A deletion patch is refused cleanly (no traceback), never PENDING, and leaves
+# the tree and patch untouched.
+for name in ios-release.yml mac-release.yml mac-dev.yml; do
+  printf '# branch policy admits only `main` and `v*` tags (#1232)\n' \
+    > "$tmp/bad-root/.github/workflows/$name"
+done
+cat > "$tmp/bad-root/.github/scripts/signing-environment-policy.patch" <<'PATCH'
+diff --git a/.github/workflows/ios-release.yml b/.github/workflows/ios-release.yml
+deleted file mode 100644
+--- a/.github/workflows/ios-release.yml
++++ /dev/null
+@@ -1 +0,0 @@
+-# branch policy admits only `main` and `v*` tags (#1232)
+PATCH
+out=$(python3 "$guard" --tree --root "$tmp/bad-root" 2>&1)
+status=$?
+expect_status 1 "--tree refuses a deletion patch"
+if printf '%s' "$out" | grep -Fq "Traceback"; then
+  no "--tree crashed on a deletion patch"
+else
+  ok "--tree refuses a deletion patch without a traceback"
+fi
+out=$(python3 "$guard" --apply --root "$tmp/bad-root" 2>&1)
+status=$?
+expect_status 1 "--apply refuses a deletion patch"
+if [[ -f "$tmp/bad-root/.github/scripts/signing-environment-policy.patch" ]] &&
+  [[ -f "$tmp/bad-root/.github/workflows/ios-release.yml" ]]; then
+  ok "refused deletion patch leaves the workflow and patch in place"
+else
+  out=""
+  no "refused deletion patch removed the workflow or the patch"
+fi
+
+# ---------------------------------------------------------------------------
+# Relative --root and --patch resolve against the tree, not the process cwd:
+# validation, apply and patch removal must all address the same file.
+# ---------------------------------------------------------------------------
+mkdir -p "$tmp/rel-parent/rel-tree" "$tmp/rel-parent/.github/scripts"
+cp -R "$real_root/.github" "$tmp/rel-parent/rel-tree/.github"
+printf 'decoy\n' > "$tmp/rel-parent/.github/scripts/signing-environment-policy.patch"
+out=$(cd "$tmp/rel-parent" && python3 "$guard" --tree --root rel-tree 2>&1)
+status=$?
+expect_status 3 "a relative --root resolves the default patch against that root"
+out=$(cd "$tmp/rel-parent/rel-tree" && python3 "$guard" --tree --patch .github/scripts/signing-environment-policy.patch 2>&1)
+status=$?
+expect_status 3 "a relative --patch resolves against the root"
+out=$(cd "$tmp/rel-parent" && python3 "$guard" --apply --root rel-tree --patch .github/scripts/signing-environment-policy.patch 2>&1)
+status=$?
+expect_status 0 "relative --root/--patch applies the patch inside that root"
+if [[ ! -e "$tmp/rel-parent/rel-tree/.github/scripts/signing-environment-policy.patch" ]] &&
+  [[ -f "$tmp/rel-parent/.github/scripts/signing-environment-policy.patch" ]]; then
+  ok "relative --apply removes the patch in --root, not a cwd-relative one"
+else
+  out=""
+  no "relative --apply removed the wrong patch file"
+fi
+
 # ---------------------------------------------------------------------------
 # Wiring: a guard nobody runs is a guard nobody wires.
 # ---------------------------------------------------------------------------
