@@ -600,3 +600,123 @@ func TestRunTimelineCarriesReasoning(t *testing.T) {
 		t.Errorf("reply html missing full answer: %s", html)
 	}
 }
+
+// TestRunTimelineFailedRunEnd pins the synthetic terminal lifecycle item a
+// failed run's transcript carries (issue #2130): the failure was invisible in
+// the chat transcript and the session detail page because the run-scope
+// timeline emitted no lifecycle items.
+func TestRunTimelineFailedRunEnd(t *testing.T) {
+	secret := "provider failed Authorization: Bearer ghp_ABCDEFGHIJKLMNOPQRSTUVWX123456"
+	full := &AgentRunFull{
+		Run: &ScheduledAgentRun{
+			ID:           "run-fail",
+			AgentID:      "a1",
+			Status:       "failed",
+			StartedAt:    "2026-08-26T08:00:00Z",
+			CompletedAt:  strPtr("2026-08-26T08:00:10Z"),
+			ErrorMessage: strPtr(secret),
+			FailureClass: strPtr("provider_error"),
+		},
+		Messages: []*AgentRunMessage{
+			{Role: "assistant", Content: map[string]any{"text": "step 9"}, CreatedAt: "2026-08-26T08:00:05Z", StepNumber: 9},
+		},
+	}
+
+	items := runTimelineItems(full, nil)
+	if len(items) != 2 {
+		t.Fatalf("items = %d, want message + synthetic run_end: %v", len(items), items)
+	}
+	var last map[string]any
+	if err := json.Unmarshal(items[len(items)-1], &last); err != nil {
+		t.Fatalf("decode last item: %v", err)
+	}
+	if last["kind"] != "run_end" {
+		t.Fatalf("last item kind = %v, want run_end", last["kind"])
+	}
+	if last["run_id"] != "run-fail" {
+		t.Errorf("run_id = %v, want run-fail", last["run_id"])
+	}
+	if last["run_status"] != "failed" {
+		t.Errorf("run_status = %v, want failed", last["run_status"])
+	}
+	if last["created_at"] != "2026-08-26T08:00:10Z" || last["completed_at"] != "2026-08-26T08:00:10Z" {
+		t.Errorf("timestamps = created_at %v completed_at %v, want both completedAt", last["created_at"], last["completed_at"])
+	}
+	if last["step_number"] != float64(10) {
+		t.Errorf("step_number = %v, want 10 (last step + 1)", last["step_number"])
+	}
+	wantMsg := runFailureText(full.Run.Status, full.Run.ErrorMessage, full.Run.FailureClass, full.Run.Summary)
+	if last["error_message"] != wantMsg {
+		t.Errorf("error_message = %v, want %q", last["error_message"], wantMsg)
+	}
+	if strings.Contains(last["error_message"].(string), "ghp_") {
+		t.Errorf("error_message leaked credential: %v", last["error_message"])
+	}
+
+	// The shared session-detail grouping path must see the failure too.
+	groups := groupByRun(parseTimeline(items))
+	if len(groups) != 1 {
+		t.Fatalf("groups = %d, want 1", len(groups))
+	}
+	if got := groups[0].runError(); got != wantMsg {
+		t.Errorf("runError() = %q, want %q", got, wantMsg)
+	}
+}
+
+// TestRunTimelineFailedRunEndFailureClassFallback pins that a failed run with
+// no error_message falls back to human copy for its failure class.
+func TestRunTimelineFailedRunEndFailureClassFallback(t *testing.T) {
+	full := &AgentRunFull{
+		Run: &ScheduledAgentRun{
+			ID:           "run-timeout",
+			Status:       "error",
+			StartedAt:    "2026-08-26T08:00:00Z",
+			FailureClass: strPtr("timeout"),
+		},
+		Messages: []*AgentRunMessage{
+			{Role: "assistant", Content: map[string]any{"text": "working"}, CreatedAt: "2026-08-26T08:00:01Z", StepNumber: 1},
+		},
+	}
+	items := runTimelineItems(full, nil)
+	var last map[string]any
+	if err := json.Unmarshal(items[len(items)-1], &last); err != nil {
+		t.Fatalf("decode last item: %v", err)
+	}
+	if last["kind"] != "run_end" || last["run_status"] != "failed" {
+		t.Fatalf("last item = %v, want failed run_end", last)
+	}
+	if want := humanFailureClass("timeout"); last["error_message"] != want {
+		t.Errorf("error_message = %v, want %q", last["error_message"], want)
+	}
+	// Without CompletedAt the synthetic item is stamped with the latest
+	// transcript time so it still sorts last.
+	if last["created_at"] != "2026-08-26T08:00:01Z" {
+		t.Errorf("created_at = %v, want latest transcript time", last["created_at"])
+	}
+}
+
+// TestRunTimelineNoFailedRunEndForOtherStatuses pins that completed, cancelled
+// and skipped transcripts stay byte-identical — no synthetic run_end is added.
+func TestRunTimelineNoFailedRunEndForOtherStatuses(t *testing.T) {
+	for _, status := range []string{"completed", "cancelled", "skipped", "working"} {
+		full := &AgentRunFull{
+			Run: &ScheduledAgentRun{ID: "run-1", Status: status, StartedAt: "2026-08-26T08:00:00Z"},
+			Messages: []*AgentRunMessage{
+				{Role: "assistant", Content: map[string]any{"text": "done"}, CreatedAt: "2026-08-26T08:00:01Z", StepNumber: 1},
+			},
+		}
+		items := runTimelineItems(full, nil)
+		if len(items) != 1 {
+			t.Errorf("status %q: items = %d, want 1 (no synthetic run_end): %v", status, len(items), items)
+		}
+		for _, raw := range items {
+			var m map[string]any
+			if err := json.Unmarshal(raw, &m); err != nil {
+				t.Fatalf("status %q decode: %v", status, err)
+			}
+			if m["kind"] == "run_end" {
+				t.Errorf("status %q: unexpected synthetic run_end", status)
+			}
+		}
+	}
+}

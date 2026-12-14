@@ -609,9 +609,10 @@ func addPendingQuestions(st *conversationRunState, conversationID string, questi
 // run id. Used by the run-scoped events stream so a scheduled run shows live
 // step progress (issue #1204).
 //
-// The run timeline carries no run_start/run_end items, so the timeline alone
-// yields an empty run id/status and a permanent `done` bucket: the run's own
-// DTO supplies the live id + status. Without it a run's terminal status-only
+// The run timeline carries no run_start item (and only a failed run appends a
+// synthetic run_end), so an active run's timeline alone yields an empty run
+// id/status and a permanent `done` bucket: the run's own DTO supplies the live
+// id + status. Without it a run's terminal status-only
 // transition would never move the fingerprint (no refresh) and the refresh
 // payload would misreport the run's status.
 func (s *Server) runState(ctx context.Context, runID string, approvals []ToolApprovalItem, questions []AgentQuestionItem) (*conversationRunState, error) {
