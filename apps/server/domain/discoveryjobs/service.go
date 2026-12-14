@@ -2151,14 +2151,10 @@ func (s *Service) isEmptyDiscoveryResult(response string, callErr error) bool {
 	return parseErr == nil && len(types) == 0
 }
 
-// retryEmptyDiscovery re-asks a prompt that came back with no types at all, up
-// to discoveryEmptyMaxAttempts total attempts, before returning the last (still
-// empty) answer. A batch that legitimately holds no entities is then accepted
-// as zero types rather than failed.
-func (s *Service) retryEmptyDiscovery(ctx context.Context, prompt, response string, callErr error) (string, error) {
-	return s.retryEmptyDiscoveryObserved(ctx, prompt, response, callErr, nil, 0)
-}
-
+// retryEmptyDiscoveryObserved re-asks a prompt that came back with no types at
+// all, up to discoveryEmptyMaxAttempts total attempts, before returning the
+// last (still empty) answer. A batch that legitimately holds no entities is
+// then accepted as zero types rather than failed.
 func (s *Service) retryEmptyDiscoveryObserved(ctx context.Context, prompt, response string, callErr error, stats *discoveryTruncationStats, batchNum int) (string, error) {
 	for attempt := 1; attempt < discoveryEmptyMaxAttempts; attempt++ {
 		// The current response is being discarded because it yielded no usable
