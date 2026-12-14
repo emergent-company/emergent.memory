@@ -40,10 +40,13 @@ import (
 	"github.com/emergent-company/emergent.memory/pkg/typehygiene"
 )
 
-// discoveryMaxOutputTokens bounds one discovery model call. Schema discovery
-// asks for rich per-type schemas plus examples, so 4k was regularly truncating
-// mid-object and surfacing as "failed to parse LLM response: unexpected EOF".
-// 8k matches the extraction default; a batch that still overflows is split.
+// discoveryMaxOutputTokens is the fallback output budget for one discovery
+// model call when the resolved model's max_output_tokens is unknown. Schema
+// discovery asks for rich per-type schemas plus examples, so 4k was regularly
+// truncating mid-object and surfacing as "failed to parse LLM response:
+// unexpected EOF". 8k matches the extraction default; when the provider model
+// catalog knows the model's output limit, that larger budget is used instead so
+// a long answer is not cut off by an arbitrary constant.
 const discoveryMaxOutputTokens int32 = 8192
 
 // Per-call type budgets. The budget is part of the prompt ("discover up to N
@@ -54,6 +57,11 @@ const (
 	discoveryDefaultMaxTypes = 20
 	discoveryReducedMaxTypes = 5
 )
+
+// DefaultDiscoveryBatchSize is how many documents one discovery model call
+// reads when the request does not override batch_size. DISCOVERY_BATCH_SIZE
+// overrides it.
+const DefaultDiscoveryBatchSize = 5
 
 // DefaultDiscoveryMaxInputChars bounds the document text one type-discovery
 // prompt carries. Discovery sends document bodies whole, and the model behind
@@ -151,6 +159,18 @@ type Service struct {
 	// (DISCOVERY_MAX_INPUT_CHARS, default DefaultDiscoveryMaxInputChars). Zero
 	// falls back to the default.
 	maxInputChars int
+	// defaultBatchSize is how many documents one model call reads when the
+	// request does not set batch_size (DISCOVERY_BATCH_SIZE, default
+	// DefaultDiscoveryBatchSize). Zero falls back to the default.
+	defaultBatchSize int
+	// maxTypes is the per-call type budget asked of the model
+	// (DISCOVERY_MAX_TYPES, default discoveryDefaultMaxTypes). Zero falls back
+	// to the default.
+	maxTypes int
+	// modelLimitResolver looks up the resolved model's max_output_tokens so the
+	// output budget follows the model rather than a hard-coded constant. Nil
+	// falls back to discoveryMaxOutputTokens.
+	modelLimitResolver adk.ModelLimitResolver
 	// staleAfter is how long a non-terminal job may report no progress before a
 	// new start supersedes it. Zero disables takeover (every active job holds
 	// its claim); the module wires DefaultStaleJobAfter.
@@ -203,6 +223,65 @@ func (s *Service) documentCap() int {
 	return DefaultDiscoveryMaxDocuments
 }
 
+// batchSize is the effective default batch size for a run.
+func (s *Service) batchSize() int {
+	if s.defaultBatchSize > 0 {
+		return s.defaultBatchSize
+	}
+	return DefaultDiscoveryBatchSize
+}
+
+// defaultTypeBudget is the effective per-call type budget (DISCOVERY_MAX_TYPES).
+func (s *Service) defaultTypeBudget() int {
+	if s.maxTypes > 0 {
+		return s.maxTypes
+	}
+	return discoveryDefaultMaxTypes
+}
+
+// reducedTypeBudget is the smaller ask used when a single document overflows the
+// output limit. It never exceeds the configured budget, so setting
+// DISCOVERY_MAX_TYPES below the reduced constant cannot make a retry ask for
+// more types than the original call.
+func (s *Service) reducedTypeBudget(configuredBudget int) int {
+	if configuredBudget <= 0 {
+		configuredBudget = s.defaultTypeBudget()
+	}
+	if configuredBudget < discoveryReducedMaxTypes {
+		return configuredBudget
+	}
+	return discoveryReducedMaxTypes
+}
+
+// outputTokenBudget resolves the max_output_tokens for the active model from
+// the provider model catalog, falling back to discoveryMaxOutputTokens when the
+// limit is unknown or the resolver is not wired.
+func (s *Service) outputTokenBudget(ctx context.Context) int32 {
+	limit := 0
+	if s.modelLimitResolver != nil {
+		if resolved, err := s.modelLimitResolver.GetOutputLimit(ctx); err == nil && resolved > 0 {
+			limit = resolved
+		}
+	}
+	if limit <= 0 {
+		return discoveryMaxOutputTokens
+	}
+	const maxInt32 = int(^uint32(0) >> 1)
+	if limit > maxInt32 {
+		limit = maxInt32
+	}
+	return int32(limit)
+}
+
+// discoveryRunContext seeds the background discovery goroutine with the tenant
+// identity usage tracking needs. The tracking model skips a usage event when
+// either project or org is absent, which left kb.llm_usage_events empty for
+// discovery runs even though every model call reported token usage.
+func discoveryRunContext(projectID, orgID uuid.UUID) context.Context {
+	ctx := auth.ContextWithProjectID(context.Background(), projectID.String())
+	return auth.ContextWithOrgID(ctx, orgID.String())
+}
+
 // completeWithLLM sends a text prompt and returns the text response.
 // Uses the configured modelFactory to create a model per call.
 //
@@ -231,13 +310,15 @@ func (s *Service) completeWithLLM(ctx context.Context, prompt string) (string, e
 	}
 	// Ask for the JSON, not for an analysis of it: see adk.DisableThinking.
 	adk.DisableThinking(llmModel)
+	maxOutputTokens := s.outputTokenBudget(ctx)
+	span.SetAttributes(attribute.Int("memory.discovery.max_output_tokens", int(maxOutputTokens)))
 	req := &model.LLMRequest{
 		Contents: []*genai.Content{
 			genai.NewContentFromText(prompt, "user"),
 		},
 		Config: &genai.GenerateContentConfig{
 			Temperature:      genai.Ptr[float32](0.0),
-			MaxOutputTokens:  discoveryMaxOutputTokens,
+			MaxOutputTokens:  maxOutputTokens,
 			ResponseMIMEType: "application/json",
 		},
 	}
@@ -295,7 +376,7 @@ func (s *Service) completeWithLLM(ctx context.Context, prompt string) (string, e
 		// Return the partial response with a typed error. The caller first tries
 		// to parse it (a repaired partial is still useful) and otherwise splits
 		// the batch before giving up.
-		return result, fmt.Errorf("%w (max_output_tokens=%d)", ErrOutputTruncated, discoveryMaxOutputTokens)
+		return result, fmt.Errorf("%w (max_output_tokens=%d)", ErrOutputTruncated, maxOutputTokens)
 	}
 	return result, nil
 }
@@ -438,7 +519,7 @@ func sleepWithContext(ctx context.Context, d time.Duration) bool {
 func (s *Service) StartDiscovery(ctx context.Context, projectID uuid.UUID, req *StartDiscoveryRequest) (*StartDiscoveryResponse, error) {
 	// Set defaults
 	if req.BatchSize <= 0 {
-		req.BatchSize = 5
+		req.BatchSize = s.batchSize()
 	}
 	if req.MinConfidence <= 0 {
 		req.MinConfidence = 0.5
@@ -589,8 +670,9 @@ func (s *Service) StartDiscovery(ctx context.Context, projectID uuid.UUID, req *
 		return nil, err
 	}
 
-	// Start processing asynchronously
-	go s.processDiscoveryJob(auth.ContextWithProjectID(context.Background(), projectID.String()), job.ID, projectID)
+	// Start processing asynchronously with both tenant ids: the model wrapper
+	// needs project and org to record llm usage events.
+	go s.processDiscoveryJob(discoveryRunContext(projectID, orgID), job.ID, projectID)
 
 	return &StartDiscoveryResponse{
 		JobID:          job.ID,
@@ -1452,6 +1534,7 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 	successfulBatches := 0
 	failedBatches := 0
 	var batchErrors []string
+	truncationStats := &discoveryTruncationStats{}
 
 	for i, batch := range batches {
 		// A cancel (or a takeover after the process stalled) is only visible
@@ -1467,7 +1550,7 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 			attribute.Int("memory.batch.number", batchNum),
 			attribute.Int("memory.batch.documents", len(batch)),
 		)
-		if err := s.extractTypesFromBatch(batchCtx, jobID, batch, batchNum, job.KBPurpose, discoveryDefaultMaxTypes, existingTypes); err != nil {
+		if err := s.extractTypesFromBatch(batchCtx, jobID, batch, batchNum, job.KBPurpose, s.defaultTypeBudget(), existingTypes, truncationStats); err != nil {
 			failedBatches++
 			batchErrors = append(batchErrors, fmt.Sprintf("Batch %d: %v", batchNum, err))
 			s.log.Error("batch extraction failed", slog.Int("batch", batchNum), logger.Error(err))
@@ -1676,8 +1759,14 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 	// too: the reviewer is looking at a pack that does not carry every edge the
 	// model proposed (#1797).
 	runWarnings = append(runWarnings, reconciled.Warnings...)
-	if len(runWarnings) > 0 {
-		s.recordJobWarning(ctx, jobID, strings.Join(runWarnings, "; "))
+	if truncationStats.hasTruncations() {
+		s.log.Warn("discovery type calls were truncated",
+			slog.String("job_id", jobID.String()),
+			slog.Int("truncated_calls", truncationStats.TruncatedCalls),
+			slog.Int("types_lost_to_repair", truncationStats.TypesLostToRepair))
+	}
+	if len(runWarnings) > 0 || truncationStats.hasTruncations() {
+		s.recordJobOutcome(ctx, jobID, strings.Join(runWarnings, "; "), truncationStats.progressJSON())
 	}
 
 	// Step 6: Complete. This write is fenced too: if the job was cancelled while
@@ -1795,7 +1884,7 @@ func (s *Service) decideDiscoveryBatch(response string, callErr error, docCount 
 // typeBudget is the number of types the prompt asks for (zero means the
 // default). It is carried through the split so a batch that had to be split
 // keeps the budget its caller chose, and the caller may lower it on a retry.
-func (s *Service) extractTypesFromBatch(ctx context.Context, jobID uuid.UUID, documentIDs []uuid.UUID, batchNum int, kbPurpose string, typeBudget int, existingTypes []ExistingType) error {
+func (s *Service) extractTypesFromBatch(ctx context.Context, jobID uuid.UUID, documentIDs []uuid.UUID, batchNum int, kbPurpose string, typeBudget int, existingTypes []ExistingType, stats *discoveryTruncationStats) error {
 	// Get document contents
 	docs, err := s.repo.GetDocumentContents(ctx, documentIDs)
 	if err != nil {
@@ -1807,7 +1896,7 @@ func (s *Service) extractTypesFromBatch(ctx context.Context, jobID uuid.UUID, do
 		return nil
 	}
 
-	groups, err := s.discoverBatchTypes(ctx, docs, batchNum, kbPurpose, typeBudget, existingTypes)
+	groups, err := s.discoverBatchTypesObserved(ctx, docs, batchNum, kbPurpose, typeBudget, existingTypes, stats)
 	if err != nil {
 		return err
 	}
@@ -1857,6 +1946,94 @@ type discoveredGroup struct {
 	DocumentIDs []uuid.UUID
 }
 
+// truncationCounts is the per-batch counter shape stored in the job report.
+type truncationCounts struct {
+	TruncatedCalls    int `json:"truncated_calls"`
+	TypesLostToRepair int `json:"types_lost_to_repair"`
+}
+
+// discoveryTruncationStats accumulates the truncation counters for one run.
+// A truncated response that JSON repair salvaged still loses the types that
+// were cut off or remained incomplete; the counter names that loss so a run
+// that reports success with a thinned result is visible from the job report
+// rather than only in traces. Batches are keyed by batch number (a split half
+// counts against its parent batch).
+type discoveryTruncationStats struct {
+	TruncatedCalls    int
+	TypesLostToRepair int
+	byBatch           map[int]*truncationCounts
+	order             []int
+}
+
+// countTypeEntries counts type objects present in a raw response (complete or
+// cut off) by their type_name key. It is only used to size the loss on a
+// truncated response, so a minor over-count in prose cannot affect a healthy
+// run: non-truncated responses are never counted.
+func countTypeEntries(raw string) int {
+	return strings.Count(raw, `"type_name"`)
+}
+
+// record notes one truncated model response. rawEntries is the number of type
+// entries present in the raw text and recovered is how many made it into the
+// stored result; the difference is the types lost to truncation/repair.
+func (t *discoveryTruncationStats) record(batchNum, rawEntries, recovered int) {
+	if t == nil {
+		return
+	}
+	lost := rawEntries - recovered
+	if lost < 0 {
+		lost = 0
+	}
+	t.TruncatedCalls++
+	t.TypesLostToRepair += lost
+	if t.byBatch == nil {
+		t.byBatch = make(map[int]*truncationCounts)
+	}
+	b := t.byBatch[batchNum]
+	if b == nil {
+		b = &truncationCounts{}
+		t.byBatch[batchNum] = b
+		t.order = append(t.order, batchNum)
+	}
+	b.TruncatedCalls++
+	b.TypesLostToRepair += lost
+}
+
+func (t *discoveryTruncationStats) hasTruncations() bool {
+	return t != nil && t.TruncatedCalls > 0
+}
+
+// progressJSON renders the counters for the job's progress payload. Nil means
+// there were no truncations and nothing should be written.
+func (t *discoveryTruncationStats) progressJSON() JSONMap {
+	if !t.hasTruncations() {
+		return nil
+	}
+	batches := make(JSONArray, 0, len(t.order))
+	for _, batchNum := range sortedBatchNumbers(t.order) {
+		b := t.byBatch[batchNum]
+		if b == nil {
+			continue
+		}
+		batches = append(batches, JSONMap{
+			"batch":                batchNum,
+			"truncated_calls":      b.TruncatedCalls,
+			"types_lost_to_repair": b.TypesLostToRepair,
+		})
+	}
+	return JSONMap{
+		"truncated_calls":      t.TruncatedCalls,
+		"types_lost_to_repair": t.TypesLostToRepair,
+		"batches":              batches,
+	}
+}
+
+func sortedBatchNumbers(nums []int) []int {
+	out := append([]int(nil), nums...)
+	sort.Ints(out)
+	return out
+}
+
 // documentIDs returns the ids of the documents a group covers.
 func documentIDs(docs []DocumentContent) []uuid.UUID {
 	ids := make([]uuid.UUID, len(docs))
@@ -1877,6 +2054,13 @@ func documentIDs(docs []DocumentContent) []uuid.UUID {
 // failure. Taking loaded documents (rather than ids) keeps the retry
 // decision-testable without a database.
 func (s *Service) discoverBatchTypes(ctx context.Context, docs []DocumentContent, batchNum int, kbPurpose string, typeBudget int, existingTypes []ExistingType) ([]discoveredGroup, error) {
+	return s.discoverBatchTypesObserved(ctx, docs, batchNum, kbPurpose, typeBudget, existingTypes, nil)
+}
+
+// discoverBatchTypesObserved is discoverBatchTypes with an optional truncation
+// counter sink. The retry paths recurse through this method so every model call
+// a split or reduced-budget retry makes is counted against the run.
+func (s *Service) discoverBatchTypesObserved(ctx context.Context, docs []DocumentContent, batchNum int, kbPurpose string, typeBudget int, existingTypes []ExistingType, stats *discoveryTruncationStats) ([]discoveredGroup, error) {
 	// Offer the canonical catalog names these documents resemble, so the model
 	// reuses one instead of inventing a synonym the alignment phase has to undo.
 	// Recomputed for a split half, so a smaller batch gets its own hints.
@@ -1894,7 +2078,7 @@ func (s *Service) discoverBatchTypes(ctx context.Context, docs []DocumentContent
 	// nor fails the run outright (a legitimately entity-free batch is still a
 	// valid, empty result).
 	if s.isEmptyDiscoveryResult(response, callErr) {
-		response, callErr = s.retryEmptyDiscovery(ctx, prompt, response, callErr)
+		response, callErr = s.retryEmptyDiscoveryObserved(ctx, prompt, response, callErr, stats, batchNum)
 		if callErr != nil && !errors.Is(callErr, ErrOutputTruncated) {
 			return nil, fmt.Errorf("LLM call failed: %w", callErr)
 		}
@@ -1904,16 +2088,20 @@ func (s *Service) discoverBatchTypes(ctx context.Context, docs []DocumentContent
 	// fail. A complete response that found no types is not a failure; a
 	// truncated one is.
 	outcome := s.decideDiscoveryBatch(response, callErr, len(docs))
+	if stats != nil && errors.Is(callErr, ErrOutputTruncated) {
+		stats.record(batchNum, countTypeEntries(response), len(outcome.Types))
+	}
 	if outcome.RetryReducedTypes {
 		budget := s.effectiveTypeBudget(typeBudget)
-		if budget <= discoveryReducedMaxTypes {
+		reduced := s.reducedTypeBudget(budget)
+		if budget <= reduced {
 			return nil, outcome.Err
 		}
 		s.log.Warn("discovery response truncated on a single document; retrying with a smaller type budget",
 			slog.Int("batch", batchNum),
 			slog.Int("type_budget", budget),
-			slog.Int("reduced_budget", discoveryReducedMaxTypes))
-		return s.discoverBatchTypes(ctx, docs, batchNum, kbPurpose, discoveryReducedMaxTypes, existingTypes)
+			slog.Int("reduced_budget", reduced))
+		return s.discoverBatchTypesObserved(ctx, docs, batchNum, kbPurpose, reduced, existingTypes, stats)
 	}
 	if outcome.RetrySmaller {
 		mid := len(docs) / 2
@@ -1921,11 +2109,11 @@ func (s *Service) discoverBatchTypes(ctx context.Context, docs []DocumentContent
 			slog.Int("batch", batchNum),
 			slog.Int("documents", len(docs)),
 			slog.Int("half", mid))
-		left, err := s.discoverBatchTypes(ctx, docs[:mid], batchNum, kbPurpose, typeBudget, existingTypes)
+		left, err := s.discoverBatchTypesObserved(ctx, docs[:mid], batchNum, kbPurpose, typeBudget, existingTypes, stats)
 		if err != nil {
 			return nil, err
 		}
-		right, err := s.discoverBatchTypes(ctx, docs[mid:], batchNum, kbPurpose, typeBudget, existingTypes)
+		right, err := s.discoverBatchTypesObserved(ctx, docs[mid:], batchNum, kbPurpose, typeBudget, existingTypes, stats)
 		if err != nil {
 			return nil, err
 		}
@@ -1964,12 +2152,17 @@ func (s *Service) isEmptyDiscoveryResult(response string, callErr error) bool {
 	return parseErr == nil && len(types) == 0
 }
 
-// retryEmptyDiscovery re-asks a prompt that came back with no types at all, up
-// to discoveryEmptyMaxAttempts total attempts, before returning the last (still
-// empty) answer. A batch that legitimately holds no entities is then accepted
-// as zero types rather than failed.
-func (s *Service) retryEmptyDiscovery(ctx context.Context, prompt, response string, callErr error) (string, error) {
+// retryEmptyDiscoveryObserved re-asks a prompt that came back with no types at
+// all, up to discoveryEmptyMaxAttempts total attempts, before returning the
+// last (still empty) answer. A batch that legitimately holds no entities is
+// then accepted as zero types rather than failed.
+func (s *Service) retryEmptyDiscoveryObserved(ctx context.Context, prompt, response string, callErr error, stats *discoveryTruncationStats, batchNum int) (string, error) {
 	for attempt := 1; attempt < discoveryEmptyMaxAttempts; attempt++ {
+		// The current response is being discarded because it yielded no usable
+		// types; a truncated one is a lost call with none recovered.
+		if stats != nil && errors.Is(callErr, ErrOutputTruncated) {
+			stats.record(batchNum, countTypeEntries(response), 0)
+		}
 		if !sleepWithContext(ctx, s.llmBackoffFor(attempt)) {
 			return response, callErr
 		}
@@ -1988,12 +2181,12 @@ func (s *Service) retryEmptyDiscovery(ctx context.Context, prompt, response stri
 	return response, callErr
 }
 
-// effectiveTypeBudget resolves a prompt type budget (0 = default).
+// effectiveTypeBudget resolves a prompt type budget (0 = configured default).
 func (s *Service) effectiveTypeBudget(typeBudget int) int {
 	if typeBudget > 0 {
 		return typeBudget
 	}
-	return discoveryDefaultMaxTypes
+	return s.defaultTypeBudget()
 }
 
 // buildTypeDiscoveryPrompt builds the LLM prompt for type discovery. typeBudget
@@ -3260,14 +3453,31 @@ func (s *Service) updateProgress(ctx context.Context, jobID uuid.UUID, current, 
 // reading as a clean completion. The key is separate from "message" because the
 // card shows the message only while the run is in flight.
 func (s *Service) recordJobWarning(ctx context.Context, jobID uuid.UUID, warning string) {
+	s.recordJobOutcome(ctx, jobID, warning, nil)
+}
+
+// recordJobOutcome writes the run's final non-fatal outcome on the job's
+// progress: warnings, truncation counters, or both. It is called before the
+// completion write, the last write in the run, so the report survives on a
+// completed job.
+func (s *Service) recordJobOutcome(ctx context.Context, jobID uuid.UUID, warning string, truncation JSONMap) {
+	if warning == "" && len(truncation) == 0 {
+		return
+	}
 	progress := JSONMap{
 		"current_step": 0,
 		"total_steps":  0,
-		"message":      "Discovery finished with a warning.",
-		"warning":      warning,
+		"message":      "Discovery finished.",
+	}
+	if warning != "" {
+		progress["message"] = "Discovery finished with a warning."
+		progress["warning"] = warning
+	}
+	if len(truncation) > 0 {
+		progress["truncation_stats"] = truncation
 	}
 	if err := s.repo.UpdateProgress(ctx, jobID, progress); err != nil {
-		s.log.Warn("failed to record discovery warning", slog.String("error", err.Error()))
+		s.log.Warn("failed to record discovery outcome", slog.String("error", err.Error()))
 	}
 }
 
