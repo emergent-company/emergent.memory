@@ -402,9 +402,11 @@ fi
 # The --tree half of the same guard: the signing workflows' comments must state
 # the policy the live check enforces. This lane's token has no `workflows`
 # permission, so the comment hunk is .github/scripts/signing-environment-policy.patch
-# and exit 3 is a PENDING hand-off, never a pass. PENDING is intentionally
-# non-blocking in this job until the privileged hand-off runs: this lane cannot
-# change `.github/workflows/**`, and failing every PR for that would pressure
+# and exit 3 is a PENDING hand-off, never a pass. The patch is untrusted input
+# to the credentialed lane: --tree and --apply reject any hunk beyond comment
+# lines in the signing workflows. PENDING is intentionally non-blocking in this
+# job until the privileged hand-off runs: this lane cannot change
+# `.github/workflows/**`, and failing every PR for that would pressure
 # maintainers to drop the check. Every other exit code fails the job.
 environment_policy_pending=0
 echo "==> .github/scripts/check-environment-policy.py --tree"
@@ -417,7 +419,7 @@ case "$environment_policy_status" in
     echo "==> .github/scripts/check-environment-policy.py --tree PASSED"
     ;;
   3)
-    echo "==> .github/scripts/check-environment-policy.py --tree PENDING -- NOT a pass: the signing workflow comments still claim the old policy; apply .github/scripts/signing-environment-policy.patch from a lane with workflows: write (#2062)"
+    echo "==> .github/scripts/check-environment-policy.py --tree PENDING -- NOT a pass: the signing workflow comments still claim the old policy; run 'python3 .github/scripts/check-environment-policy.py --apply' from a lane with workflows: write (#2062)"
     environment_policy_pending=1
     ;;
   *)
@@ -474,7 +476,7 @@ else
 fi
 
 if [ "$environment_policy_pending" -eq 1 ]; then
-  echo "preflight: WARN: check-environment-policy.py --tree is PENDING (intentionally non-blocking until the privileged hand-off runs), so this run did NOT fix the signing workflow comments -- .github/workflows/{ios-release,mac-release,mac-dev}.yml still claim the old \`main\`/\`v*\` policy; apply .github/scripts/signing-environment-policy.patch from a lane with workflows: write (#2062)"
+  echo "preflight: WARN: check-environment-policy.py --tree is PENDING (intentionally non-blocking until the privileged hand-off runs), so this run did NOT fix the signing workflow comments -- .github/workflows/{ios-release,mac-release,mac-dev}.yml still claim the old \`main\`/\`v*\` policy; run 'python3 .github/scripts/check-environment-policy.py --apply' from a lane with workflows: write (#2062)"
 fi
 
 if [ "$ios_release_xcode_path_pending" -eq 1 ]; then

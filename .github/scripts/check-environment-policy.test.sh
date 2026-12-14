@@ -323,13 +323,15 @@ if [[ -f "$patch_file" ]]; then
   status=$?
   expect_status 3 "the shipped patch applies to the real workflows (PENDING)"
 
-  if (cd "$tmp/patch-tree" && git apply .github/scripts/signing-environment-policy.patch); then
-    ok "the shipped patch applies cleanly to the real workflows"
+  out=$(python3 "$guard" --apply --root "$tmp/patch-tree" 2>&1)
+  status=$?
+  expect_status 0 "the shipped patch passes --apply validation and applies cleanly to the real workflows"
+  if [[ ! -e "$tmp/patch-tree/.github/scripts/signing-environment-policy.patch" ]]; then
+    ok "--apply removes the applied patch"
   else
     out=""
-    no "the shipped patch does not apply to the real workflows"
+    no "--apply leaves the applied patch behind"
   fi
-  rm -f "$tmp/patch-tree/.github/scripts/signing-environment-policy.patch"
   out=$(python3 "$guard" --tree --root "$tmp/patch-tree" 2>&1)
   status=$?
   expect_status 0 "applying the shipped patch satisfies --tree (hand-off completes CI)"
@@ -349,13 +351,76 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Wiring: a guard nobody runs is a guard nobody wires.
+# Untrusted hand-off patches: `.github/scripts/**` is pushable without
+# `workflows: write`, so a patch that carries a non-comment hunk (a permission,
+# trigger or secret-printing step) or touches another file must be refused,
+# never reported as PENDING, and --apply must leave the tree untouched.
 # ---------------------------------------------------------------------------
-if grep -Fq "check-environment-policy.py" "$all_sh"; then
-  ok "the guard is wired into scripts/preflight/all.sh"
+mkdir -p "$tmp/bad-root/.github/workflows" "$tmp/bad-root/.github/scripts"
+for name in ios-release.yml mac-release.yml mac-dev.yml; do
+  printf '# branch policy admits only `main` and `v*` tags (#1232)\n' \
+    > "$tmp/bad-root/.github/workflows/$name"
+done
+cat > "$tmp/bad-root/.github/scripts/signing-environment-policy.patch" <<'PATCH'
+--- a/.github/workflows/ios-release.yml
++++ b/.github/workflows/ios-release.yml
+@@ -1 +1,3 @@
+ # branch policy admits only `main` and `v*` tags (#1232)
++# must admit exactly branch `main`, branch `dev` and tag `v*`
++permissions: write-all
+PATCH
+out=$(python3 "$guard" --tree --root "$tmp/bad-root" 2>&1)
+status=$?
+expect_status 1 "--tree refuses a patch with a non-comment workflow hunk"
+expect_out "non-comment line" "the refusal names the non-comment line"
+if printf '%s' "$out" | grep -Fq "PENDING"; then
+  no "--tree reports a malicious patch as PENDING"
+else
+  ok "--tree never reports a malicious patch as PENDING"
+fi
+before=$(cat "$tmp/bad-root/.github/workflows/ios-release.yml")
+out=$(python3 "$guard" --apply --root "$tmp/bad-root" 2>&1)
+status=$?
+expect_status 1 "--apply refuses a patch with a non-comment workflow hunk"
+if [[ -f "$tmp/bad-root/.github/scripts/signing-environment-policy.patch" ]] &&
+  [[ "$(cat "$tmp/bad-root/.github/workflows/ios-release.yml")" == "$before" ]]; then
+  ok "--apply leaves the workflow and patch untouched on refusal"
 else
   out=""
-  no "the guard is not wired into scripts/preflight/all.sh"
+  no "--apply mutated the tree or removed the patch while refusing it"
+fi
+
+for name in ios-release.yml mac-release.yml mac-dev.yml; do
+  printf '# branch policy admits only `main` and `v*` tags (#1232)\n' \
+    > "$tmp/bad-root/.github/workflows/$name"
+done
+cat > "$tmp/bad-root/.github/scripts/signing-environment-policy.patch" <<'PATCH'
+--- a/.github/workflows/other.yml
++++ b/.github/workflows/other.yml
+@@ -1 +1 @@
+-# old
++# new
+PATCH
+out=$(python3 "$guard" --tree --root "$tmp/bad-root" 2>&1)
+status=$?
+expect_status 1 "--tree refuses a patch that touches a file outside the signing workflows"
+expect_out "other than the signing workflows" "the refusal names the out-of-scope target"
+
+# ---------------------------------------------------------------------------
+# Wiring: a guard nobody runs is a guard nobody wires.
+# ---------------------------------------------------------------------------
+if grep -Fq "check-environment-policy.py" "$all_sh" && \
+  grep -Fq "check-environment-policy.py --apply" "$all_sh"; then
+  ok "the guard is wired into scripts/preflight/all.sh and its remediation names --apply"
+else
+  out=""
+  no "the guard wiring or --apply remediation is missing from scripts/preflight/all.sh"
+fi
+if grep -Fq "check-environment-policy.py --apply" "$real_root/SECURITY.md"; then
+  ok "SECURITY.md names the validated --apply command"
+else
+  out=""
+  no "SECURITY.md does not name the validated --apply command"
 fi
 
 if (( failures > 0 )); then
