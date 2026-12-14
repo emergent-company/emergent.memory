@@ -137,10 +137,13 @@ python3 /tmp/check-environment-policy.py --apply --root .
 ```
 
 The same rule applies to the `ios-release-xcode-path.sh` hand-off: in the
-`workflows: write` lane run a copy extracted from the protected `main` branch
-(`git show origin/main:.github/scripts/ios-release-xcode-path.sh >
-/tmp/ios-release-xcode-path.sh && bash /tmp/ios-release-xcode-path.sh --apply
---root .`), never the branch-controlled script.
+`workflows: write` lane run a copy extracted from the protected `main` branch,
+never the branch-controlled script:
+
+```bash
+git show origin/main:.github/scripts/ios-release-xcode-path.sh > /tmp/ios-release-xcode-path.sh
+bash /tmp/ios-release-xcode-path.sh --apply --root .
+```
 
 Preflight treats that PENDING state as intentionally
 non-blocking — this lane cannot change `.github/workflows/**`, and failing

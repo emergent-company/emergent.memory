@@ -87,7 +87,15 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-root=${root:-$(cd "$(dirname "$script")/../.." && pwd)}
+if [ -z "$root" ]; then
+  root=$(cd "$(dirname "$script")/../.." && pwd)
+else
+  root_arg=$root
+  if ! root=$(cd "$root_arg" && pwd); then
+    echo "ERROR: --root '$root_arg' is not a directory" >&2
+    exit 2
+  fi
+fi
 workflow_rel=.github/workflows/ios-release.yml
 patch_rel=.github/scripts/ios-release-xcode-path.patch
 
@@ -318,6 +326,35 @@ EOF
   grep -Fq -- 'origin/main:.github/scripts/ios-release-xcode-path.sh' "$scratch/pending.out" &&
     grep -Fq -- '/tmp/ios-release-xcode-path.sh --apply --root .' "$scratch/pending.out" || {
     echo "self-test FAIL: the pending hand-off does not name the trusted-copy --apply command" >&2
+    exit 1
+  }
+
+  # The trusted-copy remediation runs the script from /tmp with `--root .`
+  # from inside the repo, so a relative --root must work for PENDING and --apply.
+  relative=$scratch/relative
+  mkdir -p "$relative/.github/workflows" "$relative/.github/scripts"
+  cp "$root/$workflow_rel" "$relative/$workflow_rel"
+  cp "$root/$patch_rel" "$relative/$patch_rel"
+  rc=0
+  (cd "$relative" && bash "$script" --root . >"$scratch/relative-pending.out" 2>&1) || rc=$?
+  if [ "$rc" -ne 3 ]; then
+    echo "self-test FAIL: relative --root . PENDING exited $rc, want 3" >&2
+    cat "$scratch/relative-pending.out" >&2
+    exit 1
+  fi
+  rc=0
+  (cd "$relative" && bash "$script" --apply --root . >"$scratch/relative-apply.out" 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "self-test FAIL: relative --root . --apply exited $rc, want 0" >&2
+    cat "$scratch/relative-apply.out" >&2
+    exit 1
+  fi
+  [ ! -f "$relative/$patch_rel" ] || {
+    echo "self-test FAIL: relative --root . --apply left $patch_rel behind" >&2
+    exit 1
+  }
+  ! grep -Fq 'Xcode_27' "$relative/$workflow_rel" || {
+    echo "self-test FAIL: relative --root . --apply left the versioned example" >&2
     exit 1
   }
 
