@@ -135,12 +135,21 @@ Install the built-in Memory skills from the embedded catalog into `.agents/skill
 
 Memory skills are instruction files that teach AI agents (Claude, GPT-4, etc.) how to use the Memory CLI and platform. By default, only skills with the `memory-` prefix are installed.
 
+This is not the only install path. The same eleven skills are published through
+the Memory host (`npx skills add api.memory.emergent-company.ai --skill 'memory-*' -g`)
+and the Claude Code plugin marketplace
+(`/plugin marketplace add emergent-company/emergent.memory`); both avoid cloning
+the monorepo. See [Install skills in your agent](/user-guide/agent-skills/) for
+the full comparison and the global/project scope rules.
+
 **Flags**
 
 | Flag | Description |
 |---|---|
 | `--dir <path>` | Target directory (default: `.agents/skills` relative to cwd) |
 | `--force` | Overwrite existing skill directories |
+| `--global` | Also install into every known global agent skill directory that already exists on disk (including `~/.agents/skills`, `~/.claude/skills` and `~/.opencode/skills`) |
+| `--prune` | Remove stale `memory-*` skill directories not present in the catalog |
 
 **Examples**
 
@@ -153,6 +162,9 @@ memory install-memory-skills --dir ./my-agent/skills
 
 # Re-install / update all skills, overwriting existing ones
 memory install-memory-skills --force
+
+# Also install into existing global agent dirs, including ~/.agents/skills
+memory install-memory-skills --global
 ```
 
 Existing skill directories are skipped by default. Use `--force` to update them to the latest embedded versions.

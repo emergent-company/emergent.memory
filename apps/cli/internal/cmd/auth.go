@@ -140,40 +140,60 @@ func fetchAuthMe(serverURL, accessToken string) (*tokenInfoResponse, error) {
 type issuerResponse struct {
 	Issuer     string `json:"issuer"`
 	Standalone bool   `json:"standalone"`
+	// CLIClientID is the OAuth client ID of the server's own memory-cli
+	// application. Self-hosted servers publish theirs so the CLI does not have
+	// to be told MEMORY_OAUTH_CLIENT_ID; empty means "not published".
+	CLIClientID string `json:"cli_client_id,omitempty"`
 }
 
-// fetchIssuer calls GET /api/auth/issuer on the API server and returns the
-// OIDC issuer URL to use for DiscoverOIDC. Returns an error if the server is
-// in standalone mode (no Zitadel) or if the endpoint is unreachable.
-func fetchIssuer(serverURL string) (string, error) {
+// fetchIssuerInfo calls GET /api/auth/issuer on the API server and returns the
+// OIDC issuer URL to use for DiscoverOIDC plus the CLI OAuth client ID the
+// server publishes (empty when it does not know one). Returns an error if the
+// server is in standalone mode (no Zitadel) or if the endpoint is unreachable.
+func fetchIssuerInfo(serverURL string) (*issuerResponse, error) {
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Get(serverURL + "/api/auth/issuer")
 	if err != nil {
-		return "", fmt.Errorf("could not reach server at %s: %w", serverURL, err)
+		return nil, fmt.Errorf("could not reach server at %s: %w", serverURL, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("server returned status %d for /api/auth/issuer", resp.StatusCode)
+		return nil, fmt.Errorf("server returned status %d for /api/auth/issuer", resp.StatusCode)
 	}
 
 	var info issuerResponse
 	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
-		return "", fmt.Errorf("failed to parse issuer response: %w", err)
+		return nil, fmt.Errorf("failed to parse issuer response: %w", err)
 	}
 
 	if info.Standalone {
-		return "", fmt.Errorf(
+		return nil, fmt.Errorf(
 			"this server is running in standalone mode and does not support OAuth authentication.\n" +
 				"Use an API key instead: memory config set-api-key <key>",
 		)
 	}
 
 	if info.Issuer == "" {
-		return "", fmt.Errorf("server did not return an OIDC issuer URL")
+		return nil, fmt.Errorf("server did not return an OIDC issuer URL")
 	}
 
-	return info.Issuer, nil
+	return &info, nil
+}
+
+// oauthClientIDHint explains how to fix an unknown-client rejection from the
+// device authorization endpoint. A self-hosted Zitadel whose memory-cli app
+// was never imported into this CLI answers invalid_client; the variable named
+// here is the override that fixes it.
+func oauthClientIDHint(serverPublished string) string {
+	if serverPublished == "" {
+		return "This server did not publish a CLI OAuth client id at /api/auth/issuer.\n" +
+			"If it uses its own Zitadel, set MEMORY_OAUTH_CLIENT_ID to the client id of its\n" +
+			"memory-cli application, or configure the server with ZITADEL_CLI_CLIENT_ID to\n" +
+			"publish it."
+	}
+	return "If this server uses its own Zitadel, set MEMORY_OAUTH_CLIENT_ID to the client id\n" +
+		"of its memory-cli application to override the server-published client id."
 }
 
 var loginCmd = &cobra.Command{
@@ -194,10 +214,11 @@ If this server is running in standalone mode, use an API key instead:
 // returns the resulting credentials. It does NOT save credentials to disk —
 // callers decide where (and whether) to persist them.
 func performLogin(targetServerURL string) (*auth.Credentials, error) {
-	issuerURL, err := fetchIssuer(targetServerURL)
+	issuerInfo, err := fetchIssuerInfo(targetServerURL)
 	if err != nil {
 		return nil, fmt.Errorf("login is not available: %w", err)
 	}
+	issuerURL := issuerInfo.Issuer
 
 	oidcConfig, err := auth.DiscoverOIDC(issuerURL)
 	if err != nil {
@@ -209,9 +230,14 @@ func performLogin(targetServerURL string) (*auth.Credentials, error) {
 		)
 	}
 
-	deviceResp, err := auth.RequestDeviceCode(oidcConfig, oidcClientID, []string{"openid", "profile", "email", "offline_access"})
+	// Prefer the client id the server publishes (its own Zitadel's memory-cli
+	// app) over the hosted default, so `memory login --server <self-hosted>`
+	// works without exporting MEMORY_OAUTH_CLIENT_ID.
+	clientID := auth.ResolveOAuthClientID(issuerInfo.CLIClientID)
+
+	deviceResp, err := auth.RequestDeviceCode(oidcConfig, clientID, []string{"openid", "profile", "email", "offline_access"})
 	if err != nil {
-		return nil, fmt.Errorf("failed to request device code: %w", err)
+		return nil, fmt.Errorf("failed to request device code: %w\n\n%s", err, oauthClientIDHint(issuerInfo.CLIClientID))
 	}
 
 	// Display the user code prominently.
@@ -243,7 +269,7 @@ func performLogin(targetServerURL string) (*auth.Credentials, error) {
 	}
 	pollCh := make(chan pollResult, 1)
 	go func() {
-		resp, err := pollWithSpinner(oidcConfig, deviceResp, oidcClientID)
+		resp, err := pollWithSpinner(oidcConfig, deviceResp, clientID)
 		pollCh <- pollResult{resp, err}
 	}()
 
@@ -276,6 +302,7 @@ func performLogin(targetServerURL string) (*auth.Credentials, error) {
 		RefreshToken: tokenResp.RefreshToken,
 		ExpiresAt:    expiresAt,
 		IssuerURL:    issuerURL,
+		ClientID:     clientID,
 	}
 	if userInfo != nil && userInfo.Email != "" {
 		creds.UserEmail = userInfo.Email
@@ -470,7 +497,7 @@ func runStatus(cmd *cobra.Command, args []string) error {
 		fmt.Printf("  Issuer:      %s\n", creds.IssuerURL)
 	}
 	if creds.IsExpired() {
-		oauthClientID := auth.OAuthClientID()
+		oauthClientID := creds.OAuthClientID()
 		refreshed := false
 		if creds.RefreshToken != "" && creds.IssuerURL != "" {
 			if oidcConfig, err := auth.DiscoverOIDC(creds.IssuerURL); err == nil {
@@ -1397,9 +1424,6 @@ removing all locally stored authentication state.`,
 
 var logoutCmd = newLogoutCmd()
 
-// oidcClientID is the OAuth client ID used for device flow authentication.
-var oidcClientID = auth.OAuthClientID()
-
 func runLogout(cmd *cobra.Command, args []string) error {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
@@ -1419,7 +1443,7 @@ func runLogout(cmd *cobra.Command, args []string) error {
 			fmt.Fprintf(os.Stderr, "Warning: could not load credentials for revocation: %v\n", loadErr)
 		} else {
 			// Attempt server-side token revocation (best-effort)
-			warnings := auth.RevokeCredentials(creds, oidcClientID)
+			warnings := auth.RevokeCredentials(creds, creds.OAuthClientID())
 			for _, w := range warnings {
 				fmt.Fprintf(os.Stderr, "Warning: %s\n", w)
 			}

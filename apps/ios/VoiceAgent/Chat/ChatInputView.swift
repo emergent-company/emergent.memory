@@ -198,6 +198,7 @@ struct ChatInputView: View {
         .foregroundStyle(.fg1)
         #endif
         .padding()
+        .accessibilityIdentifier(ChatAccessibility.composer)
     }
 
     /// ⌘↩ always stages the message, even when the composer is idle: the
@@ -232,6 +233,7 @@ struct ChatInputView: View {
         #endif
             .accessibilityLabel("chat.send")
             .accessibilityHint("chat.send.hint")
+            .accessibilityIdentifier(ChatAccessibility.send)
     }
 
     /// Stop/interrupt while a reply is in flight. The activity store is settled
@@ -272,10 +274,6 @@ struct ChatInputView: View {
             return true
         }
         return onStop == nil && store.isGeneratingReply
-    }
-
-    private var isSendDisabled: Bool {
-        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Send follows the turn state: a running turn stages the text, an idle one
@@ -337,10 +335,14 @@ struct ChatInputView: View {
     }
 }
 
-/// Dictation wiring lives outside the composer's body so the `ChatInputView`
-/// declaration stays under the `type_body_length` budget. It reads the
-/// composer's private transport/state members, which a same-file extension may.
+/// State helpers and dictation wiring live outside the composer's body so the
+/// `ChatInputView` declaration stays under the `type_body_length` budget; they
+/// read the composer's private members, which a same-file extension may.
 extension ChatInputView {
+    private var isSendDisabled: Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// Dictation is offered only on a text turn: a text transport stages a
     /// queue (`onEnqueue`) and cancels a run (`onStop`); a voice surface leaves
     /// both nil because the room already holds the microphone.

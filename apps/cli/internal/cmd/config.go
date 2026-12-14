@@ -35,6 +35,9 @@ setting was saved. Use this to point the CLI at a different server environment
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			serverURL := args[0]
+			if path := configFilePath(cmd); path != "" {
+				configPath = path
+			}
 			if configPath == "" {
 				configPath = config.DiscoverPath("")
 			}
@@ -76,6 +79,9 @@ the setting was saved.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			email := args[0]
+			if path := configFilePath(cmd); path != "" {
+				configPath = path
+			}
 			if configPath == "" {
 				configPath = config.DiscoverPath("")
 			}
@@ -120,6 +126,9 @@ Secrets are masked to the first and last 4 characters when they are long
 enough for that to leave the rest unknown; shorter values print as a fixed
 placeholder instead.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if path := configFilePath(cmd); path != "" {
+				configPath = path
+			}
 			if configPath == "" {
 				configPath = config.DiscoverPath("")
 			}
@@ -311,6 +320,9 @@ does not land in terminal scrollback or tee'd CI logs. Non-secret values
 			key := strings.ToLower(args[0])
 			value := args[1]
 
+			if path := configFilePath(cmd); path != "" {
+				configPath = path
+			}
 			if configPath == "" {
 				configPath = config.DiscoverPath("")
 			}

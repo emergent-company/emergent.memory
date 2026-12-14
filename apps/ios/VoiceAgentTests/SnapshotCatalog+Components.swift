@@ -26,6 +26,7 @@ func componentSnapshots() -> [SnapshotEntry] {
         chatStreamingSnapshot(),
         chatInterruptedSnapshot(),
         sessionRowsSnapshot(),
+        sessionSubChatRowsSnapshot(),
         agentRowsSnapshot(),
         agentRowsLargeTextSnapshot(),
     ]
@@ -208,6 +209,45 @@ private func sessionRowsSnapshot() -> SnapshotEntry {
     )
 }
 
+/// A parent conversation with its two sub-chats open: the mockup's `.childrow`
+/// pair, each on the compact tile with its numeral badge in the corner.
+@MainActor
+private func sessionSubChatRowsSnapshot() -> SnapshotEntry {
+    SnapshotEntry(
+        id: "sessions/subchat-rows",
+        screen: "sessions",
+        state: "subchat-rows",
+        colorScheme: .dark,
+        build: {
+            page {
+                VStack(alignment: .leading, spacing: 0) {
+                    ChatRow(summary: doneSessionRow(), agent: memoryAgentFixture(), agentName: "Memory")
+                    DisclosureGroup(isExpanded: .constant(true)) {
+                        ChatRow(
+                            summary: subChatRow(room: "room-child-1", title: "Pull the composer metrics"),
+                            agent: memoryAgentFixture(),
+                            agentName: "Memory",
+                            subChatIndex: 1
+                        )
+                        .padding(.leading, 3 * .grid)
+                        ChatRow(
+                            summary: subChatRow(room: "room-child-2", title: "Recheck the schedule"),
+                            agent: memoryAgentFixture(),
+                            agentName: "Memory",
+                            subChatIndex: 2
+                        )
+                        .padding(.leading, 3 * .grid)
+                    } label: {
+                        Text("chats.subchats.count \(2)")
+                            .font(MemoryFont.meta)
+                            .foregroundStyle(.fg3)
+                    }
+                }
+            }
+        }
+    )
+}
+
 /// A running manual chat: live dot, working badge, no end time.
 private func liveSessionRow() -> SessionSummary {
     SessionSummary(
@@ -222,6 +262,23 @@ private func liveSessionRow() -> SessionSummary {
         title: nil,
         parentConversationID: nil,
         bucket: "running"
+    )
+}
+
+/// A sub-chat nested under a parent: the compact-tile fixture.
+private func subChatRow(room: String, title: String) -> SessionSummary {
+    SessionSummary(
+        room: room,
+        origin: "manual",
+        startedAt: "10:12:00.000",
+        endedAt: nil,
+        turns: 2,
+        toolCalls: 0,
+        preview: title,
+        agentDefinitionID: "agent-1",
+        title: title,
+        parentConversationID: "room-done",
+        bucket: "done"
     )
 }
 

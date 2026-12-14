@@ -54,3 +54,16 @@ func TestReviewGateBaseSHA(t *testing.T) {
 	require.Empty(t, reviewGateBaseSHA(map[string]any{"base_sha": 42}))
 	require.Equal(t, "abc", reviewGateBaseSHA(map[string]any{"base_sha": "  abc  "}))
 }
+
+// TestReviewSubjectNumber pins the pull request number parsed from a canonical
+// review subject ref, the identity a push delivery has to reconstruct to
+// materialize review lanes for an invalidated ancestry-only head (#1929).
+func TestReviewSubjectNumber(t *testing.T) {
+	require.Equal(t, 7, reviewSubjectNumber("owner/repo#7"))
+	require.Equal(t, 1234, reviewSubjectNumber("owner/repo.v2#1234"))
+	require.Zero(t, reviewSubjectNumber("owner/repo"))
+	require.Zero(t, reviewSubjectNumber("owner/repo#"))
+	require.Zero(t, reviewSubjectNumber("owner/repo#nope"))
+	require.Zero(t, reviewSubjectNumber("owner/repo#0"))
+	require.Zero(t, reviewSubjectNumber(""))
+}

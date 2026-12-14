@@ -374,3 +374,70 @@ curl -X PATCH https://api.example.com/api/admin/sandbox-images/<id> \
 curl -X DELETE https://api.example.com/api/admin/sandbox-images/<id> \
   -H "Authorization: Bearer <token>"
 ```
+
+---
+
+## Plan entitlements and sandbox gating (cloud)
+
+In cloud deployments, provisioning an agent sandbox requires an organization
+entitlement. The gate lives in `apps/server/domain/entitlements` and is checked
+by the sandbox auto-provisioner before any provider call and by every agent-run
+start surface before a run row is created. The source of truth is the
+`kb.org_entitlements` table (migration `00362_org_entitlements.sql`): one row
+per organization with a `plan`, per-feature overrides in `features`, a `source`,
+and an optional operator `note`.
+
+Resolution rules, in order:
+
+1. **Deployment kill switch wins.** With `ENABLE_AGENT_SANDBOXES=false`, agent
+   sandboxes are unavailable regardless of plan or standalone mode.
+2. **Self-hosted is never plan-gated.** With `STANDALONE_MODE=true`, the
+   entitlement lookup is skipped and agent sandboxes are allowed.
+3. **Cloud fails closed.** A missing row resolves to the `free` plan with no
+   features. A paid plan (any plan name other than `free`) grants agent
+   sandboxes; an explicit `features.agent_sandboxes` boolean overrides the plan
+   in either direction. If the lookup itself fails, provisioning is refused with
+   a 503 `service_unavailable` instead of allowing the run.
+
+When an organization is not entitled, starting or creating a sandboxed agent run
+returns HTTP 402 with code `plan_required`, a message naming the paid-plan
+requirement, and details `{feature: "agent_sandboxes", requiredPlan: "paid",
+currentPlan, upgradeUrl}`. The deployment-wide upgrade path is configured with
+`BILLING_UPGRADE_URL` (default `https://emergent-company.ai/pricing`), and the
+agent sandbox page and schedule Run now controls show the requirement and link
+to it instead of failing opaquely.
+
+### Grandfathering and operator grants
+
+The migration backfills every existing organization with a grandfathered row:
+`plan=free`, `features={"agent_sandboxes": true}`, `source=grandfathered`. That
+keeps tenants that already used sandboxes running across the plan-gate cutover
+without claiming they are on a paid plan, and `ON CONFLICT DO NOTHING` means it
+never overwrites an operator's existing row.
+
+New auto-provisioned cloud organizations are recorded explicitly as
+`plan=free` with no feature overrides (`source=signup`), so their agent
+sandboxes stay disabled until a paid plan or an operator grant enables them.
+
+Operators can inspect and grant an entitlement through the superadmin API:
+
+```bash
+# Inspect the resolved status (plan, source, sandboxEnabled, upgradeUrl):
+curl https://api.example.com/api/superadmin/organizations/<org-id>/entitlement \
+  -H "Authorization: Bearer <superadmin-token>"
+
+# Grant agent sandboxes directly (operator override), with a note:
+curl -X PUT https://api.example.com/api/superadmin/organizations/<org-id>/entitlement \
+  -H "Authorization: Bearer <superadmin-token>" \
+  -H "Content-Type: application/json" \
+  -d '{"agentSandboxes": true, "note": "support grant"}'
+
+# Or record a paid plan (grants all paid features):
+curl -X PUT https://api.example.com/api/superadmin/organizations/<org-id>/entitlement \
+  -H "Authorization: Bearer <superadmin-token>" \
+  -H "Content-Type: application/json" \
+  -d '{"plan": "paid"}'
+```
+
+Project members can read the resolved status without superadmin access at
+`GET /api/projects/{projectId}/entitlements`.

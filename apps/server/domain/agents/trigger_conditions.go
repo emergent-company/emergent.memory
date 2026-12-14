@@ -185,6 +185,21 @@ func RegisteredTriggerCheckNames() []string {
 	return names
 }
 
+// RegisteredWorkSourceNames returns the registered pending-work source names,
+// sorted. It is the work-source sibling of RegisteredTriggerCheckNames: the
+// trigger-metadata read endpoint and write-time error messages both enumerate
+// the one registry, so neither can drift from what RegisterWorkSource stored.
+func RegisteredWorkSourceNames() []string {
+	workSourcesMu.RLock()
+	defer workSourcesMu.RUnlock()
+	names := make([]string, 0, len(workSources))
+	for name := range workSources {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 // RegisterWorkSource adds a named pending-work counter. Duplicate registration
 // panics for the same reason as RegisterTriggerCheck.
 func RegisterWorkSource(name string, counter WorkSourceCounter) {

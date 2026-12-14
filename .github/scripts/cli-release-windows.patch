@@ -1,0 +1,63 @@
+diff --git a/.github/workflows/cli-release.yml b/.github/workflows/cli-release.yml
+index 52bde59..ff13a13 100644
+--- a/.github/workflows/cli-release.yml
++++ b/.github/workflows/cli-release.yml
+@@ -33,6 +33,11 @@ jobs:
+             goarch: amd64
+           - goos: darwin
+             goarch: arm64
++          # Windows (built and archived on the Linux runner; see Create archive)
++          - goos: windows
++            goarch: amd64
++          - goos: windows
++            goarch: arm64
+     steps:
+       - name: Checkout
+         uses: actions/checkout@v4
+@@ -92,8 +97,25 @@ jobs:
+ 
+       - name: Create archive
+         working-directory: apps/cli/dist
++        shell: bash
++        env:
++          GOOS: ${{ matrix.goos }}
++          GOARCH: ${{ matrix.goarch }}
+         run: |
+-          tar czf memory-cli-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz memory-cli-${{ matrix.goos }}-${{ matrix.goarch }}
++          if [ "${GOOS}" = "windows" ]; then
++            # Windows users get a .zip (the README, deploy/install-cli.sh and
++            # deploy/self-hosted/install-online.sh all unzip it). The build
++            # runner is Linux and may not ship `zip`, so use python3's stdlib.
++            python3 - "${GOOS}" "${GOARCH}" <<'PY'
++          import sys, zipfile
++          goos, goarch = sys.argv[1], sys.argv[2]
++          name = f"memory-cli-{goos}-{goarch}"
++          with zipfile.ZipFile(f"{name}.zip", "w", zipfile.ZIP_DEFLATED) as z:
++              z.write(f"{name}.exe", f"{name}.exe")
++          PY
++          else
++            tar czf memory-cli-${GOOS}-${GOARCH}.tar.gz memory-cli-${GOOS}-${GOARCH}
++          fi
+ 
+       - name: Upload release artifact
+         uses: actions/upload-artifact@v4
+@@ -237,6 +259,8 @@ jobs:
+           | Linux | amd64 | [memory-cli-linux-amd64.tar.gz](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/memory-cli-linux-amd64.tar.gz) |
+           | macOS | Apple Silicon | [memory-cli-darwin-arm64.tar.gz](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/memory-cli-darwin-arm64.tar.gz) |
+           | macOS | Intel | [memory-cli-darwin-amd64.tar.gz](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/memory-cli-darwin-amd64.tar.gz) |
++          | Windows | amd64 | [memory-cli-windows-amd64.zip](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/memory-cli-windows-amd64.zip) |
++          | Windows | arm64 | [memory-cli-windows-arm64.zip](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/memory-cli-windows-arm64.zip) |
+ 
+           Verify downloads: `sha256sum -c checksums.txt`
+ 
+@@ -303,7 +327,9 @@ jobs:
+           for asset in \
+             memory-cli-linux-amd64.tar.gz \
+             memory-cli-darwin-amd64.tar.gz \
+-            memory-cli-darwin-arm64.tar.gz; do
++            memory-cli-darwin-arm64.tar.gz \
++            memory-cli-windows-amd64.zip \
++            memory-cli-windows-arm64.zip; do
+             if ! printf '%s\n' "${ASSETS}" | grep -qx "${asset}"; then
+               echo "::error::missing expected asset: ${asset}"
+               missing=1

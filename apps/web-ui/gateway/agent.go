@@ -241,6 +241,7 @@ type agentSessionsData struct {
 type agentSandboxData struct {
 	Agent           *AgentDefinition
 	Config          *AgentSandboxConfig
+	Entitlement     *SandboxEntitlement
 	Providers       []SandboxProvider
 	Images          []SandboxImage
 	ProviderListErr bool // provider list fetch failed; availability is unknown
@@ -2199,6 +2200,13 @@ func (s *Server) uiAgentSandbox(c echo.Context) error {
 	}
 	data.Config = cfg
 
+	ent, err := s.memory.GetSandboxEntitlement(ctx)
+	if err != nil {
+		captureError(err)
+	} else {
+		data.Entitlement = ent
+	}
+
 	providers, err := s.memory.ListSandboxProviders(ctx)
 	if err != nil {
 		captureError(err)
@@ -2235,6 +2243,17 @@ func (s *Server) uiAgentSandboxUpdate(c echo.Context) error {
 	cfg, err := mergeSandboxForm(existing, form)
 	if err != nil {
 		return redirectWithError(c, redirect, err)
+	}
+	if cfg.Enabled {
+		ent, entErr := s.memory.GetSandboxEntitlement(ctx)
+		if entErr != nil {
+			// Fail closed on an unverifiable entitlement: do not persist an
+			// enabled sandbox the tenant may not be able to run.
+			return redirectWithError(c, redirect, fmt.Errorf("could not verify your plan entitlement; try again shortly"))
+		}
+		if ent != nil && !ent.SandboxEnabled {
+			return redirectWithError(c, redirect, fmt.Errorf("%s", sandboxPlanRequirementMessage(ent)))
+		}
 	}
 	if _, err := s.memory.SetAgentSandboxConfig(ctx, id, cfg); err != nil {
 		return redirectWithError(c, redirect, err)
@@ -2333,6 +2352,37 @@ func mergeSandboxForm(existing *AgentSandboxConfig, form url.Values) (*AgentSand
 }
 
 // --- sandbox form helpers (used by AgentSandboxPage) ---
+
+// sandboxPlanRequirementText is the explanation shown wherever a sandboxed
+// control is unavailable on the organization's current plan.
+func sandboxPlanRequirementText() string {
+	return "Agent sandboxes require a paid plan. Upgrade your organization's plan or ask an operator to grant sandbox access."
+}
+
+// sandboxPlanRequirementMessage includes the configured upgrade path when one
+// is present, for flash/redirect copy that cannot carry a separate link.
+func sandboxPlanRequirementMessage(ent *SandboxEntitlement) string {
+	msg := sandboxPlanRequirementText()
+	if ent != nil && ent.UpgradeURL != "" {
+		msg += " Upgrade: " + ent.UpgradeURL
+	}
+	return msg
+}
+
+// sandboxEntitled reports whether the UI should allow sandbox controls. A nil
+// entitlement means the status could not be loaded; the backend still enforces
+// the entitlement, so the UI does not invent a block on unknown status.
+func sandboxEntitled(ent *SandboxEntitlement) bool {
+	return ent == nil || ent.SandboxEnabled
+}
+
+// sandboxUpgradeURL returns the configured plan upgrade URL, if any.
+func sandboxUpgradeURL(ent *SandboxEntitlement) string {
+	if ent == nil {
+		return ""
+	}
+	return ent.UpgradeURL
+}
 
 // sandboxConfigEnabled reports whether the sandbox is enabled.
 func sandboxConfigEnabled(cfg *AgentSandboxConfig) bool {

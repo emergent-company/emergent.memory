@@ -19,6 +19,54 @@ enum AgentTileMetrics {
     static let borderOpacity: Double = 0.15
     /// `.av.tint .gi` is 19px inside a 36pt tile (the web's glyph is 18).
     static let glyphRatio: CGFloat = 19.0 / 36.0
+
+    /// The mockup's child row (`.childrow .av`, the nested sub-chat under its
+    /// parent): the same identity tile at 28pt (7 grid units), a 9pt radius and
+    /// a 15pt glyph.
+    static let childSide: CGFloat = 7 * .grid
+    static let childCornerRatio: CGFloat = 9.0 / 28.0
+    static let childGlyphRatio: CGFloat = 15.0 / 28.0
+
+    /// `.av.badge .n`: a primary pill at least 13pt wide, overhanging the
+    /// tile's bottom-trailing corner by 4pt and ringed with the page surface so
+    /// it reads as the tile's badge rather than a mark beside it.
+    static let badgeMinWidth: CGFloat = 13
+    static let badgeOverhang: CGFloat = 1 * .grid
+    static let badgeRing: CGFloat = 2
+}
+
+/// The two drawn sizes of the identity mark: the row/picker tile, and the
+/// compact variant a nested sub-chat row wears under its parent's disclosure.
+///
+/// A style rather than a caller-supplied size, because the two variants differ
+/// in more than one number: the mockup's child tile is 28pt with a 9pt radius
+/// and a 15pt glyph, which is not the row tile's ratios at 28 (they would give
+/// 8.56 and 14.78). Dynamic Type still scales both, through the view's
+/// `@ScaledMetric` multiplier.
+enum AgentTileStyle {
+    case row
+    case child
+
+    var side: CGFloat {
+        switch self {
+        case .row: AgentTileMetrics.side
+        case .child: AgentTileMetrics.childSide
+        }
+    }
+
+    var cornerRatio: CGFloat {
+        switch self {
+        case .row: AgentTileMetrics.cornerRatio
+        case .child: AgentTileMetrics.childCornerRatio
+        }
+    }
+
+    var glyphRatio: CGFloat {
+        switch self {
+        case .row: AgentTileMetrics.glyphRatio
+        case .child: AgentTileMetrics.childGlyphRatio
+        }
+    }
 }
 
 /// The agent's identity tile: the web UI's `agentIconTile` recipe — the declared
@@ -31,30 +79,70 @@ enum AgentTileMetrics {
 /// default agent did not read as the web's bot at all; see ``IconGlyph``.
 ///
 /// Drawn at 36pt with an 11pt radius, the avatar slot both the agent picker's
-/// rows and the chats rows lead with (`agents.html`, `chats.html`). Grows with
-/// Dynamic Type so the glyph never outgrows its plate.
+/// rows and the chats rows lead with (`agents.html`, `chats.html`). A sub-chat
+/// row nested under its parent passes `.child` for the mockup's 28pt variant.
+/// Both grow with Dynamic Type so the glyph never outgrows its plate.
 struct AgentIconTile: View {
     /// Lucide icon name from the agent's `uiConfig` (nil/empty → bot head).
     let icon: String?
     /// CSS colour from the agent's `uiConfig` (nil/undeclared → accent).
     let color: String?
+    /// Which variant of the mark to draw. Row (36pt) unless a nested sub-chat
+    /// row asks for the compact one.
+    var style: AgentTileStyle = .row
 
-    @ScaledMetric(relativeTo: .body) private var side: CGFloat = AgentTileMetrics.side
+    /// One multiplier for every dimension, so the radius and the glyph keep
+    /// their ratio to the side at any Dynamic Type size.
+    @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+
+    private var side: CGFloat {
+        style.side * scale
+    }
 
     var body: some View {
         let tint = ObjectTypeAppearance.color(css: color ?? "") ?? .fgAccent
         ZStack {
-            RoundedRectangle(cornerRadius: side * AgentTileMetrics.cornerRatio)
+            RoundedRectangle(cornerRadius: side * style.cornerRatio)
                 .fill(tint.opacity(AgentTileMetrics.fillOpacity))
-            RoundedRectangle(cornerRadius: side * AgentTileMetrics.cornerRatio)
+            RoundedRectangle(cornerRadius: side * style.cornerRatio)
                 .strokeBorder(tint.opacity(AgentTileMetrics.borderOpacity), lineWidth: 1)
             IconGlyphView(
                 glyph: IconGlyph.resolve(icon: icon, fallback: .botHead),
                 tint: tint,
-                box: side * AgentTileMetrics.glyphRatio
+                box: side * style.glyphRatio
             )
         }
         .frame(width: side, height: side)
         .accessibilityHidden(true)
+    }
+}
+
+/// The numeral a nested sub-chat row wears in its tile's corner: the mockup's
+/// `.av.badge .n`, a primary pill carrying the child's 1-based position in the
+/// parent's order.
+///
+/// The pill is ringed with `bg1` (the page surface the chats list draws on), as
+/// the mockup rings it with `var(--surface-page)`: the ring cuts the 2pt of tile
+/// it covers, so the badge sits on the tile instead of blending into its tint.
+struct SubChatNumeralBadge: View {
+    /// The child's 1-based position under its parent.
+    let index: Int
+
+    /// The pill's minimum side and the numeral size both follow the caption
+    /// scale, so a large-text user does not get a 13pt badge on a 40pt tile.
+    @ScaledMetric(relativeTo: .caption2) private var minWidth: CGFloat = AgentTileMetrics.badgeMinWidth
+    @ScaledMetric(relativeTo: .caption2) private var numeralSize: CGFloat = 9
+
+    var body: some View {
+        Text(verbatim: "\(index)")
+            .font(.system(size: numeralSize, weight: .bold))
+            .foregroundStyle(.fgOnPrimary)
+            .lineLimit(1)
+            .padding(.horizontal, 1 * .grid)
+            .frame(minWidth: minWidth, minHeight: minWidth)
+            .background(.fgAccent, in: Capsule())
+            .padding(AgentTileMetrics.badgeRing)
+            .background(.bg1, in: Capsule())
+            .accessibilityHidden(true)
     }
 }

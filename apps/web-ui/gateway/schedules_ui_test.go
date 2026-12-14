@@ -34,7 +34,7 @@ func TestRenderSchedulesPage(t *testing.T) {
 		},
 	}
 
-	html := renderHTML(t, SchedulesPage(schedules, nil, nil, "", nil))
+	html := renderHTML(t, SchedulesPage(schedules, nil, nil, "", nil, nil))
 	for _, want := range []string{
 		"Daily briefing", "Nightly cleanup",
 		"0 8 * * *", "0 2 * * *",
@@ -109,7 +109,7 @@ func TestRenderScheduleDetailPageError(t *testing.T) {
 }
 
 func TestRenderSchedulesPageEmpty(t *testing.T) {
-	html := renderHTML(t, SchedulesPage(nil, nil, nil, "", nil))
+	html := renderHTML(t, SchedulesPage(nil, nil, nil, "", nil, nil))
 	if !strings.Contains(html, "No schedules yet") {
 		t.Error("empty state missing")
 	}
@@ -117,7 +117,7 @@ func TestRenderSchedulesPageEmpty(t *testing.T) {
 		t.Error("empty state must not render rows")
 	}
 	// a failed list fetch renders the whole-page error, not the empty state
-	htmlErr := renderHTML(t, SchedulesPage(nil, nil, errTest, "", nil))
+	htmlErr := renderHTML(t, SchedulesPage(nil, nil, errTest, "", nil, nil))
 	if !strings.Contains(htmlErr, "Failed to load schedules") {
 		t.Error("load error state missing")
 	}
@@ -125,7 +125,7 @@ func TestRenderSchedulesPageEmpty(t *testing.T) {
 
 func TestRenderSchedulesNewPage(t *testing.T) {
 	defs := []AgentDefinitionSummary{{ID: "def-1", Name: "memory"}, {ID: "def-2", Name: "diane"}}
-	html := renderHTML(t, SchedulesNewPage(defs, nil))
+	html := renderHTML(t, SchedulesNewPage(defs, nil, nil))
 	for _, want := range []string{
 		`action="/schedules"`,
 		`name="name"`,
@@ -465,5 +465,82 @@ func TestScheduleRunTitleHumanizesStatus(t *testing.T) {
 	body := renderHTML(t, scheduleRunsSection([]ScheduledAgentRun{{ID: "run-1", Status: "input-required", StartedAt: "2026-08-26T10:00:00Z"}}))
 	if strings.Contains(body, ">input-required<") || !strings.Contains(body, "needs input") {
 		t.Errorf("schedule run badge leaked raw status:\n%s", body)
+	}
+}
+
+func TestRenderSchedulesPage_SandboxPlanRequirement(t *testing.T) {
+	defID := "def-sbx"
+	ent := &SandboxEntitlement{
+		Plan:           "free",
+		SandboxEnabled: false,
+		RequiredPlan:   "paid",
+		UpgradeURL:     "https://upgrade.test/pricing",
+		Reason:         "plan_required",
+	}
+	schedules := []ScheduledAgent{{
+		ID:                "a1",
+		Name:              "Sandboxed job",
+		CronSchedule:      "0 8 * * *",
+		Enabled:           true,
+		TriggerType:       "schedule",
+		AgentDefinitionID: &defID,
+	}}
+	defs := []AgentDefinitionSummary{{ID: defID, Name: "codex", SandboxEnabled: true}}
+	html := renderHTML(t, SchedulesPage(schedules, defs, nil, "", nil, ent))
+
+	for _, want := range []string{
+		"Agent sandboxes require a paid plan",
+		`href="https://upgrade.test/pricing"`,
+		"Upgrade plan",
+		"disabled",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("plan-gated schedules page missing %q", want)
+		}
+	}
+	if strings.Contains(html, `action="/schedules/a1/trigger"`) {
+		t.Error("disabled Run now must not render a trigger form")
+	}
+
+	// Non-sandboxed definition stays runnable even on a free plan.
+	nonSandbox := []AgentDefinitionSummary{{ID: defID, Name: "chat", SandboxEnabled: false}}
+	html2 := renderHTML(t, SchedulesPage(schedules, nonSandbox, nil, "", nil, ent))
+	if !strings.Contains(html2, `action="/schedules/a1/trigger"`) {
+		t.Error("a non-sandboxed schedule must keep its Run now control on a free plan")
+	}
+}
+
+func TestRenderScheduleDetailPage_SandboxPlanRequirement(t *testing.T) {
+	defID := "def-sbx"
+	ent := &SandboxEntitlement{
+		Plan:           "free",
+		SandboxEnabled: false,
+		RequiredPlan:   "paid",
+		UpgradeURL:     "https://upgrade.test/pricing",
+		Reason:         "plan_required",
+	}
+	data := scheduleDetailData{
+		Agent: &ScheduledAgent{
+			ID:                "a1",
+			Name:              "Sandboxed job",
+			CronSchedule:      "0 8 * * *",
+			AgentDefinitionID: &defID,
+		},
+		Defs:        []AgentDefinitionSummary{{ID: defID, Name: "codex", SandboxEnabled: true}},
+		Entitlement: ent,
+	}
+	html := renderHTML(t, ScheduleDetailPage(data))
+	for _, want := range []string{
+		"Agent sandboxes require a paid plan",
+		`href="https://upgrade.test/pricing"`,
+		"Upgrade your plan",
+		"schedule-sandbox-plan-requirement",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("plan-gated schedule detail missing %q", want)
+		}
+	}
+	if strings.Contains(html, `action="/schedules/a1/trigger"`) {
+		t.Error("disabled Run now must not render a trigger form on the detail page")
 	}
 }

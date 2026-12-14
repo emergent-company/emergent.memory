@@ -34,6 +34,9 @@ type MemoryBackend interface {
 	TriggerScheduledAgent(ctx context.Context, id string) (*TriggerResult, error)
 	TriggerAgent(ctx context.Context, agentID, prompt string, ctxValues map[string]string) (*TriggerResult, error)
 	ListScheduledAgentRuns(ctx context.Context, id string) ([]ScheduledAgentRun, error)
+	// GetAgentTriggerMetadata reads the registered trigger check types and
+	// pending-work sources the schedules form's pickers are built from.
+	GetAgentTriggerMetadata(ctx context.Context) (*AgentTriggerMetadata, error)
 	GetRunFull(ctx context.Context, runID string) (*AgentRunFull, error)
 	// GetRunOrderers resolves who ordered each run, in one project-scoped read.
 	// Object provenance uses it to name the human behind an agent's write.
@@ -42,6 +45,7 @@ type MemoryBackend interface {
 	GetAgentRun(ctx context.Context, runID string) (*AgentRun, error)
 	GetAgentSandboxConfig(ctx context.Context, id string) (*AgentSandboxConfig, error)
 	SetAgentSandboxConfig(ctx context.Context, id string, cfg *AgentSandboxConfig) (*AgentSandboxConfig, error)
+	GetSandboxEntitlement(ctx context.Context) (*SandboxEntitlement, error)
 	ListSandboxProviders(ctx context.Context) ([]SandboxProvider, error)
 	ListSandboxImages(ctx context.Context) ([]SandboxImage, error)
 	ChatStream(ctx context.Context, req ChatRequest) (io.ReadCloser, error)

@@ -25,6 +25,7 @@ func runMemorySkillsCmd(t *testing.T, targetDir string, setup func()) string {
 	installMemorySkillsForce = false
 	installMemorySkillsDir = targetDir
 	installMemorySkillsPrune = false
+	installMemorySkillsGlobal = false
 
 	if setup != nil {
 		setup()

@@ -274,6 +274,9 @@ func mapExecutorError(err error) *apperror.Error {
 			fmt.Sprintf("Agent run queue is full (%d/%d pending jobs). Wait for existing runs to complete before triggering new ones.",
 				queueErr.PendingJobs, queueErr.MaxPendingJobs))
 	}
+	if appErr, ok := errors.AsType[*apperror.Error](err); ok {
+		return appErr
+	}
 	return apperror.NewInternal("failed to execute agent", err)
 }
 
@@ -938,6 +941,11 @@ func (h *Handler) TriggerAgent(c *echo.Context) error {
 		if err := h.executor.ensureBudgetAvailable(c.Request().Context(), agent.ProjectID, agent.ID, "http_trigger"); err != nil {
 			return mapExecutorError(err)
 		}
+		// Plan entitlement: a sandboxed definition for an organization without
+		// sandbox access is a typed 402 before the run row is created.
+		if err := h.executor.CheckSandboxEntitlement(c.Request().Context(), agent.ProjectID, agentDef); err != nil {
+			return mapExecutorError(err)
+		}
 	}
 
 	run, err := h.repo.CreateRunWithOptions(c.Request().Context(), CreateRunOptions{
@@ -1244,8 +1252,15 @@ func (h *Handler) BatchTrigger(c *echo.Context) error {
 		return apperror.NewBadRequest("batch trigger is only available for reaction agents")
 	}
 
-	// Process each object
 	ctx := c.Request().Context()
+	if h.executor != nil {
+		agentDef, _ := h.repo.ResolveDefinitionForAgent(ctx, agent)
+		if err := h.executor.CheckSandboxEntitlement(ctx, agent.ProjectID, agentDef); err != nil {
+			return mapExecutorError(err)
+		}
+	}
+
+	// Process each object
 	queued := 0
 	skipped := 0
 	var skippedDetails []struct {
@@ -3808,6 +3823,9 @@ func (h *Handler) resumeQuestionRun(ctx context.Context, p RespondParams, run *A
 	// gets 402 and no row, rather than a pending run that can never execute.
 	if h.executor != nil {
 		if err := h.executor.ensureBudgetAvailable(ctx, agent.ProjectID, agent.ID, "http_respond"); err != nil {
+			return nil, mapExecutorError(err)
+		}
+		if err := h.executor.CheckSandboxEntitlement(ctx, agent.ProjectID, agentDef); err != nil {
 			return nil, mapExecutorError(err)
 		}
 	}

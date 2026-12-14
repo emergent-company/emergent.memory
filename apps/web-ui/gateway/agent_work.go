@@ -181,6 +181,7 @@ func parseObjectRules(c echo.Context) ([]AgentObjectRule, error) {
 				r.Triggers[i].Invocation = invocation
 			}
 		}
+		r.ClaimActions = splitCSV(c.FormValue("rule-" + t + "-claim-actions"))
 		r.Transitions = parseRuleTransitions(c.FormValue("rule-" + t + "-transitions"))
 		if ruleHasConfig(r) {
 			out = append(out, r)
@@ -200,7 +201,7 @@ func ruleHasConfig(r AgentObjectRule) bool {
 			break
 		}
 	}
-	if r.Status != nil || len(r.Fields) > 0 || len(r.Triggers) > 0 || len(r.Transitions) > 0 || hasInvocation {
+	if r.Status != nil || len(r.Fields) > 0 || len(r.Triggers) > 0 || len(r.Transitions) > 0 || len(r.ClaimActions) > 0 || hasInvocation {
 		return true
 	}
 	for _, f := range []*bool{r.CanCreate, r.CanUpdate, r.CanDelete} {
@@ -314,6 +315,19 @@ func validateGatewayWorkRules(def *AgentDefinition, compiled *CompiledSchemaType
 				return fmt.Errorf("%s: trigger status %q is declared more than once", r.ObjectType, tr.Status)
 			}
 			seen[tr.Status] = true
+		}
+		seenClaimActions := map[string]bool{}
+		for _, raw := range r.ClaimActions {
+			action := strings.ToLower(strings.TrimSpace(raw))
+			switch action {
+			case "take", "hold", "hand_off":
+			default:
+				return fmt.Errorf("%s: unknown claim action %q (must be take, hold or hand_off)", r.ObjectType, raw)
+			}
+			if seenClaimActions[action] {
+				return fmt.Errorf("%s: claim action %q is declared more than once", r.ObjectType, action)
+			}
+			seenClaimActions[action] = true
 		}
 		for _, t := range r.Transitions {
 			if t.From == "" || t.To == "" || t.From == t.To {
@@ -457,6 +471,11 @@ func ruleFieldsText(r AgentObjectRule) string {
 	return strings.Join(r.Fields, ", ")
 }
 
+// ruleClaimActionsText renders the granted claim actions as a comma list.
+func ruleClaimActionsText(r AgentObjectRule) string {
+	return strings.Join(r.ClaimActions, ", ")
+}
+
 // ruleMatchText renders a rule's conditions as one "path operator value" line
 // each. `exists` takes no value.
 func ruleMatchText(r AgentObjectRule) string {
@@ -468,17 +487,22 @@ func ruleMatchText(r AgentObjectRule) string {
 func matchLinesText(matches []ReactionPropertyMatch) string {
 	var lines []string
 	for _, m := range matches {
-		op := strings.TrimSpace(m.Operator)
-		if op == "" {
-			op = "equals"
-		}
-		if strings.EqualFold(op, "exists") || m.Value == nil {
-			lines = append(lines, strings.TrimSpace(m.Path+" "+op))
-			continue
-		}
-		lines = append(lines, strings.TrimSpace(m.Path+" "+op+" "+fmt.Sprint(m.Value)))
+		lines = append(lines, matchPredicateText(m))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// matchPredicateText renders one value predicate as "path operator [value]".
+// `exists` (and any operator with no value) takes no trailing value.
+func matchPredicateText(m ReactionPropertyMatch) string {
+	op := strings.TrimSpace(m.Operator)
+	if op == "" {
+		op = "equals"
+	}
+	if strings.EqualFold(op, "exists") || m.Value == nil {
+		return strings.TrimSpace(m.Path + " " + op)
+	}
+	return strings.TrimSpace(m.Path + " " + op + " " + fmt.Sprint(m.Value))
 }
 
 // parseMatchLines reads one predicate per line: "path [operator] value".

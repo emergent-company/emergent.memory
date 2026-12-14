@@ -33,17 +33,21 @@ type SourceTriggerRow struct {
 }
 
 func workRunInvocation(ctx context.Context, resolver WorkInvocationResolver, projectID string, h *graph.WorkObjectHead, trigger *AgentWorkTrigger, def *AgentDefinition) *AgentInvocation {
+	// Execution rules live in the agent/work configuration, so the work-rule
+	// trigger's own invocation wins over any legacy source-trigger invocation.
+	// The source trigger row is only a fallback for a rule that declares none
+	// (an older definition migrated before invocation moved to work rules).
 	var inv *AgentInvocation
-	if h != nil && h.Properties != nil {
-		if triggerID, _ := h.Properties["source_trigger_id"].(string); triggerID != "" && resolver != nil {
+	if trigger != nil && trigger.Invocation != nil {
+		inv = NormalizeInvocation(trigger.Invocation)
+	}
+	if inv == nil && h != nil && h.Properties != nil && resolver != nil {
+		if triggerID, _ := h.Properties["source_trigger_id"].(string); triggerID != "" {
 			sourceID, _ := h.Properties["source_id"].(string)
 			if resolved, err := resolver.ResolveSourceTriggerInvocation(ctx, projectID, sourceID, triggerID); err == nil && resolved != nil {
 				inv = NormalizeInvocation(resolved)
 			}
 		}
-	}
-	if inv == nil && trigger != nil && trigger.Invocation != nil {
-		inv = NormalizeInvocation(trigger.Invocation)
 	}
 	return withReviewStepBudget(inv, h, def)
 }

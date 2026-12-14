@@ -1652,6 +1652,10 @@ routes:
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(agents:read)
     - method: GET
+      path: /api/projects/:projectId/agent-trigger-metadata
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(agents:read)
+    - method: GET
       path: /api/projects/:projectId/agents
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(agents:read)
@@ -1757,6 +1761,10 @@ routes:
       note: RequireAuth, RequireProjectMember
     - method: POST
       path: /api/projects/:projectId/device-tokens
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
+    - method: GET
+      path: /api/projects/:projectId/entitlements
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
     - method: POST
@@ -2012,6 +2020,18 @@ routes:
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
     - method: GET
+      path: /api/schema-registry/projects/:projectId/catalog/types
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
+    - method: POST
+      path: /api/schema-registry/projects/:projectId/edge-types/:typeName/merge
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(schema:write)
+    - method: POST
+      path: /api/schema-registry/projects/:projectId/merges/:mergeId/unmerge
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(schema:write)
+    - method: GET
       path: /api/schema-registry/projects/:projectId/relationship-types
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
@@ -2055,6 +2075,10 @@ routes:
       path: /api/schema-registry/projects/:projectId/types/:typeName/merge
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(schema:write)
+    - method: GET
+      path: /api/schema-registry/projects/:projectId/types/:typeName/merge/candidates
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
     - method: POST
       path: /api/schema-registry/projects/:projectId/types/:typeName/retire
       level: project-member
@@ -2317,6 +2341,14 @@ routes:
       note: RequireAuth, RequireSuperadmin
     - method: DELETE
       path: /api/superadmin/organizations/:id
+      level: superadmin-full
+      note: RequireAuth, RequireSuperadmin, RequireSuperadminFull
+    - method: GET
+      path: /api/superadmin/organizations/:orgId/entitlement
+      level: superadmin-any
+      note: RequireAuth, RequireSuperadmin
+    - method: PUT
+      path: /api/superadmin/organizations/:orgId/entitlement
       level: superadmin-full
       note: RequireAuth, RequireSuperadmin, RequireSuperadminFull
     - method: GET

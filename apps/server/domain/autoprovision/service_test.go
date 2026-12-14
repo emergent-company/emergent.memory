@@ -527,3 +527,53 @@ func TestAutoProvisionService_OnlyCalledForNewUsers(t *testing.T) {
 		}
 	})
 }
+
+// ─── entitlement provisioning tests ──────────────────────────────────
+
+type recordingEntitlementProvisioner struct {
+	orgs []string
+	err  error
+}
+
+func (r *recordingEntitlementProvisioner) ProvisionDefaultForOrg(_ context.Context, orgID string) error {
+	r.orgs = append(r.orgs, orgID)
+	return r.err
+}
+
+func TestProvisionNewUser_CreatesFreeEntitlementRowBeforeProject(t *testing.T) {
+	orgsMock := &mockOrgCreator{results: map[string]mockOrgResult{}}
+	projMock := &mockProjectCreator{}
+	ent := &recordingEntitlementProvisioner{}
+	svc := newServiceWithDeps(orgsMock, projMock, testLogger())
+	svc.entitlements = ent
+
+	profile := &auth.UserProfileInfo{FirstName: "Alice", LastName: "Smith"}
+	if err := svc.ProvisionNewUser(context.Background(), "user-1", profile); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(ent.orgs) != 1 || ent.orgs[0] != "org-Alice Smith's Org" {
+		t.Fatalf("entitlement calls = %v, want [org-Alice Smith's Org]", ent.orgs)
+	}
+	if len(projMock.calls) != 1 {
+		t.Fatalf("project calls = %d, want 1", len(projMock.calls))
+	}
+}
+
+func TestProvisionNewUser_EntitlementFailureSurfacesError(t *testing.T) {
+	orgsMock := &mockOrgCreator{results: map[string]mockOrgResult{}}
+	projMock := &mockProjectCreator{}
+	svc := newServiceWithDeps(orgsMock, projMock, testLogger())
+	svc.entitlements = &recordingEntitlementProvisioner{err: fmt.Errorf("entitlement store down")}
+
+	profile := &auth.UserProfileInfo{FirstName: "Alice"}
+	err := svc.ProvisionNewUser(context.Background(), "user-1", profile)
+	if err == nil {
+		t.Fatal("expected entitlement failure error")
+	}
+	if !strings.Contains(err.Error(), "create organization entitlement") {
+		t.Errorf("error = %q, want it to contain 'create organization entitlement'", err.Error())
+	}
+	if len(projMock.calls) != 0 {
+		t.Errorf("project should not be created after entitlement failure, got %d calls", len(projMock.calls))
+	}
+}

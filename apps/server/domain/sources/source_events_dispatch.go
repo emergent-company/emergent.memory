@@ -32,8 +32,9 @@ var (
 
 const asyncSourceEventTimeout = 2 * time.Minute
 
-// SourceEventDispatcher verifies provider webhooks and dispatches matching
-// source triggers to agent runs.
+// SourceEventDispatcher verifies provider webhooks, mirrors provider facts
+// into the graph and records source events. It never decides that work starts:
+// dispatch, retry, rework and review reaction live in agent/work configuration.
 type SourceEventDispatcher struct {
 	repo        *Repository
 	agents      *agents.Repository
@@ -44,7 +45,6 @@ type SourceEventDispatcher struct {
 	workObjects SourceWorkObjectStore
 	objectTypes ObjectTypeProvisioner
 	reviewGates *ReviewGateService
-	reworker    WorkItemReworker
 	laneRetries ReviewLaneRetryStore
 	log         *slog.Logger
 }
@@ -68,13 +68,6 @@ func (d *SourceEventDispatcher) SetObjectTypes(p ObjectTypeProvisioner) {
 // SetReviewGateService installs the server-owned review aggregation service.
 func (d *SourceEventDispatcher) SetReviewGateService(g *ReviewGateService) {
 	d.reviewGates = g
-}
-
-// SetWorkItemReworker installs the coding rework dispatcher. A failing PR check
-// suite uses the same review→revision transition (and its revision cap and
-// foreign-claim guard) as a reviewer requesting changes.
-func (d *SourceEventDispatcher) SetWorkItemReworker(r WorkItemReworker) {
-	d.reworker = r
 }
 
 // SourceWorkObjectStore is the graph upsert surface the workflow dispatcher
@@ -173,6 +166,8 @@ func (d *SourceEventDispatcher) Process(ctx context.Context, v *VerifiedSourceEv
 	switch v.Event {
 	case "pull_request":
 		return d.handlePullRequest(ctx, v)
+	case "push":
+		return d.handlePush(ctx, v)
 	case "issues":
 		return d.handleIssues(ctx, v)
 	case "check_suite":
@@ -336,6 +331,123 @@ func (d *SourceEventDispatcher) handlePullRequest(ctx context.Context, v *Verifi
 		}
 	}
 	return nil
+}
+
+// handlePush reacts to a push that moves a pull request's base branch. An
+// ancestry-only approval is valid only for the exact base tip it was verified
+// against; a push to that base branch moves the tip but emits no pull_request
+// delivery, so without this path the green `reviewed` check would outlive its
+// evidence and approve content nobody reviewed (#1929).
+//
+// The gate row already carries the verified base SHA, so the decision is a
+// lookup: reopen every ancestry-only approval bound to the branch's previous tip
+// and republish the required check red for its head. The previous tip is also the
+// discriminator for "is this push a PR base": a gate bound to it can only belong
+// to a pull request based on the pushed branch.
+func (d *SourceEventDispatcher) handlePush(ctx context.Context, v *VerifiedSourceEvent) error {
+	p := v.Payload
+	if p == nil || v.App == nil || d.repo == nil || d.reviewGates == nil {
+		return nil
+	}
+	branch, ok := p.PushedBranch()
+	if !ok {
+		return nil
+	}
+	before := strings.TrimSpace(p.Before)
+	after := strings.TrimSpace(p.After)
+	if before == "" || after == "" || strings.EqualFold(before, after) {
+		// No tip moved (or the delivery does not say where it moved): there is
+		// no new base to invalidate an approval against.
+		return nil
+	}
+	if p.AuthoredBySender(v.App.Slug) {
+		return nil
+	}
+	repoName := p.Repository.FullName
+	sources, err := d.repo.ListSourcesByAppAndInstallation(ctx, v.App.ID, strconv.FormatInt(p.Installation.ID, 10))
+	if err != nil {
+		return err
+	}
+	allowed := make([]*Source, 0, len(sources))
+	for _, src := range sources {
+		if repoAllowed(src.Config, repoName) && d.sourceOwnsReviewGate(ctx, src) {
+			allowed = append(allowed, src)
+		}
+	}
+	if len(allowed) == 0 {
+		return nil
+	}
+	token, err := d.mintToken(ctx, v.App, p.Installation.ID, repoName)
+	if err != nil {
+		return err
+	}
+	client := d.newClient(d.apiBaseURL, token)
+	// Two sources can mirror the same repository in one project; the gate is
+	// project-wide, so reopening it once is enough.
+	seen := make(map[uuid.UUID]struct{}, len(allowed))
+	for _, src := range allowed {
+		if _, ok := seen[src.ProjectID]; ok {
+			continue
+		}
+		seen[src.ProjectID] = struct{}{}
+		gates, err := d.reviewGates.ReopenAncestryForBase(ctx, src.ProjectID, repoName, before, after)
+		if err != nil {
+			return err
+		}
+		for _, gate := range gates {
+			if gate == nil || strings.TrimSpace(gate.HeadSHA) == "" {
+				continue
+			}
+			if err := client.CreateReviewedCheck(ctx, repoName, gate.HeadSHA, "failure", "reviewed: unapprovable", reviewGateAncestryInvalidatedSummary(gate, after)); err != nil && d.log != nil {
+				d.log.Warn("sources: failed to republish an invalidated ancestry-only reviewed check",
+					"repo", repoName, "subject", gate.SubjectRef, "head_sha", gate.HeadSHA, "error", err)
+			}
+			d.ensureReopenedAncestryLanes(ctx, src, repoName, branch, after, gate)
+		}
+	}
+	return nil
+}
+
+// ensureReopenedAncestryLanes materializes the reviewer lanes for a head whose
+// ancestry-only approval a base push invalidated, so the head can actually be
+// re-reviewed against the current base. A push delivery carries no pull request
+// body, so the pull request number comes from the gate's subject ref and the
+// lane title falls back to that ref.
+func (d *SourceEventDispatcher) ensureReopenedAncestryLanes(ctx context.Context, src *Source, repoName, branch, baseSHA string, gate *ReviewGate) {
+	if d.workObjects == nil || gate == nil || len(gate.RequiredReviewers) == 0 {
+		return
+	}
+	number := reviewSubjectNumber(gate.SubjectRef)
+	if number <= 0 {
+		return
+	}
+	p := &githubapp.WebhookPayload{
+		Repository: githubapp.WebhookRepo{FullName: repoName},
+		PullRequest: githubapp.WebhookPullRequest{
+			Number: number, State: "open",
+			Base: githubapp.WebhookRef{Ref: branch, SHA: baseSHA},
+			Head: githubapp.WebhookRef{SHA: gate.HeadSHA},
+		},
+	}
+	state := &githubapp.PullRequestState{Number: number, State: "open", HeadSHA: gate.HeadSHA, BaseRef: branch, BaseSHA: baseSHA}
+	if err := d.ensureReviewLanes(ctx, src, p, state, strings.ToLower(gate.SubjectRef), gate.HeadSHA, gate); err != nil && d.log != nil {
+		d.log.Warn("sources: failed to materialize review lanes for an invalidated ancestry-only head",
+			"subject", gate.SubjectRef, "head_sha", gate.HeadSHA, "error", err)
+	}
+}
+
+// reviewSubjectNumber parses the pull request number out of a canonical review
+// subject ref ("owner/repo#123"). It returns 0 when the ref has no number.
+func reviewSubjectNumber(subjectRef string) int {
+	i := strings.LastIndex(subjectRef, "#")
+	if i < 0 || i == len(subjectRef)-1 {
+		return 0
+	}
+	n, err := strconv.Atoi(subjectRef[i+1:])
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
 }
 
 func (d *SourceEventDispatcher) dispatchPullRequestSource(ctx context.Context, v *VerifiedSourceEvent, src *Source, subject string, state *githubapp.PullRequestState) error {
@@ -713,7 +825,7 @@ func (d *SourceEventDispatcher) processPullRequestSource(ctx context.Context, v 
 		return err
 	}
 	if p.Action == "labeled" || p.Action == "unlabeled" {
-		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventDispatched, nil, nil)
+		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventReceived, nil, nil)
 		return nil
 	}
 	handled, err := d.processWorkflowEvent(ctx, src, ev, state, p, subject)
@@ -724,8 +836,15 @@ func (d *SourceEventDispatcher) processPullRequestSource(ctx context.Context, v 
 		return nil
 	}
 	if _, err := d.ensureIssuePRLink(ctx, src, p, state, subject); err != nil {
+		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
 		return err
 	}
+	// Delivery dedupe stays with the source: one claim per (subject, head), and a
+	// new head supersedes the older claim and cancels its live runs. The run id
+	// column is diagnostic only — a source never enqueues or binds a run, so it
+	// is never authority over whether a delivery is a duplicate. Reviewer work
+	// is created as rule-selected lanes above and dispatched by the board
+	// reconciler, not here.
 	claim, superseded, err := d.repo.ClaimSourceSubject(ctx, src.ProjectID, src.ID, subject, state.HeadSHA, p.PullRequest.Head.SHA)
 	if errors.Is(err, ErrSourceEventStaleHead) {
 		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventSkipped, nil, nil)
@@ -735,119 +854,9 @@ func (d *SourceEventDispatcher) processPullRequestSource(ctx context.Context, v 
 		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
 		return err
 	}
+	_ = claim // delivery dedupe marker; run_id stays NULL, never authority
 	d.cancelRuns(ctx, superseded)
-	if claim.RunID != nil {
-		if d.claimRunIsLive(ctx, *claim.RunID) {
-			d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventDispatched, claim.RunID, nil)
-			return nil
-		}
-		// The run bound to this claim is gone or terminal, so the claim is a
-		// stale duplicate marker. Leaving it active suppressed every later
-		// delivery for the subject -- a cancelled review run meant no review
-		// was ever dispatched again and the required `reviewed` check stayed
-		// in_progress (#1768). Release the claim and re-claim so this delivery
-		// can start a run; a concurrent delivery that wins the re-claim still
-		// suppresses this one below.
-		if _, err := d.repo.SetSourceEventClaimState(ctx, claim.ProjectID, claim.ID, SourceClaimCancelled); err != nil {
-			d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
-			return err
-		}
-		claim, superseded, err = d.repo.ClaimSourceSubject(ctx, src.ProjectID, src.ID, subject, state.HeadSHA, p.PullRequest.Head.SHA)
-		if errors.Is(err, ErrSourceEventStaleHead) {
-			d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventSkipped, nil, nil)
-			return nil
-		}
-		if err != nil {
-			d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
-			return err
-		}
-		d.cancelRuns(ctx, superseded)
-		if claim.RunID != nil {
-			d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventDispatched, claim.RunID, nil)
-			return nil
-		}
-	}
-
-	trigger, err := d.matchingTrigger(ctx, src.ProjectID, src.ID, "pull_request", p.Action)
-	if err != nil {
-		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
-		return err
-	}
-	if trigger == nil {
-		// Nothing will bind this claim to a run, so retire it: a pending claim
-		// with run_id NULL is a lease nothing honours, and the gap it leaves is
-		// invisible on the pull request (issue #1823).
-		d.retireUnusedClaim(ctx, claim)
-		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventSkipped, nil, nil)
-		return nil
-	}
-
-	repoName := p.Repository.FullName
-	message := fmt.Sprintf("Handle github_app pull_request %s (%s) for %s at %s", p.Action, subject, repoName, state.HeadSHA)
-	metadata := map[string]any{
-		"sourceId":       src.ID.String(),
-		"provider":       ProviderTypeGitHubApp,
-		"eventType":      "pull_request",
-		"subjectType":    "pull_request",
-		"subjectRef":     subject,
-		"repo":           repoName,
-		"prNumber":       p.PullNumber(),
-		"headSha":        state.HeadSHA,
-		"baseSha":        p.PullRequest.Base.SHA,
-		"baseRef":        state.BaseRef,
-		"headRef":        state.HeadRef,
-		"installationId": p.Installation.ID,
-		"deliveryId":     v.Delivery,
-	}
-	opts := agents.CreateRunQueuedOptions{
-		Queue:           defaultSourceQueue(trigger.Queue),
-		TriggerMessage:  &message,
-		TriggerMetadata: metadata,
-		Invocation:      agents.NormalizeInvocation(trigger.Invocation),
-		// Source runs are external: PR authors can open/synchronize a PR. The
-		// review tools get a narrow verified-source column instead of blanket
-		// internal trust.
-		TrustedInternal: false,
-		SourceSubject: &agents.SourceSubject{
-			SourceID: src.ID.String(), Repo: repoName, Kind: "pull_request", PRNumber: p.PullNumber(), HeadSHA: state.HeadSHA,
-		},
-	}
-	triggerID := trigger.ID.String()
-	opts.SourceTriggerID = &triggerID
-	if opts.Invocation != nil {
-		opts.Priority = opts.Invocation.Priority
-	}
-	run, err := d.agents.CreateRunQueued(ctx, trigger.AgentID.String(), 1, opts)
-	if err != nil {
-		// A budget block is not a delivery failure: no run exists to attach, so
-		// retire the claim and record the event as skipped with the reason. A
-		// later push (or the next fetch) is a fresh delivery and can dispatch
-		// once the window resets.
-		if _, ok := errors.AsType[*agents.BudgetExceededError](err); ok {
-			_, _ = d.repo.SetSourceEventClaimState(ctx, claim.ProjectID, claim.ID, SourceClaimCancelled)
-			d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventSkipped, nil, err)
-			return nil
-		}
-		_, _ = d.repo.SetSourceEventClaimState(ctx, claim.ProjectID, claim.ID, SourceClaimPending)
-		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
-		return fmt.Errorf("sources: enqueue source trigger: %w", err)
-	}
-	runID, err := uuid.Parse(run.ID)
-	if err != nil {
-		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
-		return err
-	}
-	attached, err := d.repo.SetSourceEventClaimRun(ctx, claim.ProjectID, claim.ID, runID, SourceClaimRunning)
-	if err != nil {
-		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
-		return err
-	}
-	if !attached {
-		_, _ = d.agents.RequestRunCancellation(ctx, run.ID, agents.CancelledBy(agents.CancelReasonSuperseded, ""))
-		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventSkipped, nil, nil)
-		return nil
-	}
-	d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventDispatched, &runID, nil)
+	d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventReceived, nil, nil)
 	return nil
 }
 
@@ -1461,29 +1470,21 @@ func (d *SourceEventDispatcher) processIssueSource(ctx context.Context, v *Verif
 		return nil
 	}
 
+	// A source is sync-only: it mirrors facts and never decides whether work
+	// starts. The trigger row is read only to stamp the provenance pointer that
+	// lets a later work-rule dispatch claim the live GitHub issue at run start;
+	// the decision itself lives in the agent's work configuration.
 	trigger, err := d.matchingTrigger(ctx, src.ProjectID, src.ID, "issues", p.Action)
 	if err != nil {
 		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
 		return err
 	}
-	agentName := ""
-	agentEnabled := false
-	var agent *agents.Agent
-	if trigger != nil {
-		// The enabled flag is the executor's own gate (agent_run_once.go), read
-		// here so a delivery never claims an issue for work that cannot start
-		// (issue #1478). The runtime agent is carried into the locked body so the
-		// lane gate can read the work rule of deliveries that could start work —
-		// and only those: resolving the definition is not free.
-		agentName, agentEnabled, agent = d.triggerAgent(ctx, src.ProjectID, trigger.AgentID)
-	}
 	// Serialize every delivery for one issue. Issue creation arrives as a burst
 	// of distinct deliveries (opened/labeled/status_changed) within a second;
-	// unbounded, they all read the issue before the first claim write lands, so
-	// each one "claims" it and posts a receipt, and a run can be enqueued from a
-	// board version that predates the claim's source_trigger_id (issue #1378).
+	// unbounded, they all read the issue before the first upsert lands, so the
+	// board can flap between stale property bags (issue #1378).
 	return d.repo.WithSubjectLock(ctx, issueSubjectLockKey(src.ID, subject), func(ctx context.Context) error {
-		return d.applyIssueSource(ctx, v, src, ev, trigger, agentName, agentEnabled, agent)
+		return d.applyIssueSource(ctx, v, src, ev, trigger)
 	})
 }
 
@@ -1497,10 +1498,11 @@ func issuePayloadLabelNames(labels []githubapp.WebhookLabel) []any {
 	return out
 }
 
-// applyIssueSource is the serialized body of processIssueSource: it runs while
-// the per-subject lock is held, so the claim read, the claim write, and the
-// board upsert that enqueues the run cannot interleave with a sibling delivery.
-func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *VerifiedSourceEvent, src *Source, ev *SourceEvent, trigger *SourceTrigger, agentName string, agentEnabled bool, agent *agents.Agent) error {
+// applyIssueSource is the serialized body of processIssueSource: it mirrors the
+// GitHub issue as facts. It never claims the live issue, assigns an agent,
+// stamps a dispatch lane or decides that work starts — the board reconciler
+// evaluates the agent's work configuration against the written object.
+func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *VerifiedSourceEvent, src *Source, ev *SourceEvent, trigger *SourceTrigger) error {
 	p := v.Payload
 	issue := p.Issue
 	repoName := p.Repository.FullName
@@ -1536,141 +1538,36 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 	// The deliveries that (re)enter the board: the first sight of an issue, an
 	// item stored without a status, or a reopen of one a human closed. All of
 	// them land in the initial lane, unassigned: the board item's agent column is
-	// a human's start signal, so an item that reopens after a run must not carry
-	// the old agent into Backlog — it takes a fresh move. An issue already on the
-	// board keeps the lane a human put it in; a delivery never moves it backwards.
-	// The two closed lanes are the pack's own (`done`, `cancelled`); a close this
-	// dispatcher writes always uses them. An item whose done phase an agent maps
-	// to a custom lane relies on the `closed` delivery to put it back in one.
+	// a human's routing choice, and ingest never makes it. An issue already on
+	// the board keeps the lane and assignee a human put it in; a delivery never
+	// moves it backwards.
 	entering := existing == nil || existing.Status == nil ||
 		(p.Action == "reopened" && (status == "cancelled" || status == "done"))
 	if entering {
 		status = GitHubIssueInitialStatus
 		assignee = ""
 	}
-	// A trigger whose agent cannot be resolved routes nothing: not a run, and not
-	// the provenance a human board move would need (the board resolves the lane
-	// from the trigger row's agent). Record the misconfiguration on the delivery
-	// instead of landing the issue in the backlog as a cause-less skip, where the
-	// only symptom would be an issue that never starts. A closed issue still
-	// mirrors, because closing cancels runs and must not depend on the agent row.
-	if trigger != nil && !closed && agentName == "" {
-		err := fmt.Errorf("sources: issue trigger %s references an agent that cannot be resolved", trigger.ID)
-		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
-		return err
-	}
-	// Only a lane the bound agent's work rule picks up may start work. A new
-	// issue lands in `backlog` and the shipped `coding` rule triggers on
-	// `ready`, so ingest is idle until a human moves the item — the board move
-	// is the start signal. A rule that names `backlog` restores the old
-	// auto-start-on-ingest behaviour for a project that wants it. The definition
-	// is read here rather than for every delivery: resolving it is not free, and
-	// a label change, an edit or a close can never start work.
-	wantStart := false
-	if trigger != nil && !closed && p.IsRelevantIssueAction() && entering {
-		wantStart = githubIssueStartAllowed(d.agentDefinition(ctx, agent), status,
-			githubIssueConditionProperties(src, repoName, issue, title, labels, status))
-	}
-	// A disabled agent cannot run: the executor refuses every run it starts with
-	// "agent is disabled" (agent_run_once.go). It must never claim the issue
-	// first — the claim writes `status: in-progress` and an assignee to the live
-	// GitHub issue, which reads as "taken" to a human and to
-	// `claim-issue.sh --scan`, while the run that would own it is refused before
-	// it starts. The A2A path checks its kill switch before claiming anything;
-	// this is the same guard for the issue dispatch path (issue #1478).
-	//
-	// Only an action that can start work may write a claim. A labelled or
-	// status_changed delivery may still observe the live claim (to mirror labels
-	// and refuse a peer's), but must never re-claim or narrate one (issue #1378 C).
-	// A backlog item is deliberately not observed: its mirrored labels come free
-	// with every delivery payload, so a peer claim still reaches the board — and
-	// the agents-side foreign-claim guard — without a GitHub read on an issue
-	// nobody has started.
-	observable := trigger != nil && !closed &&
-		(wantStart || (existing != nil && (status == GitHubIssueReadyStatus || status == "in_progress")))
-	writeClaim, checkClaim := issueClaimGate(wantStart, observable, agentEnabled)
-	claim := issueClaimResult{}
-	if checkClaim {
-		claim, err = d.claimIssue(ctx, v, src, repoName, agentName, writeClaim, existing)
-		if err != nil {
-			d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
-			return err
-		}
-		if claim.foreign {
-			if existing == nil {
-				d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventSkipped, nil, nil)
-				return nil
-			}
-			status = "blocked"
-			assignee = ""
-		}
-	}
 	if closed {
 		if status != "done" {
 			status = "cancelled"
 		}
 		assignee = ""
-	} else if claim.foreign {
-		status = "blocked"
-		assignee = ""
-	} else if wantStart && agentEnabled {
-		// The lane is already the one the rule picks up (the item landed in it),
-		// so starting work only routes the item to the agent that will work it.
-		assignee = agentName
 	}
-	boardLabels := labels
-	if claim.configured {
-		boardLabels = make([]any, 0, len(claim.labels))
-		for _, label := range claim.labels {
-			boardLabels = append(boardLabels, label)
-		}
-	}
-	props := githubIssueConditionProperties(src, repoName, issue, title, boardLabels, status)
-	// reporter is who opened the issue on GitHub, distinct from the agent
-	// assignee the board carries.
+	props := githubIssueConditionProperties(src, repoName, issue, title, labels, status)
+	// reporter is who opened the issue on GitHub, distinct from the board
+	// assignee column.
 	withReporter(props, objectProperties(existing), issue.User.Login, issue.User.Type)
-	if claim.foreign {
-		props["claim_conflict"] = true
-	}
-	if claim.degraded != "" {
-		props["claim_degraded"] = claim.degraded
-	}
-	// Dispatch markers belong to the delivery that mints or starts the item: a
-	// start, or the (re)entry that lands it in a non-pickup lane. The second
-	// case is what makes the later human board move possible at all — the
-	// reconciler's unassigned-backfill guard skips an issue with neither an
-	// assignee nor a provable `source_trigger_id`, and routing needs the lane
-	// (`dispatched_by`) or the trigger row behind it. A delivery that only
-	// observes an item someone else put on the board stamps nothing: that is
-	// the bulk-backfill guard (issue #1438).
-	stampDispatch := (wantStart || entering) && trigger != nil && !closed && !claim.foreign
-	if stampDispatch {
-		// Only the server-owned trigger id is stored. The invocation (including
-		// the credential request) is re-resolved from kb.source_triggers by the
-		// board, so a writable graph property can never mint a write token. The
-		// board treats the property as a pointer only: a source dispatch is
-		// eligible exactly when the pointed-at kb.source_triggers row exists
-		// (agents.WorkInvocationResolver.ResolveSourceTriggerRow), so a writer
-		// who sets the property without a row gets nothing (issue #1438).
-		//
-		// The id is written independently of the mirrored GitHub assignee: an
-		// item a source trigger minted is ours by construction, and a failed or
-		// lagging claim-label/assignee write must not erase the only marker that
-		// says so (issue #1438).
-		props["source_trigger_id"] = trigger.ID.String()
-		if agentName != "" {
-			props[agents.SourceDispatchedByProperty] = agentName
-		}
-	} else if !closed && !claim.foreign {
-		// The upsert replaces the property bag, so a delivery that must not
-		// start work would otherwise erase the markers an earlier start wrote.
-		// A later edit or label change on the claimed item must leave the durable
-		// claim marker intact: the sources re-claim guard and the board's
-		// dispatch proof both read it, and erasing it would turn a source item
-		// whose mirrored assignee was lost into an unassigned backfill
-		// (issue #1438). Nothing is minted here — an item that was never stamped
-		// stays unstamped.
+	// Preserve the server-owned provenance pointer an earlier delivery wrote.
+	// The upsert replaces the property bag, so an edit or label delivery must
+	// not erase it; nothing new is minted on a delivery that does not enter.
+	if existing != nil && existing.Properties != nil {
 		preserveIssueDispatchMarkers(existing, props)
+	}
+	// Provenance only: the trigger id lets a later work-rule dispatch claim the
+	// live GitHub issue at run start. Whether work starts at all is the agent's
+	// work configuration, never this source.
+	if trigger != nil && !closed && entering && props["source_trigger_id"] == nil {
+		props["source_trigger_id"] = trigger.ID.String()
 	}
 	var assigneePtr *string
 	if assignee != "" {
@@ -1684,43 +1581,12 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
 		return err
 	}
-	if (closed || claim.foreign) && resp != nil {
+	if closed && resp != nil {
 		d.cancelSubjectRuns(ctx, resp.CanonicalID.String())
 	}
-	started := wantStart && agentEnabled && !claim.foreign
-	if started {
-		// Post-condition: "dispatched" must mean a board item a run can actually
-		// pick up. An item a source trigger started with no assignee or no
-		// trigger id is skipped by the reconciler forever while every delivery
-		// reports success (issue #1438). Assert the write we just made is
-		// dispatchable and record a failure instead of a healthy-looking
-		// `dispatched`.
-		if err := d.assertIssueDispatchable(ctx, src, ref, resp, assignee, props); err != nil {
-			d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
-			return err
-		}
-	}
-	state := SourceEventSkipped
-	var skipCause error
-	if started {
-		state = SourceEventDispatched
-	} else if wantStart && !agentEnabled {
-		// Not a delivery failure — a retry cannot enable the agent — but an
-		// operator needs to see why a new issue produced no run. Nothing was
-		// written to GitHub and no run was started; the issue still lands on the
-		// board in the initial lane carrying its dispatch provenance, so a human
-		// board move can still start it (issue #1478). This branch is reachable
-		// only when the rule picks up the landing lane, so once the agent is
-		// enabled again the reconciler dispatches the item from that lane; the
-		// redelivery itself cannot, because a delivery to an item already on the
-		// board is not an entry.
-		skipCause = fmt.Errorf("sources: issue trigger %s is bound to disabled agent %q; nothing was claimed and no run was started", trigger.ID, agentName)
-		if d.log != nil {
-			d.log.Info("issue dispatch skipped: agent disabled",
-				"repo", repoName, "issue", issue.Number, "agent", agentName)
-		}
-	}
-	d.markEvent(ctx, src.ProjectID, ev.ID, state, nil, skipCause)
+	// Sync complete: the delivery is recorded and the object mirrored. There is
+	// no dispatch decision to record here.
+	d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventReceived, nil, nil)
 	return nil
 }
 
@@ -1737,97 +1603,6 @@ func preserveIssueDispatchMarkers(existing *graph.GraphObject, props map[string]
 			props[key] = value
 		}
 	}
-}
-
-// assertIssueDispatchable checks the board item a start delivery just wrote. The
-// persisted HEAD is authoritative when the store can read it back; otherwise the
-// upsert response and the request are the only evidence there is. A store that
-// echoes neither (a test double) cannot prove a loss, so it does not fail.
-func (d *SourceEventDispatcher) assertIssueDispatchable(ctx context.Context, src *Source, ref graph.ExternalRefIdentity, resp *graph.GraphObjectResponse, assignee string, props map[string]any) error {
-	reasons := make([]string, 0, 3)
-	if resp == nil || resp.CanonicalID == uuid.Nil {
-		reasons = append(reasons, "board item was not written")
-	}
-	if id, _ := props["source_trigger_id"].(string); strings.TrimSpace(id) == "" {
-		reasons = append(reasons, "source_trigger_id is missing")
-	}
-	if strings.TrimSpace(assignee) == "" {
-		reasons = append(reasons, "assignee is missing")
-	}
-	if head, err := d.workObjects.FindHeadObjectByExternalRef(ctx, src.ProjectID.String(), "GitHubIssue", ref); err == nil && head != nil {
-		if head.Assignee == nil || strings.TrimSpace(*head.Assignee) == "" {
-			reasons = append(reasons, "persisted assignee is missing")
-		}
-		if id, _ := head.Properties["source_trigger_id"].(string); strings.TrimSpace(id) == "" {
-			reasons = append(reasons, "persisted source_trigger_id is missing")
-		}
-	} else if resp != nil {
-		if resp.Assignee != nil && strings.TrimSpace(*resp.Assignee) == "" {
-			reasons = append(reasons, "upsert reported an empty assignee")
-		}
-	}
-	if len(reasons) > 0 {
-		return fmt.Errorf("sources: issue dispatch left an item that cannot dispatch: %s", strings.Join(reasons, "; "))
-	}
-	return nil
-}
-
-// triggerAgent resolves the runtime agent a source trigger dispatches to: its
-// display name for a board item assignee, whether it may run at all, and the
-// agent itself, so the caller can read its work rule only for a delivery that
-// could start work. The enabled flag is the same check the executor makes before
-// a run (agent_run_once.go), read here so the dispatch path can refuse to claim
-// work for a disabled agent instead of writing a claim the run will never honour
-// (issue #1478). An agent that cannot be resolved reports an empty name; the
-// caller records that as a failed delivery, as before.
-func (d *SourceEventDispatcher) triggerAgent(ctx context.Context, projectID uuid.UUID, agentID uuid.UUID) (string, bool, *agents.Agent) {
-	if d.agents == nil || agentID == uuid.Nil {
-		return "", false, nil
-	}
-	pid := projectID.String()
-	agent, err := d.agents.FindByID(ctx, agentID.String(), &pid)
-	if err != nil || agent == nil {
-		return "", false, nil
-	}
-	return agent.Name, agent.Enabled, agent
-}
-
-// agentDefinition resolves the work-rule definition of a dispatch's agent. The
-// caller reads it only when the delivery could start work: resolving it walks
-// the definition-name lookups, and most deliveries (a label change, an edit, a
-// close) cannot start anything. A definition that cannot be read returns nil,
-// which the lane gate treats as "start nothing" rather than a licence to guess.
-func (d *SourceEventDispatcher) agentDefinition(ctx context.Context, agent *agents.Agent) *agents.AgentDefinition {
-	if d.agents == nil || agent == nil {
-		return nil
-	}
-	def, err := d.agents.ResolveDefinitionForAgent(ctx, agent)
-	if err != nil {
-		return nil
-	}
-	return def
-}
-
-// githubIssueStartAllowed reports whether an issue delivery may start work on an
-// item that lands in the given lane: only a lane the bound agent's work rule
-// picks up. A missing definition starts nothing — the board move into a declared
-// pickup lane is the start signal, and ingest must not manufacture one. A legacy
-// definition (no per-type rules) uses the agent-level `triggerStatuses`, which
-// default to the ready lane; that is the same predicate the agents-side
-// created-event pickup applies (matchWorkPickup), so the two cannot disagree
-// about whether a new issue starts work.
-func githubIssueStartAllowed(def *agents.AgentDefinition, status string, properties map[string]any) bool {
-	if def == nil {
-		return false
-	}
-	// The lane decides whether the rule picks the item up at all; the rule's own
-	// conditions then decide whether it is *this* item. Applying them here keeps
-	// the ingest claim/assignee/marker decision in step with the reconciler and
-	// the created-event path, which both skip an item a condition rejects — an
-	// item claimed at ingest but never dispatched reads as a stuck board card and
-	// writes a live GitHub claim for a run that cannot start.
-	return def.TriggerAllowsStatus("GitHubIssue", status) &&
-		def.RuleMatchesObject("GitHubIssue", properties)
 }
 
 // githubIssueConditionProperties is the property bag a GitHubIssue rule's
@@ -1939,21 +1714,6 @@ func (d *SourceEventDispatcher) mintToken(ctx context.Context, app *SourceApp, i
 		})
 }
 
-// retireUnusedClaim cancels a claim the delivery could not bind to a run, so a
-// skipped delivery does not leave a pending lease that nothing will ever honour.
-// ClaimSourceSubject only reuses a claim in a terminal state, so retiring it also
-// lets the next delivery for the same head start a run instead of reusing a dead
-// marker (issue #1823).
-func (d *SourceEventDispatcher) retireUnusedClaim(ctx context.Context, claim *SourceEventClaim) {
-	if d == nil || d.repo == nil || claim == nil || claim.ID == uuid.Nil {
-		return
-	}
-	if _, err := d.repo.SetSourceEventClaimState(ctx, claim.ProjectID, claim.ID, SourceClaimCancelled); err != nil {
-		d.logWarn("could not retire the claim of a delivery that dispatched no run",
-			"claim_id", claim.ID.String(), "error", err)
-	}
-}
-
 func (d *SourceEventDispatcher) markEvent(ctx context.Context, projectID, id uuid.UUID, state string, runID *uuid.UUID, cause error) {
 	var msg *string
 	if cause != nil {
@@ -1963,29 +1723,6 @@ func (d *SourceEventDispatcher) markEvent(ctx context.Context, projectID, id uui
 	if err := d.repo.SetSourceEventState(ctx, projectID, id, state, runID, msg); err != nil && d.log != nil {
 		d.log.Warn("failed to record source event state", "event", id, "error", err)
 	}
-}
-
-// claimRunIsLive reports whether the run a claim points at can still honour it.
-// A claim whose run is gone or terminal is a stale duplicate marker, and the
-// next delivery must be allowed to dispatch instead of being swallowed as a
-// duplicate of a run that already ended (issue #1768).
-//
-// An unreadable run is treated as live: failing closed keeps the duplicate
-// suppression, and the next delivery retries the read. A cancelling run is
-// treated as gone: it will not do work, so a fresh delivery may start one.
-func (d *SourceEventDispatcher) claimRunIsLive(ctx context.Context, runID uuid.UUID) bool {
-	if d.agents == nil {
-		return true
-	}
-	run, err := d.agents.FindRunByID(ctx, runID.String())
-	if err != nil {
-		d.logWarn("could not read the run bound to a source claim", "run_id", runID, "error", err)
-		return true
-	}
-	if run == nil {
-		return false
-	}
-	return runStatusHonoursClaim(run.Status)
 }
 
 // runStatusHonoursClaim reports whether a run in this status still owns the

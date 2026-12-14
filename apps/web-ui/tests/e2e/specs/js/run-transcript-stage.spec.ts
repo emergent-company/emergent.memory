@@ -276,6 +276,87 @@ test.describe('recorded pipeline transcript in the chat workspace', () => {
     await expect.poll(() => page.evaluate(() => window.location.search)).not.toContain('s=');
   });
 
+  test('a failed run_end renders the durable failure banner with its error message', async ({
+    page,
+  }) => {
+    const FAILURE_MSG = 'openai-compatible: endpoint returned 400 (model=deepseek-v4-flash)';
+    await page.route('http://memory.test/**', (route) =>
+      route.fulfill({ contentType: 'text/html', body: CHAT_SKELETON }),
+    );
+    await page.goto('http://memory.test/chat');
+    await page.evaluate(
+      ({ runId, failureMsg }) => {
+        const w = window as unknown as {
+          fetch: (url: unknown) => Promise<Response>;
+          EventSource: unknown;
+          MemoryChatDebug?: boolean;
+        };
+        // Durable failure banner: debug run markers stay off.
+        w.MemoryChatDebug = false;
+        w.fetch = function (url) {
+          const u = String(url);
+          if (u.indexOf('/api/sessions/' + runId + '/history') !== -1) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  conversation_id: runId,
+                  kind: 'run',
+                  can_compose: false,
+                  origin: 'extraction',
+                  agent_id: 'a1',
+                  agent_name: 'Runner',
+                  created_at: '2026-11-04T09:00:00.000Z',
+                  items: [
+                    {
+                      kind: 'message',
+                      run_id: runId,
+                      step_number: 1,
+                      created_at: '2026-11-04T09:00:01.000Z',
+                      role: 'assistant',
+                      content: { text: 'Processed 55 entities' },
+                    },
+                    {
+                      kind: 'run_end',
+                      run_id: runId,
+                      step_number: 10,
+                      created_at: '2026-11-04T09:00:05.000Z',
+                      completed_at: '2026-11-04T09:00:05.000Z',
+                      run_status: 'failed',
+                      error_message: failureMsg,
+                    },
+                  ],
+                  pending_approvals: [],
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } },
+              ),
+            );
+          }
+          if (u.indexOf('/partial/') === 0) return Promise.resolve(new Response('', { status: 200 }));
+          return Promise.resolve(new Response('[]', { status: 200 }));
+        };
+        function FakeEventSource(this: { close: () => void }) {
+          this.close = function () {};
+        }
+        w.EventSource = FakeEventSource;
+      },
+      { runId: RUN_ID, failureMsg: FAILURE_MSG },
+    );
+    const errors = await loadChatSurface(page);
+
+    await page.locator(`[data-action="open-run"][data-id="${RUN_ID}"]`).click();
+
+    const markers = page.locator('#chat-messages .memory-run-marker');
+    const banner = page.locator('#chat-messages .memory-run-marker-failure');
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText('Run failed');
+    await expect(banner).toContainText(FAILURE_MSG);
+    await expect(markers).toHaveAttribute('role', 'alert');
+    // With debug markers off the failed run_end is the only run boundary shown.
+    await expect(markers).toHaveCount(1);
+
+    expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
+  });
+
   test('the pane URL reopens the run transcript', async ({ page }) => {
     await page.route('http://memory.test/**', (route) =>
       route.fulfill({ contentType: 'text/html', body: CHAT_SKELETON }),

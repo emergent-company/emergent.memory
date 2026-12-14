@@ -217,6 +217,7 @@ struct ChatsView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("chats.new")
+                .accessibilityIdentifier(ChatAccessibility.newChat)
             }
         }
     }
@@ -253,9 +254,11 @@ struct ChatsView: View {
                 ForEach(threads) { thread in
                     sessionRow(thread.summary)
                     if !thread.children.isEmpty {
+                        // The mockup's disclosure line, then the child rows
+                        // numbered 1..n under it in the parent's order.
                         DisclosureGroup(isExpanded: expansionBinding(for: thread.id)) {
                             ForEach(thread.children) { child in
-                                sessionRow(child)
+                                sessionRow(child, subChatIndex: thread.subChatIndex(of: child))
                                     .padding(.leading, 3 * .grid)
                             }
                         } label: {
@@ -276,7 +279,7 @@ struct ChatsView: View {
         }
     }
 
-    private func sessionRow(_ summary: SessionSummary) -> some View {
+    private func sessionRow(_ summary: SessionSummary, subChatIndex: Int? = nil) -> some View {
         ChatsSwipeRow(
             summary: summary,
             onArchive: { archive(summary) },
@@ -290,16 +293,23 @@ struct ChatsView: View {
                 // simultaneous drag gesture and the row's long-press, so the
                 // room is pushed programmatically instead (the same route the
                 // session sheet's "Open" action takes).
-                ChatRow(summary: summary, agent: agent, agentName: agentName)
-                    .contentShape(Rectangle())
-                    .onTapGesture { open(summary) }
-                    .onLongPressGesture { sheetSummary = summary }
-                    .accessibilityAddTraits(.isButton)
+                ChatRow(
+                    summary: summary,
+                    agent: agent,
+                    agentName: agentName,
+                    subChatIndex: subChatIndex
+                )
+                .contentShape(Rectangle())
+                .onTapGesture { open(summary) }
+                .onLongPressGesture { sheetSummary = summary }
+                .accessibilityAddTraits(.isButton)
             }
         )
         .listRowBackground(Color.clear)
     }
+}
 
+extension ChatsView {
     /// Opens the branch containing the chat the user currently has open, so a
     /// sub-chat launched from elsewhere is visible (not stranded under a
     /// collapsed parent).

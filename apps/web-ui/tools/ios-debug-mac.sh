@@ -14,6 +14,7 @@
 #                                                     # point at chatsim (or a real
 #                                                     # instance), launch, log
 #   tools/ios-debug-mac.sh test [Filter] [--no-build]  # filtered unit tests
+#   tools/ios-debug-mac.sh test --uitests              # XCUITest loop vs chatsim
 #   tools/ios-debug-mac.sh timeline                   # chatsim's frame timeline
 #   tools/ios-debug-mac.sh --dry-run                  # print the rsync plan only
 #   tools/ios-debug-mac.sh log [predicate]            # live os_log stream for process "Memory"
@@ -270,11 +271,13 @@ case "$cmd" in
     DO_BUILD=1
     USE_CHATSIM=0
     SYNC=1
+    UNINSTALL=0
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --no-build) DO_BUILD=0; shift ;;
         --no-sync) SYNC=0; shift ;;
         --chatsim) USE_CHATSIM=1; shift ;;
+        --uitests) USE_CHATSIM=1; UNINSTALL=1; FILTER="VoiceAgentUITests"; shift ;;
         -*) echo "unknown arg for test: $1" >&2; exit 2 ;;
         *) FILTER="$1"; shift ;;
       esac
@@ -282,6 +285,11 @@ case "$cmd" in
     if [[ "$SYNC" == 1 ]]; then mac_rsync_guarded "$MAC_SRC"; fi
     UDID="$(resolve_udid_exact)"
     mac_ssh "xcrun simctl boot '$UDID' 2>/dev/null || true; xcrun simctl bootstatus '$UDID' -b" >/dev/null
+    # The UI loop's launch arguments seed the connection through the legacy
+    # single-connection path, which only runs with no stored project list.
+    if [[ "$UNINSTALL" == 1 ]]; then
+      mac_ssh "xcrun simctl uninstall '$UDID' '$BUNDLE_ID' >/dev/null 2>&1 || true"
+    fi
 
     TEST_CMD="xcodebuild -project '$MAC_SUBTREE/VoiceAgent.xcodeproj' -scheme '$SCHEME'"
     TEST_CMD="$TEST_CMD -destination 'platform=iOS Simulator,id=$UDID'"

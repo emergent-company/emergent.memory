@@ -317,6 +317,13 @@ RUN apk --no-cache add \
 
 WORKDIR /app
 
+# Record the commit this image was built from. The compose e2e guard
+# (e2e/scripts/check-server-image.sh, #1786) compares this label with the
+# checkout's HEAD and refuses a stack whose image predates it; the release
+# workflow sets the same label through docker/metadata-action.
+ARG GIT_COMMIT=unknown
+LABEL org.opencontainers.image.revision="${GIT_COMMIT}"
+
 # Copy binaries from builders
 COPY --from=server-builder /out/emergent-server /usr/local/bin/
 COPY --from=server-builder /out/emergent-migrate /usr/local/bin/

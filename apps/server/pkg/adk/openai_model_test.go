@@ -846,6 +846,22 @@ func TestOpenAICompatibleModel_CompatChatTemplateKwargs(t *testing.T) {
 	assert.Nil(t, captured.Thinking, "top-level thinking must not be set")
 }
 
+// TestOpenAICompatibleModel_DeepSeekOverridesChatTemplateKwargs verifies that a
+// generic provider compat declaring chat_template_kwargs (notably litellm) still
+// uses DeepSeek's native top-level thinking toggle for DeepSeek model names.
+// Sending chat_template_kwargs leaves DeepSeek in thinking mode, which then
+// rejects assistant turns missing reasoning_content.
+func TestOpenAICompatibleModel_DeepSeekOverridesChatTemplateKwargs(t *testing.T) {
+	captured := captureOpenAIRequestWithCompat(t,
+		VendorCompat{ThinkingStyle: "chat_template_kwargs"}, "deepseek-v4-flash")
+
+	require.NotNil(t, captured.Thinking, "expected top-level thinking object")
+	tm, ok := captured.Thinking.(map[string]any)
+	require.True(t, ok, "thinking should unmarshal to an object, got %T", captured.Thinking)
+	assert.Equal(t, "disabled", tm["type"])
+	assert.Nil(t, captured.ChatTemplateKwargs, "chat_template_kwargs must not be set for DeepSeek")
+}
+
 // TestOpenAICompatibleModel_ZeroCompatLegacyKwargs is a regression guard: a zero
 // VendorCompat on a non-deepseek model must still take the legacy
 // chat_template_kwargs path when thinking is disabled with tools present.

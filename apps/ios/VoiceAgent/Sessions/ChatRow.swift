@@ -15,6 +15,10 @@ struct SessionRoute: Hashable {
 /// Turns, tool calls and the started date are facts of the session sheet, not
 /// the row: at row width they pushed the title into an ellipsis and repeated
 /// what the preview already said.
+///
+/// A row nested under its parent (`subChatIndex`) is the mockup's `.childrow`:
+/// the same mark at the compact 28pt size, the child's numeral in its corner,
+/// and the title a step down from the parent's.
 struct ChatRow: View {
     let summary: SessionSummary
     /// The agent the conversation belongs to, when the caller could resolve it
@@ -24,14 +28,15 @@ struct ChatRow: View {
     /// The agent's display name, for the monogram fallback when the record is
     /// not in the store (or was deleted). `nil` draws no tile at all.
     var agentName: String?
+    /// The conversation's 1-based position among its parent's sub-chats, when
+    /// this row is nested under that parent's disclosure. Non-nil draws the
+    /// compact tile with the numeral badge; a top-level row leaves it nil and
+    /// keeps the full-size mark.
+    var subChatIndex: Int?
 
     var body: some View {
         HStack(alignment: .top, spacing: 2 * .grid) {
-            if let agent {
-                AgentIconTile(icon: agent.icon, color: agent.color)
-            } else if let agentName, !agentName.isEmpty {
-                AgentAvatar(name: agentName, size: AgentTileMetrics.side)
-            }
+            identityTile
             VStack(alignment: .leading, spacing: 1 * .grid) {
                 HStack(spacing: 2 * .grid) {
                     title
@@ -53,26 +58,60 @@ struct ChatRow: View {
         .padding(.vertical, 1 * .grid)
     }
 
+    /// The leading mark: the agent's identity tile (or the name monogram) at
+    /// row size, or — when the row is a sub-chat — the compact variant with the
+    /// child's numeral badge in its bottom-trailing corner.
+    private var identityTile: some View {
+        Group {
+            if let agent {
+                AgentIconTile(icon: agent.icon, color: agent.color, style: tileStyle)
+            } else if let agentName, !agentName.isEmpty {
+                AgentAvatar(name: agentName, size: tileSide)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if let subChatIndex {
+                SubChatNumeralBadge(index: subChatIndex)
+                    .offset(x: AgentTileMetrics.badgeOverhang, y: AgentTileMetrics.badgeOverhang)
+            }
+        }
+    }
+
+    private var tileStyle: AgentTileStyle {
+        subChatIndex == nil ? .row : .child
+    }
+
+    /// The monogram fallback follows the same size as the tile it stands in for.
+    private var tileSide: CGFloat {
+        tileStyle.side
+    }
+
     /// The title line: the conversation title when there is one, otherwise the
     /// first message, otherwise a neutral placeholder.
     @ViewBuilder
     private var title: some View {
         if let title = summary.title, !title.isEmpty {
             Text(title)
-                .font(MemoryFont.cardHeader)
+                .font(titleFont)
                 .foregroundStyle(.fg0)
                 .lineLimit(1)
         } else if let preview = summary.preview, !preview.isEmpty {
             Text(preview)
-                .font(MemoryFont.cardHeader)
+                .font(titleFont)
                 .foregroundStyle(.fg0)
                 .lineLimit(1)
         } else {
             Text("chats.preview.placeholder")
-                .font(MemoryFont.cardHeader)
+                .font(titleFont)
                 .foregroundStyle(.fg3)
                 .lineLimit(1)
         }
+    }
+
+    /// A child row's title is the mockup's 13.5px variant; the parent keeps the
+    /// row header size.
+    private var titleFont: Font {
+        subChatIndex == nil ? MemoryFont.cardHeader : MemoryFont.rowChildTitle
     }
 
     /// The time at the trailing edge: the clock today, a short date before that,

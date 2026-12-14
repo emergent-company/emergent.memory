@@ -51,6 +51,22 @@ func TestValidateGatewayWorkRules(t *testing.T) {
 	if err := validateGatewayWorkRules(def, compiled); err == nil {
 		t.Fatal("unknown field accepted")
 	}
+	def.WorkConfig.ObjectRules[0].Fields = nil
+
+	// Claim actions are a closed vocabulary; the UI must not persist a spelling
+	// the runtime tool will never accept.
+	def.WorkConfig.ObjectRules[0].ClaimActions = []string{"take", "hold", "hand_off"}
+	if err := validateGatewayWorkRules(def, compiled); err != nil {
+		t.Fatalf("valid claim actions rejected: %v", err)
+	}
+	def.WorkConfig.ObjectRules[0].ClaimActions = []string{"grab"}
+	if err := validateGatewayWorkRules(def, compiled); err == nil {
+		t.Fatal("unknown claim action accepted")
+	}
+	def.WorkConfig.ObjectRules[0].ClaimActions = []string{"take", "take"}
+	if err := validateGatewayWorkRules(def, compiled); err == nil {
+		t.Fatal("duplicate claim action accepted")
+	}
 }
 
 func TestApplyWorkBoardItemsPerType(t *testing.T) {

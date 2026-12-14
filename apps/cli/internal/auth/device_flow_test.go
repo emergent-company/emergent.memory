@@ -309,3 +309,24 @@ func TestGetUserInfo_InvalidToken(t *testing.T) {
 	assert.Nil(t, userInfo)
 	assert.Contains(t, err.Error(), "401")
 }
+
+func TestResolveOAuthClientID(t *testing.T) {
+	cases := []struct {
+		name      string
+		env       string
+		published string
+		want      string
+	}{
+		{"hosted default when nothing is set", "", "", hostedOAuthClientID},
+		{"server-published id beats the hosted default", "", "self-hosted-cli-client", "self-hosted-cli-client"},
+		{"env override beats the server-published id", "env-cli-client", "self-hosted-cli-client", "env-cli-client"},
+		{"blank env falls through to the server-published id", "   ", "self-hosted-cli-client", "self-hosted-cli-client"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MEMORY_OAUTH_CLIENT_ID", tc.env)
+			assert.Equal(t, tc.want, ResolveOAuthClientID(tc.published))
+		})
+	}
+}

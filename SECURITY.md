@@ -57,8 +57,99 @@ so a workflow on a scratch branch gets no value at all.
 
 | environment | deployment branch policy | secrets |
 |---|---|---|
-| `signing` | branch `main`, tag `v*` | `APPLE_DIST_CERT_BASE64`, `APPLE_DIST_CERT_PASSWORD`, `APP_STORE_CONNECT_API_KEY`, `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_KEY_ID`, `CERTIFICATE_BASE64`, `CERTIFICATE_PASSWORD`, `DEVELOPMENT_TEAM`, `SPARKLE_PRIVATE_KEY` |
+| `signing` | branch `main`, branch `dev`, tag `v*` | `APPLE_DIST_CERT_BASE64`, `APPLE_DIST_CERT_PASSWORD`, `APP_STORE_CONNECT_API_KEY`, `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_KEY_ID`, `CERTIFICATE_BASE64`, `CERTIFICATE_PASSWORD`, `DEVELOPMENT_TEAM`, `SPARKLE_PRIVATE_KEY` |
 | `dev-dispatch` | branch `dev` | `GH_APP_ID`, `GH_APP_PRIVATE_KEY` |
+
+`dev` on `signing` is deliberate: it is the integration branch feature PRs merge
+into, and an internal TestFlight build has to be cut from it — a build cut from
+`main` silently reverted work already on `dev` (#2065). Arbitrary feature
+branches are still refused, so a contributor cannot read the signing material
+from their own branch.
+
+That is only as narrow as who can write `dev` itself: `dev` must be
+branch-protected and must refuse direct pushes, or an agent or contributor who
+can push `dev` can add a workflow that declares `signing` and read the signing
+material. `check-environment-policy.py --live` therefore reads
+`GET /repos/{owner}/{repo}/branches/dev/protection` and reports a finding when
+`dev` is unprotected, or when its protection neither requires a pull request nor
+restricts who can push. The branch-protection setting is repository state, not a
+file, so a passing live run is the record that it was verified.
+
+### Verify the deployment branch policy
+
+The policy is a repository setting, not a file, so it can drift from this
+document without a commit. Read it with the API:
+
+```sh
+gh api repos/emergent-company/emergent.memory/environments/signing \
+  --jq '{policy: .deployment_branch_policy}'
+gh api repos/emergent-company/emergent.memory/environments/signing/deployment-branch-policies \
+  --jq '.branch_policies[] | "\(.type) \(.name)"'
+gh api repos/emergent-company/emergent.memory/environments/dev-dispatch \
+  --jq '{policy: .deployment_branch_policy}'
+```
+
+`"deployment_branch_policy": null` (or `protected_branches: false` with
+`custom_branch_policies: false`) means **any branch** whose workflow declares the
+environment can read its secrets. That was the state behind #2062: a
+`workflow_dispatch` of `ios-release.yml` at `--ref dev` was admitted and
+uploaded a build, while the workflow comment claimed a `main`/`v*` policy GitHub
+was not enforcing. A maintainer must apply the two rows above.
+
+`protected_branches: true` is **not** an alternative spelling of the two rows:
+GitHub ORs the settings, so it admits *every* protected branch in addition to any
+custom list. A newly protected `release/*` branch would then gain access to the
+signing material, so the guard reports it as a finding even when the custom list
+names exactly `main`, `dev` and `v*`.
+
+`.github/scripts/check-environment-policy.py --live --repo OWNER/NAME` checks the
+live policy against the two rows above, checks the `dev` branch protection that
+makes admitting `dev` safe, and prints the exact `gh api` calls that create a
+missing policy. It needs a repository admin token: `GITHUB_TOKEN` has no
+`Environments` permission, so the required `ci` job runs the guard's fixture
+suite (`check-environment-policy.test.sh`) instead, and the live half stays a
+maintainer runbook step. Exit code 1 means a policy, environment or `dev`
+protection is wrong; exit code 2 means the credential could not read the setting
+and is **not** a pass.
+
+The live check is not scheduled, so a policy can silently regress to `null`
+between runs: run it after any environment change and before each release.
+Wiring it to a schedule needs a credential that can read environment settings,
+which must not be a repository secret; a dedicated GitHub App token scoped to
+`Environments: read` is the intended follow-up.
+
+The signing workflows' own comments are kept in step by the same guard's
+`--tree` mode. This repository's lane token has no `workflows` permission, so
+the comment hunk ships as `.github/scripts/signing-environment-policy.patch`;
+preflight reports that hand-off as PENDING (never as a pass) until a credential
+with `workflows: write` applies the patch and deletes it. Because
+`.github/scripts/**` is pushable without `workflows: write`, both the patch and
+the branch-controlled guard are untrusted input to that credentialed lane:
+both `--tree` and `--apply` reject a patch that touches anything other than
+comment lines in the three signing workflows (exit 1, never PENDING), and the
+remediation is the validated `--apply` run from a trusted guard copy extracted
+from the protected `main` branch — never the branch-controlled
+`.github/scripts/check-environment-policy.py`:
+
+```bash
+git show origin/main:.github/scripts/check-environment-policy.py > /tmp/check-environment-policy.py
+python3 /tmp/check-environment-policy.py --apply --root .
+```
+
+The same rule applies to the `ios-release-xcode-path.sh` hand-off: in the
+`workflows: write` lane run a copy extracted from the protected `main` branch,
+never the branch-controlled script:
+
+```bash
+git show origin/main:.github/scripts/ios-release-xcode-path.sh > /tmp/ios-release-xcode-path.sh
+bash /tmp/ios-release-xcode-path.sh --apply --root .
+```
+
+Preflight treats that PENDING state as intentionally
+non-blocking — this lane cannot change `.github/workflows/**`, and failing
+every PR for the hand-off would pressure maintainers to drop the guard — but
+it prints a warning on every run, and every other exit code fails the required
+job.
 
 The jobs that read them declare the environment: `ios-release.yml` `build`,
 `mac-release.yml` `build` and `mac-dev.yml` `build` (`signing`), and

@@ -6,6 +6,28 @@ import "testing"
 // over the domain tree can only fail on a query that exists; these fixtures make
 // the detector itself fail on the shapes that motivated #1259 — a builder read
 // it could not see, and two correct writes it wrongly flagged.
+//
+// What the detector sees, and what it deliberately does not. The walk is only as
+// strong as the source shapes this regex-based scan recognises, so the limits
+// are named here rather than left to be discovered:
+//
+//   - raw SQL inside a backtick literal that names
+//     kb.project_object_schema_registry in FROM/JOIN (its INSERT/UPDATE/DELETE
+//     statements are classified as writes and skipped), and
+//   - a `.NewSelect()` chain that names the table as a string literal
+//     (`.Table("kb.project_object_schema_registry")`), the entity as a model
+//     ((*ProjectObjectSchemaRegistry)(nil), &ProjectObjectSchemaRegistry{}), or
+//     `.Model(&x)` where x is declared `var x ProjectObjectSchemaRegistry`.
+//
+// It does not see, and therefore cannot fail on, `.Model(p)` for a variable or
+// parameter p of type *ProjectObjectSchemaRegistry (the regex only follows the
+// value declaration and `&x`), nor `.Table(name)` for a constant or variable
+// holding the table name (only a string literal matches). The last two fixtures
+// pin that blindness: both are unfiltered reads the detector would report if it
+// could see them, and both assert zero findings, so widening the detector forces
+// this comment and those fixtures to change instead of leaving a stale claim
+// behind. Neither shape exists in the domain tree today; they are the residual
+// holes in the guard, not a licence to write them.
 func TestDomainRegistryReadLintDetector(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -82,6 +104,14 @@ func TestDomainRegistryReadLintDetector(t *testing.T) {
 		{
 			name: "a builder write is not a read",
 			src:  "func f() {\n\t_, err := r.db.NewDelete().\n\t\tModel((*ProjectObjectSchemaRegistry)(nil)).\n\t\tWhere(\"id = ?\", id).\n\t\tExec(ctx)\n\t_ = err\n}\n",
+		},
+		{
+			name: "a builder model through a pointer variable is invisible to the detector",
+			src:  "func f(p *ProjectObjectSchemaRegistry) {\n\terr := r.db.NewSelect().\n\t\tModel(p).\n\t\tWhere(\"project_id = ?\", projectID).\n\t\tScan(ctx)\n\t_ = err\n}\n",
+		},
+		{
+			name: "a builder Table named by a constant is invisible to the detector",
+			src:  "const registryTable = \"kb.project_object_schema_registry\"\n\nfunc f() {\n\terr := r.db.NewSelect().\n\t\tTable(registryTable).\n\t\tWhere(\"project_id = ?\", projectID).\n\t\tScan(ctx)\n\t_ = err\n}\n",
 		},
 	}
 

@@ -66,6 +66,10 @@ type ModelLimitResolver interface {
 	// current request context (project → org → env hierarchy). Returns 0 if
 	// unknown; callers should treat 0 as "no limit".
 	GetInputLimit(ctx context.Context) (int, error)
+	// GetOutputLimit returns the max_output_tokens for the active model in the
+	// current request context. Returns 0 if unknown; callers should treat 0 as
+	// "unknown" and fall back to their own default.
+	GetOutputLimit(ctx context.Context) (int, error)
 }
 
 // ModelResolver resolves the effective generative model name for a project.

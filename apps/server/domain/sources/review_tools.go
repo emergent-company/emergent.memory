@@ -247,12 +247,9 @@ type ReviewToolHandler struct {
 	minter      *githubapp.TokenMinter
 	newClient   func(baseURL, token string) *githubapp.Client
 	workItems   WorkItemStatusWriter
-	links       IssuePRLinkReader
-	reworker    WorkItemReworker
 	reviewGates reviewGateRecorder
 	agentRuns   reviewerRunReader
 	factWriter  WorkItemFactWriter
-	workRules   WorkRulePickupReader
 	log         *slog.Logger
 	// maxResultBytes is the agent executor's per-result model-context bound. A diff
 	// bigger than this would reach the model cut while this run had already
@@ -285,29 +282,11 @@ type WorkItemStatusWriter interface {
 	UpdateWorkObjectStatus(ctx context.Context, projectID, canonicalID, status, reviewStatus string) (bool, error)
 }
 
-// WorkItemReworker transitions a linked issue to revision and enqueues its
-// assigned coding agent with the review feedback.
-type WorkItemReworker interface {
-	RequestWorkItemChanges(ctx context.Context, projectID, canonicalID, author, text string) error
-}
-
 // WorkItemFactWriter stores a review verdict as a fact on the pull-request
 // object. The write is head-bound: a verdict for a superseded head is refused
 // rather than stamped onto the current one.
 type WorkItemFactWriter interface {
 	RecordReviewVerdictFact(ctx context.Context, projectID uuid.UUID, objType string, ref graph.ExternalRefIdentity, verdict, headSHA, summary string) (bool, error)
-}
-
-// WorkRulePickupReader answers whether a configured work rule already owns a
-// (object type, status) pickup. It lets the review path stand down its direct
-// rework dispatch when an agent's rule will consume the verdict fact instead.
-type WorkRulePickupReader interface {
-	HasWorkRulePickup(ctx context.Context, projectID, objectType, status string) (bool, error)
-}
-
-// IssuePRLinkReader reads the server-owned issue/PR link.
-type IssuePRLinkReader interface {
-	FindSourceIssuePRLink(ctx context.Context, projectID uuid.UUID, repo string, prNumber int) (*SourceIssuePRLink, error)
 }
 
 // SetWorkItemStatusWriter injects the graph work-object writer.
@@ -316,13 +295,6 @@ func (h *ReviewToolHandler) SetWorkItemStatusWriter(w WorkItemStatusWriter) { h.
 // SetWorkItemFactWriter injects the graph writer that turns a verdict into a
 // stored fact on the pull-request object.
 func (h *ReviewToolHandler) SetWorkItemFactWriter(w WorkItemFactWriter) { h.factWriter = w }
-
-// SetWorkRulePickupReader injects the work-rule lookup used to decide whether a
-// configured rule already owns rework.
-func (h *ReviewToolHandler) SetWorkRulePickupReader(r WorkRulePickupReader) { h.workRules = r }
-
-// SetWorkItemReworker injects the coding rework dispatcher.
-func (h *ReviewToolHandler) SetWorkItemReworker(r WorkItemReworker) { h.reworker = r }
 
 // SetReviewGateService injects the server-owned review aggregator.
 func (h *ReviewToolHandler) SetReviewGateService(g *ReviewGateService) {
@@ -336,17 +308,13 @@ func (h *ReviewToolHandler) SetReviewGateService(g *ReviewGateService) {
 	h.reviewGates = g
 }
 
-// SetAgentRuns injects the run reader used to identify the reviewer agent. The
-// same repository answers work-rule pickup questions, so the review path can
-// recognise a configured fix rule on the pull-request object.
+// SetAgentRuns injects the run reader used to identify the reviewer agent.
 func (h *ReviewToolHandler) SetAgentRuns(r *agents.Repository) {
 	if r == nil {
 		h.agentRuns = nil
-		h.workRules = nil
 		return
 	}
 	h.agentRuns = r
-	h.workRules = r
 }
 
 // NewReviewToolHandler builds the handler from the deployment config. The
@@ -369,7 +337,6 @@ func NewReviewToolHandler(repo *Repository, cfg *config.Config, log *slog.Logger
 	}
 	return &ReviewToolHandler{
 		repo:       repo,
-		links:      repo,
 		key:        key,
 		apiBaseURL: baseURL,
 		minter:     githubapp.NewTokenMinter(baseURL, nil),
@@ -1841,21 +1808,6 @@ func (h *ReviewToolHandler) markHeadAncestryOnly(ctx context.Context, client *gi
 	}
 }
 
-func (h *ReviewToolHandler) linkedIssue(ctx context.Context, projectID, repo string, number int) *SourceIssuePRLink {
-	if h.links == nil || projectID == "" || repo == "" || number <= 0 {
-		return nil
-	}
-	projectUUID, err := uuid.Parse(projectID)
-	if err != nil {
-		return nil
-	}
-	link, err := h.links.FindSourceIssuePRLink(ctx, projectUUID, repo, number)
-	if err != nil {
-		return nil
-	}
-	return link
-}
-
 // executeReviewSubmit enforces the live-head binding and the same-run evidence
 // rule, then posts the review, the reviewed check and the merge-guard marker
 // with byte-exact text.
@@ -1970,7 +1922,6 @@ func (h *ReviewToolHandler) executeReviewSubmit(ctx context.Context, client *git
 	// rule (a repair agent's pickup) can own the next step. The write is refused
 	// for a superseded head, and a source re-sync of a new head clears it because
 	// the ordinary subject upsert replaces the reviewed_* properties.
-	factRecorded := false
 	if h.factWriter != nil && resolved != nil && resolved.source != nil && resolved.source.ID != uuid.Nil {
 		factVerdict := ""
 		switch {
@@ -1983,13 +1934,11 @@ func (h *ReviewToolHandler) executeReviewSubmit(ctx context.Context, client *git
 		}
 		if factVerdict != "" {
 			ref := githubRef(resolved.source.ID, repo, number, "")
-			recorded, factErr := h.factWriter.RecordReviewVerdictFact(graph.WithSourceActor(ctx, resolved.source.ID),
-				uuid.MustParse(projectID), "GitHubPullRequest", ref, factVerdict, headSHA, summary)
-			if factErr != nil && h.log != nil {
+			if _, factErr := h.factWriter.RecordReviewVerdictFact(graph.WithSourceActor(ctx, resolved.source.ID),
+				uuid.MustParse(projectID), "GitHubPullRequest", ref, factVerdict, headSHA, summary); factErr != nil && h.log != nil {
 				h.log.Warn("sources: review verdict fact was not recorded",
 					"repo", repo, "number", number, "head", headSHA, "error", factErr)
 			}
-			factRecorded = recorded
 		}
 	}
 	// A board-dispatched review lane is finalized from the verdict; a direct
@@ -2001,32 +1950,11 @@ func (h *ReviewToolHandler) executeReviewSubmit(ctx context.Context, client *git
 		}
 		_, _ = h.workItems.UpdateWorkObjectStatus(auth.WithActor(ctx, graph.ActorSystem, nil), projectID, canonicalID, laneStatus, "review")
 	}
-	// A blocking verdict must have a consumer, whatever dispatched this run. When
-	// a work rule already picks the pull-request object up in changes_requested,
-	// that rule owns rework and the source must not enqueue a second, competing
-	// run. Otherwise fall back to the automatic #1091 path: transition the linked
-	// issue review→revision and enqueue its coding agent with the finding; that
-	// run pushes to the existing PR branch and the new head is reviewed by a
-	// fresh lane. A lookup failure counts as "no rule", so a transient read error
-	// can only duplicate the automatic path, never strand the finding.
-	if verdict == "CHANGES_REQUESTED" {
-		ruleOwnsRework := false
-		if factRecorded && h.workRules != nil {
-			ruleOwnsRework = h.ruleOwnsChangesRequested(ctx, projectID)
-		}
-		if !ruleOwnsRework {
-			if link := h.linkedIssue(ctx, projectID, repo, number); link != nil {
-				issueCanonical := link.IssueCanonicalID.String()
-				reworked := false
-				if h.reworker != nil {
-					reworked = h.reworker.RequestWorkItemChanges(ctx, projectID, issueCanonical, "review", summary) == nil
-				}
-				if !reworked && h.workItems != nil {
-					_, _ = h.workItems.UpdateWorkObjectStatus(auth.WithActor(ctx, graph.ActorSystem, nil), projectID, issueCanonical, "revision", "review")
-				}
-			}
-		}
-	}
+	// The verdict is a fact only. How a blocking verdict is acted on — a repair
+	// agent picking up the pull-request object, or a rule on the linked issue —
+	// lives in the project's agent/work configuration, never in this source. The
+	// source records the verdict and finalizes its own lane; it never enqueues a
+	// rework run of its own.
 	return &mcp.ToolResult{
 		Content: []mcp.ContentBlock{{Type: "text", Text: fmt.Sprintf("%s posted for %s#%d at %s", verdict, repo, number, headSHA)}},
 		StructuredContent: resolved.fields(map[string]any{
@@ -2038,25 +1966,6 @@ func (h *ReviewToolHandler) executeReviewSubmit(ctx context.Context, client *git
 			"conclusion": conclusion,
 		}),
 	}, nil
-}
-
-// ruleOwnsChangesRequested reports whether a configured agent work rule picks
-// up a GitHubPullRequest in changes_requested. It is deliberately fail-open
-// toward the automatic rework path: a lookup error means "no rule", because a
-// duplicate dispatch is recoverable while a dropped finding is not.
-func (h *ReviewToolHandler) ruleOwnsChangesRequested(ctx context.Context, projectID string) bool {
-	if h.workRules == nil {
-		return false
-	}
-	owned, err := h.workRules.HasWorkRulePickup(ctx, projectID, "GitHubPullRequest", graph.ReviewVerdictChangesRequested)
-	if err != nil {
-		if h.log != nil {
-			h.log.Warn("sources: could not read work-rule pickup for a blocking verdict; using the automatic rework path",
-				"project_id", projectID, "error", err)
-		}
-		return false
-	}
-	return owned
 }
 
 // requireCompleteDiffRead is the finishing path for a diff too large for one

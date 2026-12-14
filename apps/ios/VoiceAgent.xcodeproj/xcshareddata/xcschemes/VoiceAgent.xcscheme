@@ -41,6 +41,17 @@
                ReferencedContainer = "container:VoiceAgent.xcodeproj">
             </BuildableReference>
          </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "A20642062DEDDA1D0023C201"
+               BuildableName = "VoiceAgentUITests.xctest"
+               BlueprintName = "VoiceAgentUITests"
+               ReferencedContainer = "container:VoiceAgent.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
    </TestAction>
    <LaunchAction

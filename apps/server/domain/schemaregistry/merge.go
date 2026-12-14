@@ -310,6 +310,25 @@ func (r *Repository) MergeType(ctx context.Context, projectID, userID, typeName 
 			return retireRefusal(source.TypeName, children)
 		}
 
+		// Serialise with object creation before reading the rows the merge will
+		// rewrite. A create under the source spelling takes FOR SHARE on this
+		// same registry row in the kb.guard_graph_object_type_not_retired trigger
+		// (migration 00358): a create that commits first makes this lock wait and
+		// is then part of the retype pass, and a create that starts after this
+		// lock blocks until the source is archived and is refused instead of
+		// being stranded. The type-tree lock serialises registry writers; this
+		// row lock serialises object creators, which do not take that lock
+		// (issue #2086).
+		if err := lockRegistryRowForUpdate(ctx, tx, projectID, source.ID); err != nil {
+			if errors.Is(err, errTypeRowAlreadyRetired) {
+				return apperror.NewConflict(fmt.Sprintf(
+					"type %q was retired by another request while the merge ran; the merge has been rolled back, retry to see its current state",
+					source.TypeName,
+				))
+			}
+			return err
+		}
+
 		resolver, err := r.mergeResolver(rows)
 		if err != nil {
 			return err
@@ -1120,18 +1139,28 @@ func writeMergePage(ctx context.Context, tx bun.Tx, targetName string, updates [
 	return nil
 }
 
-// remapObjectProperties applies the mapping to one object's property object.
+// mergePropertyConflict is one row's value conflict before it is attributed to
+// the kind of row that holds the property object: an object (with its id and
+// key) or a relationship (with its id). Both merges resolve it the same way, so
+// the conversion itself reports it without assuming the row type.
+type mergePropertyConflict struct {
+	from string
+	to   string
+}
+
+// remapProperties applies the mapping to one property object.
 //
 // Only mapped keys are read or written: a key the source type never declared is
 // outside the conversion's contract and rides along untouched. A destination that
-// already holds a different value is a conflict, resolved by valuePolicy.
-func remapObjectProperties(
-	objectID string,
-	key *string,
+// already holds a different value is a conflict, resolved by valuePolicy. subject
+// names the row in an error, so an object and a relationship read the same
+// conversion with their own identity.
+func remapProperties(
+	subject string,
 	raw json.RawMessage,
 	mapping []mergeMapping,
 	valuePolicy string,
-) (json.RawMessage, []MergeValueConflict, error) {
+) (json.RawMessage, []mergePropertyConflict, error) {
 	if len(raw) == 0 {
 		// Unreachable through the column (it is NOT NULL with a '{}' default),
 		// but a nil raw must not become a NULL write, which the constraint would
@@ -1148,15 +1177,15 @@ func remapObjectProperties(
 		// that is not one cannot be converted without guessing, and guessing here
 		// would silently discard whatever it holds.
 		return nil, nil, apperror.NewValidation(fmt.Sprintf(
-			"object %s has properties that are not a JSON object, so the merge cannot convert them; repair that object first",
-			describeObject(objectID, key),
+			"%s has properties that are not a JSON object, so the merge cannot convert them; repair that row first",
+			subject,
 		))
 	}
 	if properties == nil {
 		properties = map[string]json.RawMessage{}
 	}
 
-	conflicts := make([]MergeValueConflict, 0, 1)
+	conflicts := make([]mergePropertyConflict, 0, 1)
 	changed := false
 	for _, m := range mapping {
 		if m.drop {
@@ -1174,10 +1203,11 @@ func remapObjectProperties(
 			continue
 		}
 		if existing, held := properties[m.to]; held && !jsonValuesEqual(existing, value) {
+			// A different value already under the destination is a conflict under
+			// every policy; overwrite resolves it by writing the source value below
+			// instead of keeping the destination's, but the report still counts it.
+			conflicts = append(conflicts, mergePropertyConflict{from: m.from, to: m.to})
 			if valuePolicy == MergeValueConflictKeepTarget || valuePolicy == MergeValueConflictFail {
-				conflicts = append(conflicts, MergeValueConflict{
-					ObjectID: objectID, Key: key, From: m.from, To: m.to,
-				})
 				// keep_target: the destination keeps the value it holds.
 				delete(properties, m.from)
 				changed = true
@@ -1198,6 +1228,28 @@ func remapObjectProperties(
 		return nil, nil, apperror.NewInternal("encode merged object properties", err)
 	}
 	return encoded, conflicts, nil
+}
+
+// remapObjectProperties applies the shared conversion to one object's property
+// object and attributes any conflict to that object.
+func remapObjectProperties(
+	objectID string,
+	key *string,
+	raw json.RawMessage,
+	mapping []mergeMapping,
+	valuePolicy string,
+) (json.RawMessage, []MergeValueConflict, error) {
+	properties, rawConflicts, err := remapProperties(describeObject(objectID, key), raw, mapping, valuePolicy)
+	if err != nil {
+		return nil, nil, err
+	}
+	conflicts := make([]MergeValueConflict, 0, len(rawConflicts))
+	for _, conflict := range rawConflicts {
+		conflicts = append(conflicts, MergeValueConflict{
+			ObjectID: objectID, Key: key, From: conflict.from, To: conflict.to,
+		})
+	}
+	return properties, conflicts, nil
 }
 
 // jsonValuesEqual compares two raw JSON values semantically, so a reordered

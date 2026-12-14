@@ -93,6 +93,10 @@ choice when one login should cover several projects.
 If the server is running in standalone mode it has no OAuth issuer; use an API
 key or project token instead.
 
+A self-hosted server publishes its own Zitadel `memory-cli` client id at
+`/api/auth/issuer`, so the device flow works without extra setup. If it does
+not, set `MEMORY_OAUTH_CLIENT_ID` to that client id before `memory login`.
+
 ### Static bearer token: `memory set-token`
 
 ```bash

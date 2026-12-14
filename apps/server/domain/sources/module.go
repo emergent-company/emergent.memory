@@ -157,7 +157,7 @@ var SourceEventsModule = fx.Module("source-events",
 		NewSchemaProvisioner,
 		NewReviewGateService,
 	),
-	fx.Invoke(RegisterSourceEventRoutes, WireAgentRepository, WireSourceWorkObjectStore, WireSourceCredentialMinter, WireWorkInvocationResolver, WireWorkIssueClaimer, WireSourceObjectTypes, WireSourceReviewGates, WireReviewToolReviewGates, WireReviewToolAgentRuns, WireReviewToolReworker, WireSourceEventReworker, WireWorkBudgetParkListener, WireWorkBlockedListener, WireAgentDisabledSkipListener, WireRunTerminalListener),
+	fx.Invoke(RegisterSourceEventRoutes, WireAgentRepository, WireSourceWorkObjectStore, WireSourceCredentialMinter, WireWorkInvocationResolver, WireWorkIssueClaimer, WireSourceObjectTypes, WireSourceReviewGates, WireReviewToolReviewGates, WireReviewToolAgentRuns, WireWorkBudgetParkListener, WireWorkBlockedListener, WireAgentDisabledSkipListener, WireRunTerminalListener),
 )
 
 // WireSourceCredentialMinter lets the executor mint a source-scoped GitHub App
@@ -284,22 +284,5 @@ func WireReviewToolReviewGates(h *ReviewToolHandler, g *ReviewGateService) {
 func WireReviewToolAgentRuns(h *ReviewToolHandler, r *agents.Repository) {
 	if h != nil && r != nil {
 		h.SetAgentRuns(r)
-	}
-}
-
-// WireReviewToolReworker lets a CHANGES_REQUESTED verdict transition the linked
-// issue to revision and enqueue its coding agent with the review feedback.
-func WireReviewToolReworker(h *ReviewToolHandler, wa *agents.WorkActionService) {
-	if h != nil && wa != nil {
-		h.SetWorkItemReworker(wa)
-	}
-}
-
-// WireSourceEventReworker lets a failing PR check suite transition the linked
-// issue review→revision through the same rework path (and revision cap) as a
-// reviewer requesting changes.
-func WireSourceEventReworker(d *SourceEventDispatcher, wa *agents.WorkActionService) {
-	if d != nil && wa != nil {
-		d.SetWorkItemReworker(wa)
 	}
 }

@@ -117,6 +117,7 @@ struct ChatSessionView: View {
             title: headerTitle,
             subtitle: headerSubtitle,
             subtitleFont: headerRunStatus == nil && route.conversationID != nil ? MemoryFont.metaMono : MemoryFont.meta,
+            subtitleIdentifier: ChatAccessibility.runStatus,
             // No mode picker when the project has voice disabled: there is no
             // call to switch to, and text must not look conditional.
             trailing: voiceEnabled ? AnyView(modePicker) : nil
@@ -295,6 +296,7 @@ extension ChatSessionView {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 4 * .grid)
                         .padding(.bottom, 1 * .grid)
+                        .accessibilityIdentifier(ChatAccessibility.interruptedBanner)
                 }
                 if !queue.items.isEmpty {
                     ChatQueueRowsView(

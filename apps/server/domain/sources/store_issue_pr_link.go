@@ -82,3 +82,22 @@ func (r *Repository) FindSourceIssuePRLinkByHeadSHA(ctx context.Context, project
 	}
 	return &link, nil
 }
+
+// ListOpenSourceIssuePRLinks returns open issue/pull-request links across
+// projects, oldest updated first, bounded by limit. The failed-check sweep uses
+// it to find board items whose pull request is red and still waiting in review.
+func (r *Repository) ListOpenSourceIssuePRLinks(ctx context.Context, limit int) ([]*SourceIssuePRLink, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	var links []*SourceIssuePRLink
+	if err := r.db.NewSelect().Model(&links).
+		Where("ipr.state = ?", "open").
+		Where("ipr.issue_number > 0").
+		Order("ipr.updated_at ASC").
+		Limit(limit).
+		Scan(ctx); err != nil {
+		return nil, apperror.NewDatabase("failed to list open issue pull request links", err)
+	}
+	return links, nil
+}

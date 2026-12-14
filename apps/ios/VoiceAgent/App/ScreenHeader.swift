@@ -16,6 +16,9 @@ struct ScreenHeader: View {
     /// Subtitle font; defaults to the meta ramp (the session detail passes a
     /// monospaced font for the room id).
     var subtitleFont: Font = MemoryFont.meta
+    /// Optional accessibility identifier for the subtitle line. Passed by the
+    /// chat screen so the run-status header can be addressed by UI tests.
+    var subtitleIdentifier: String?
     /// Optional trailing control (mode picker, list actions). `AnyView`
     /// because the header is a concrete `View` and its callers pass different
     /// controls.
@@ -47,10 +50,7 @@ struct ScreenHeader: View {
                     // showing (titles can carry runtime agent names) (#1948).
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 if let subtitle {
-                    subtitle
-                        .font(subtitleFont)
-                        .foregroundStyle(.fg3)
-                        .lineLimit(1)
+                    subtitleView(subtitle)
                 }
             }
             Spacer()
@@ -61,5 +61,18 @@ struct ScreenHeader: View {
         .padding(.horizontal, 4 * .grid)
         .padding(.top, 1 * .grid)
         .padding(.bottom, 2 * .grid)
+    }
+
+    @ViewBuilder
+    private func subtitleView(_ subtitle: Text) -> some View {
+        let line = subtitle
+            .font(subtitleFont)
+            .foregroundStyle(.fg3)
+            .lineLimit(1)
+        if let subtitleIdentifier {
+            line.accessibilityIdentifier(subtitleIdentifier)
+        } else {
+            line
+        }
     }
 }

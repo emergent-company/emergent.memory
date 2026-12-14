@@ -1271,8 +1271,17 @@ func (r *Repository) UpdateAssignment(ctx context.Context, projectID, assignment
 // types the project already tracks to the next discovery run and kept the pack's
 // definitions alive in every registry read (issue #1792). Only rows this pack
 // contributes go — a project-authored row (schema_id NULL) and another pack's
-// rows are untouched. The write takes the per-project type-tree lock every
-// registry writer takes, so it cannot race an install or a tree reconciliation.
+// rows are untouched.
+//
+// A row is kept when another live assignment's pack still declares the same
+// type name. Cross-pack sharing is supported (refuseShadowedParentConflict
+// allows a second pack to declare a name another installed pack owns, and the
+// registry row names whichever pack owned it last), so schema_id alone does not
+// prove the type is gone: uninstalling the owner would otherwise drop a
+// declaration a remaining pack still contributes, leaving discovery's
+// existing-types prompt and graph validation without the type (#2020). The
+// write takes the per-project type-tree lock every registry writer takes, so it
+// cannot race an install or a tree reconciliation.
 func (r *Repository) DeleteAssignment(ctx context.Context, projectID, assignmentID string) error {
 	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		// Take the type-tree lock BEFORE touching project_schemas. Every other
@@ -1306,6 +1315,45 @@ func (r *Repository) DeleteAssignment(ctx context.Context, projectID, assignment
 		r.log.Error("failed to delete assignment", logger.Error(err))
 	}
 	return err
+}
+
+// projectPackDeclaredTypeNames returns the folded object type names the
+// project's other live pack assignments declare, skipping excludedSchemaID (the
+// pack being uninstalled). The retired assignment is already stamped removed_at
+// by the caller, so removed_at IS NULL excludes it by construction; the schema
+// id guard mirrors "the pack being uninstalled" for any other assignment row
+// that still names it. Declarations are stored in either the array or the map
+// form of kb.graph_schemas.object_type_schemas, which schemanorm parses the same
+// way every other reader does.
+func projectPackDeclaredTypeNames(ctx context.Context, q bun.IDB, projectID, excludedSchemaID string) ([]string, error) {
+	var packs []struct {
+		ObjectTypeSchemas json.RawMessage `bun:"object_type_schemas"`
+	}
+	if err := q.NewRaw(`
+		SELECT gs.object_type_schemas
+		FROM kb.project_schemas ps
+		JOIN kb.graph_schemas gs ON gs.id = ps.schema_id
+		WHERE ps.project_id = ?
+		  AND ps.removed_at IS NULL
+		  AND ps.active = true
+		  AND ps.schema_id <> ?
+	`, projectID, excludedSchemaID).Scan(ctx, &packs); err != nil {
+		return nil, apperror.NewDatabase("read the remaining packs' declared types", err)
+	}
+
+	seen := make(map[string]bool, len(packs))
+	names := make([]string, 0, len(packs))
+	for _, pack := range packs {
+		for _, name := range schemanorm.DeclaredTypeNames(pack.ObjectTypeSchemas) {
+			folded := strings.ToLower(strings.TrimSpace(name))
+			if folded == "" || seen[folded] {
+				continue
+			}
+			seen[folded] = true
+			names = append(names, folded)
+		}
+	}
+	return names, nil
 }
 
 // GetActiveAssignment returns the active (non-removed) pack assignment for a
@@ -1399,9 +1447,24 @@ func (r *Repository) DeleteAssignmentIfOwned(ctx context.Context, projectID, sch
 // schema_id predicate keeps a project-authored row (schema_id NULL) and another
 // pack's rows untouched. Sharing the guard across both paths is deliberate: the
 // definition of "still contributed" lives here, not in each retirement caller.
-// Cross-pack shared type names are tracked separately (#2020).
+//
+// A row is also kept when another live assignment's pack still declares the same
+// type name. Cross-pack sharing is supported (refuseShadowedParentConflict
+// allows a second pack to declare a name another installed pack owns, and the
+// registry row names whichever pack owned it last), so schema_id alone does not
+// prove the type is gone: uninstalling the owner would otherwise drop a
+// declaration a remaining pack still contributes, leaving discovery's
+// existing-types prompt and graph validation without the type (#2020).
 func deleteAssignmentRegistryRowsTx(ctx context.Context, tx bun.Tx, projectID, schemaID string) error {
-	if _, err := tx.NewRaw(`
+	// The assignment has already been retired by the caller, so this read sees
+	// every other live assignment in the project; a shared type name a remaining
+	// pack brings keeps its row (#2020), while a row only the uninstalled pack
+	// contributed is still removed (#1792).
+	declared, err := projectPackDeclaredTypeNames(ctx, tx, projectID, schemaID)
+	if err != nil {
+		return err
+	}
+	remove := tx.NewRaw(`
 		DELETE FROM kb.project_object_schema_registry r
 		WHERE r.project_id = ?
 		  AND r.schema_id = ?
@@ -1413,7 +1476,24 @@ func deleteAssignmentRegistryRowsTx(ctx context.Context, tx bun.Tx, projectID, s
 		        AND ps.removed_at IS NULL
 		        AND ps.active = true
 		  )
-	`, projectID, schemaID).Exec(ctx); err != nil {
+	`, projectID, schemaID)
+	if len(declared) > 0 {
+		remove = tx.NewRaw(`
+			DELETE FROM kb.project_object_schema_registry r
+			WHERE r.project_id = ?
+			  AND r.schema_id = ?
+			  AND r.superseded_at IS NULL
+			  AND lower(r.type_name) NOT IN (?)
+			  AND NOT EXISTS (
+			      SELECT 1 FROM kb.project_schemas ps
+			      WHERE ps.project_id = r.project_id
+			        AND ps.schema_id = r.schema_id
+			        AND ps.removed_at IS NULL
+			        AND ps.active = true
+			  )
+		`, projectID, schemaID, bun.In(declared))
+	}
+	if _, err := remove.Exec(ctx); err != nil {
 		return apperror.NewDatabase("remove the uninstalled pack's types", err)
 	}
 	return nil

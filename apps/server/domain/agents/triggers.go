@@ -918,21 +918,30 @@ func matchWorkPickup(eventType ReactionEventType, agent *Agent, agentDef *AgentD
 		}
 		return nil, false
 	case EventTypeUpdated:
-		// `updated` exists for the review lane a producer mints and updates in
-		// place: a new head keeps the lane in its pickup status and changes only
-		// properties, so `created`/`status_changed` alone would never wake the
-		// reviewer for the new commit. It is not a general content-edit signal:
-		// another type a definition also works must not start a run because its
-		// title or body changed, and a lane parked out of the rule's pickup
-		// status (a draft head, #1822) must stay parked.
-		if objectType != ReviewLaneObjectType {
+		// `updated` exists for two rule-authored shapes: the review lane a
+		// producer mints and updates in place (a new head keeps the lane at its
+		// pickup status and changes only properties), and any rule whose Match
+		// names a property fact (so a producer mirroring a changed fact — such
+		// as checks_state — wakes the configured reaction without the source
+		// dispatching it). A plain content edit (title/body) on a rule with no
+		// condition still wakes nothing, and an item parked out of its pickup
+		// status stays parked.
+		status, _ := data["status"].(string)
+		tr := agentDef.WorkConfig.MatchWorkTrigger(objectType, status)
+		if tr == nil {
 			return nil, false
 		}
-		status, _ := data["status"].(string)
-		if tr := agentDef.WorkConfig.MatchWorkTrigger(objectType, status); tr != nil {
+		if objectType == ReviewLaneObjectType {
 			return tr, true
 		}
-		return nil, false
+		rule := agentDef.WorkConfig.RuleFor(objectType)
+		if rule == nil || !ruleHasPropertyCondition(rule.Match) {
+			return nil, false
+		}
+		if !updatedPathsMatchRule(rule, stringSliceAny(data["properties"])) {
+			return nil, false
+		}
+		return tr, true
 	case EventTypeAssigned:
 		return firstTriggerForType(agentDef, objectType), true
 	default:
@@ -941,6 +950,37 @@ func matchWorkPickup(eventType ReactionEventType, agent *Agent, agentDef *AgentD
 		}
 		return firstTriggerForType(agentDef, objectType), true
 	}
+}
+
+// updatedPathsMatchRule reports whether a changed property path intersects one
+// of the rule's non-status conditions. A change to an unrelated field (the
+// title on an issue whose rule matches checks_state) must not wake the rule.
+func updatedPathsMatchRule(rule *AgentObjectRule, changed []string) bool {
+	if rule == nil || len(changed) == 0 {
+		return false
+	}
+	for _, match := range rule.Match {
+		path := strings.TrimSpace(match.Path)
+		if path == "" || path == "/" || path == "/status" || path == "/assignee" {
+			continue
+		}
+		if !strings.HasPrefix(path, "/") {
+			path = "/" + path
+		}
+		for _, p := range changed {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			if !strings.HasPrefix(p, "/") {
+				p = "/" + p
+			}
+			if p == path || strings.HasPrefix(p, path+"/") || strings.HasPrefix(path, p+"/") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // firstTriggerForType returns the first trigger row for an object type, used to

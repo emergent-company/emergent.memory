@@ -130,6 +130,7 @@ var trustedRuntimeTools = map[string]bool{
 	ToolNameWorkBlock:           true,
 	ToolNameWorkTransition:      true,
 	ToolNameWorkComment:         true,
+	ToolNameWorkClaim:           true,
 	ToolNameSpawnAgents:         true,
 	ToolNameListAvailableAgents: true,
 	ToolNameACPListAgents:       true,

@@ -285,10 +285,13 @@ esac
 # workflow hunk is .github/scripts/ios-release-xcode-path.patch because this
 # lane's token has no `workflows` permission, so the guard exits 3 while the
 # patch is waiting; 3 is NOT a pass, and this block reports PENDING, never
-# PASSED. Once a credential that can push .github/workflows/** applies the hunk,
-# the guard enforces the wording -- the versioned example cannot come back -- and
-# fails while the applied patch is still present, so the hand-off cannot be left
-# behind. Its fixture suite (--self-test) drives every exit path hermetically.
+# PASSED. The hand-off is executable, not a to-do nothing runs (#2106): the
+# guard's --apply applies the patch and removes it in one step, and its
+# --self-test applies the shipped patch to the shipped workflow and proves the
+# resulting tree passes the guard, so an actor with `workflows: write` has
+# nothing left but the commit and push. Once it lands, the guard enforces the
+# wording -- the versioned example cannot come back -- and fails while an
+# applied patch is still present, so the hand-off cannot be left behind.
 ios_release_xcode_path_pending=0
 echo "==> .github/scripts/ios-release-xcode-path.sh --self-test"
 if bash "$root/.github/scripts/ios-release-xcode-path.sh" --self-test; then
@@ -307,11 +310,37 @@ case "$ios_release_xcode_path_status" in
     echo "==> .github/scripts/ios-release-xcode-path.sh PASSED"
     ;;
   3)
-    echo "==> .github/scripts/ios-release-xcode-path.sh PENDING -- NOT a pass: .github/workflows/ios-release.yml still documents the stale Xcode 27.1 example; apply .github/scripts/ios-release-xcode-path.patch from a lane with workflows: write (#2098)"
+    echo "==> .github/scripts/ios-release-xcode-path.sh PENDING -- NOT a pass: .github/workflows/ios-release.yml still documents the stale Xcode 27.1 example; from a lane with workflows: write run a trusted script copy from the protected main branch (never the branch-controlled .github/scripts copy): git show origin/main:.github/scripts/ios-release-xcode-path.sh > /tmp/ios-release-xcode-path.sh && bash /tmp/ios-release-xcode-path.sh --apply --root ., commit the edited workflow and the deleted patch in one commit (#2098)"
     ios_release_xcode_path_pending=1
     ;;
   *)
     echo "==> .github/scripts/ios-release-xcode-path.sh FAILED"
+    status=1
+    ;;
+esac
+
+# cli-release-windows.sh is #2033: the release matrix cross-compiled linux and
+# darwin only, while the build step already handled `.exe` and the README plus
+# both install scripts download memory-cli-windows-<arch>.zip. The workflow hunk
+# is .github/scripts/cli-release-windows.patch because this lane's token has no
+# `workflows` permission; exit 3 is PENDING, never a pass. Once applied, the
+# guard enforces the matrix and fails while the patch is left behind.
+cli_release_windows_pending=0
+echo "==> .github/scripts/cli-release-windows.sh"
+set +e
+bash "$root/.github/scripts/cli-release-windows.sh"
+cli_release_windows_status=$?
+set -e
+case "$cli_release_windows_status" in
+  0)
+    echo "==> .github/scripts/cli-release-windows.sh PASSED"
+    ;;
+  3)
+    echo "==> .github/scripts/cli-release-windows.sh PENDING -- NOT a pass: .github/workflows/cli-release.yml still has no Windows matrix; apply .github/scripts/cli-release-windows.patch from a lane with workflows: write (#2033)"
+    cli_release_windows_pending=1
+    ;;
+  *)
+    echo "==> .github/scripts/cli-release-windows.sh FAILED"
     status=1
     ;;
 esac
@@ -348,6 +377,57 @@ else
   status=1
 fi
 
+# check-environment-policy.py is #2062: check-secret-environments.py keeps the
+# tree half of #1232 (a job reading a signing/App secret must declare the
+# environment that owns it), but the platform half is a repository setting. The
+# `signing` environment's deployment_branch_policy was found UNSET, so any
+# branch's workflow could declare it and read the App Store Connect key and
+# distribution certificate -- the comment in ios-release.yml claimed a `main`/
+# `v*` policy that GitHub was not enforcing. The guard's hermetic suite pins the
+# judgement (unset, protected-only, missing ref, extra ref, unprotected `dev`,
+# and the shipped comment patch) and is what runs here: the live check needs a
+# repository admin token, because GITHUB_TOKEN has no Environments permission,
+# so it stays a runbook step documented in
+# SECURITY.md rather than a red required check. The suite is wired here because
+# this file is what the required `ci` job executes, so the guard needs no
+# workflow-file change (the lane token has no `workflows` permission).
+echo "==> .github/scripts/check-environment-policy.test.sh"
+if bash "$root/.github/scripts/check-environment-policy.test.sh"; then
+  echo "==> .github/scripts/check-environment-policy.test.sh PASSED"
+else
+  echo "==> .github/scripts/check-environment-policy.test.sh FAILED"
+  status=1
+fi
+
+# The --tree half of the same guard: the signing workflows' comments must state
+# the policy the live check enforces. This lane's token has no `workflows`
+# permission, so the comment hunk is .github/scripts/signing-environment-policy.patch
+# and exit 3 is a PENDING hand-off, never a pass. The patch is untrusted input
+# to the credentialed lane: --tree and --apply reject any hunk beyond comment
+# lines in the signing workflows. PENDING is intentionally non-blocking in this
+# job until the privileged hand-off runs: this lane cannot change
+# `.github/workflows/**`, and failing every PR for that would pressure
+# maintainers to drop the check. Every other exit code fails the job.
+environment_policy_pending=0
+echo "==> .github/scripts/check-environment-policy.py --tree"
+set +e
+python3 "$root/.github/scripts/check-environment-policy.py" --tree
+environment_policy_status=$?
+set -e
+case "$environment_policy_status" in
+  0)
+    echo "==> .github/scripts/check-environment-policy.py --tree PASSED"
+    ;;
+  3)
+    echo "==> .github/scripts/check-environment-policy.py --tree PENDING -- NOT a pass: the signing workflow comments still claim the old policy; from a lane with workflows: write run a trusted guard copy from the protected main branch (never the branch-controlled .github/scripts copy): git show origin/main:.github/scripts/check-environment-policy.py > /tmp/check-environment-policy.py && python3 /tmp/check-environment-policy.py --apply --root . (#2062)"
+    environment_policy_pending=1
+    ;;
+  *)
+    echo "==> .github/scripts/check-environment-policy.py --tree FAILED"
+    status=1
+    ;;
+esac
+
 # The connector dev channel must not resolve a tag named like a branch (#956).
 # install.test.sh stubs curl/tar, so it runs offline.
 echo "==> apps/connector.linux/install.test.sh"
@@ -358,13 +438,33 @@ else
   status=1
 fi
 
+# e2e/scripts/check-server-image.sh is #1786: the compose e2e stack defaults to
+# ghcr.io/emergent-company/memory-server:latest, which only ever names a
+# release (`latest` is aliased only on the default branch, which a tag push is
+# not), so host-run e2e of unreleased API surface silently ran old code -- a
+# route the checkout added answered 404 and read as product breakage across two
+# review rounds. The guard compares the image's OCI revision label with HEAD at
+# `server:start`; its hermetic suite (stub docker, throwaway git repositories)
+# pins the decisions that would otherwise invert -- a proven mismatch is
+# refused unless the documented escape hatch is set, an unlabelled image only
+# warns because CI builds its own that way, and a dirty image-input tree is
+# warned about -- and keeps the guard wired into the e2e Taskfile and this
+# file. It runs here because the required `ci` job runs this file.
+echo "==> e2e/scripts/check-server-image.test.sh"
+if bash "$root/e2e/scripts/check-server-image.test.sh"; then
+  echo "==> e2e/scripts/check-server-image.test.sh PASSED"
+else
+  echo "==> e2e/scripts/check-server-image.test.sh FAILED"
+  status=1
+fi
+
 if [ "$status" -ne 0 ]; then
   echo "preflight: FAILED"
   exit 1
 fi
 
 if [ "$promotion_gate_baselined" -eq 1 ] || [ "$promotion_dev_suite_baselined" -eq 1 ]; then
-  echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, cli architectural-debt ratchet, golangci new-from-rev helper and its wiring guard, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness, package-scoped PR server unit tests)"
+  echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, cli architectural-debt ratchet, golangci new-from-rev helper and its wiring guard, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness, package-scoped PR server unit tests, compose e2e server image guard)"
   if [ "$promotion_gate_baselined" -eq 1 ]; then
     echo "preflight: WARN: promotion-gate.sh is BASELINED, so this run did NOT verify the required promotion gate -- the workflow hunk needs workflows: write (#1900)"
   fi
@@ -375,6 +475,14 @@ else
   echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, cli architectural-debt ratchet, golangci new-from-rev helper and its wiring guard, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness, package-scoped PR server unit tests, promotion draft gate, promotion dev dry run)"
 fi
 
+if [ "$environment_policy_pending" -eq 1 ]; then
+  echo "preflight: WARN: check-environment-policy.py --tree is PENDING (intentionally non-blocking until the privileged hand-off runs), so this run did NOT fix the signing workflow comments -- .github/workflows/{ios-release,mac-release,mac-dev}.yml still claim the old \`main\`/\`v*\` policy; from a lane with workflows: write run a trusted guard copy from the protected main branch (never the branch-controlled .github/scripts copy): git show origin/main:.github/scripts/check-environment-policy.py > /tmp/check-environment-policy.py && python3 /tmp/check-environment-policy.py --apply --root . (#2062)"
+fi
+
 if [ "$ios_release_xcode_path_pending" -eq 1 ]; then
-  echo "preflight: WARN: ios-release-xcode-path.sh is PENDING, so this run did NOT fix the ios-release xcode_path example -- .github/workflows/ios-release.yml still names Xcode 27.1; apply .github/scripts/ios-release-xcode-path.patch from a lane with workflows: write (#2098)"
+  echo "preflight: WARN: ios-release-xcode-path.sh is PENDING, so this run did NOT fix the ios-release xcode_path example -- .github/workflows/ios-release.yml still names Xcode 27.1; from a lane with workflows: write run a trusted script copy from the protected main branch (never the branch-controlled .github/scripts copy): git show origin/main:.github/scripts/ios-release-xcode-path.sh > /tmp/ios-release-xcode-path.sh && bash /tmp/ios-release-xcode-path.sh --apply --root ., commit, and push (#2098)"
+fi
+
+if [ "$cli_release_windows_pending" -eq 1 ]; then
+  echo "preflight: WARN: cli-release-windows.sh is PENDING, so this run did NOT add the Windows CLI builds -- .github/workflows/cli-release.yml still has no windows/amd64 or windows/arm64 matrix; apply .github/scripts/cli-release-windows.patch from a lane with workflows: write (#2033)"
 fi

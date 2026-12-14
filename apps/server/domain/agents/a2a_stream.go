@@ -15,6 +15,7 @@ import (
 
 	"github.com/emergent-company/emergent.memory/domain/events"
 	"github.com/emergent-company/emergent.memory/pkg/a2ui"
+	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 	"github.com/emergent-company/emergent.memory/pkg/sse"
 )
@@ -465,6 +466,9 @@ func (h *A2AHandler) streamNewTask(c *echo.Context, projectID, userID, userMessa
 		// not leave an A2A run that can never execute.
 		if err := h.executor.ensureBudgetAvailable(ctx, projectID, agent.ID, "a2a"); err != nil {
 			return writeA2AError(c, NewA2AError(A2ACodeInvalidAgentResponse, A2AReasonInvalidAgentResponse, err.Error()))
+		}
+		if err := h.executor.CheckSandboxEntitlement(ctx, projectID, def); err != nil {
+			return writeA2AError(c, NewA2AError(A2ACodeInvalidAgentResponse, A2AReasonInvalidAgentResponse, apperror.PublicMessage(err)))
 		}
 	}
 

@@ -151,6 +151,36 @@ struct ChatTimelineTests {
         #expect(!request.isAnswered)
     }
 
+    /// A question cancelled or expired elsewhere has no response, so the old
+    /// signal ("no answer yet") cannot tell it from a pending one. The gateway
+    /// injects `question_status`; the card must then render as a static record
+    /// instead of offering an answer the server rejects with 409 (#2097).
+    @Test func cancelledAskUserBecomesAStaticQuestionCard() throws {
+        let json = """
+        {"items": [
+          {"kind": "tool_call", "id": "call-1", "run_id": "r1", "tool_name": "ask_user",
+           "tool_input": {"question": "Which one?", "interaction_type": "buttons",
+                          "options": [{"label": "A", "value": "a"}]},
+           "tool_output": {"question_id": "q1", "status": "pausing", "question_status": "cancelled"},
+           "tool_status": "completed"}
+        ]}
+        """
+        let history = try JSONDecoder().decode(ConversationHistory.self, from: Data(json.utf8))
+        let items = ChatTimelineHistory.items(from: history)
+
+        #expect(Fixture.labels(items) == ["question"])
+        guard case let .question(request) = try #require(items.first?.kind) else {
+            Issue.record("cancelled ask_user is not a question row")
+            return
+        }
+        #expect(request.questionId == "q1")
+        #expect(request.lifecycleStatus == "cancelled")
+        #expect(request.isInactive)
+        #expect(!request.isAnswerable)
+        #expect(!request.isAnswered)
+        #expect(request.submittedAnswer == nil)
+    }
+
     /// An `ask_user` call that never produced a question (a validation error, an
     /// old record with no `question_id`) stays a plain tool chip: a card with no
     /// question id cannot resume anything.

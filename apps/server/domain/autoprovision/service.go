@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/emergent-company/emergent.memory/domain/entitlements"
 	"github.com/emergent-company/emergent.memory/domain/orgs"
 	"github.com/emergent-company/emergent.memory/domain/projects"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -31,17 +32,25 @@ type projectCreator interface {
 // Service implements auth.AutoProvisionService by creating a default org and project
 // for newly registered users.
 type Service struct {
-	orgsSvc     orgCreator
-	projectsSvc projectCreator
-	log         *slog.Logger
+	orgsSvc      orgCreator
+	projectsSvc  projectCreator
+	entitlements orgEntitlementProvisioner
+	log          *slog.Logger
+}
+
+// orgEntitlementProvisioner creates the explicit free-tier entitlement row for
+// a new organization. *entitlements.Service implements it in production.
+type orgEntitlementProvisioner interface {
+	ProvisionDefaultForOrg(ctx context.Context, orgID string) error
 }
 
 // NewService creates a new auto-provision service.
-func NewService(orgsSvc *orgs.Service, projectsSvc *projects.Service, log *slog.Logger) auth.AutoProvisionService {
+func NewService(orgsSvc *orgs.Service, projectsSvc *projects.Service, entitlementsSvc *entitlements.Service, log *slog.Logger) auth.AutoProvisionService {
 	return &Service{
-		orgsSvc:     orgsSvc,
-		projectsSvc: projectsSvc,
-		log:         log.With(logger.Scope("autoprovision")),
+		orgsSvc:      orgsSvc,
+		projectsSvc:  projectsSvc,
+		entitlements: entitlementsSvc,
+		log:          log.With(logger.Scope("autoprovision")),
 	}
 }
 
@@ -81,6 +90,21 @@ func (s *Service) ProvisionNewUser(ctx context.Context, userID string, profile *
 		slog.String("orgID", org.ID),
 		slog.String("orgName", org.Name),
 	)
+
+	// New cloud signups start on the free tier: record an explicit free
+	// entitlement row so paid features (agent sandboxes) stay off until a paid
+	// plan or operator grant enables them (issue #2100). A missing row also
+	// resolves to free, so a partial failure here never grants access.
+	if s.entitlements != nil {
+		if err := s.entitlements.ProvisionDefaultForOrg(ctx, org.ID); err != nil {
+			s.log.Error("auto-provision: failed to provision default entitlement",
+				slog.String("userID", userID),
+				slog.String("orgID", org.ID),
+				logger.Error(err),
+			)
+			return fmt.Errorf("create organization entitlement: %w", err)
+		}
+	}
 
 	// Create project within the new org — partial failure is logged but does not roll back the org
 	_, err = s.projectsSvc.Create(ctx, projects.CreateProjectRequest{

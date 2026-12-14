@@ -637,6 +637,13 @@ Examples:
   memory agents create --name "my-agent" --project <id>
   memory agents create --name "cron-agent" --trigger-type schedule --cron "0 2 * * *"
   memory agents create --name "reaction-agent" --trigger-type reaction --reaction-events created,updated --reaction-object-types document
+  memory agents create --name "queue-drainer" --config '{"triggerCondition":{"mode":"all","checks":[{"type":"pending_work_min","params":{"source":"consolidation_pairs","min":1}}]},"concurrency":{"maxConcurrentRuns":1,"onOverlap":"skip"}}'
+
+--config (or --config-file) carries the agent config object validated by the
+server: triggerCondition, concurrency, and other runtime settings. On update
+--config REPLACES the stored config object rather than merging into it. Note
+that the global --config flag selects the CLI config file and must appear
+before the subcommand; the local --config on this command carries agent JSON.
 
 ```
 memory agents create [flags]
@@ -645,6 +652,8 @@ memory agents create [flags]
 ### Options
 
 ```
+      --config string                  Agent config JSON object (triggerCondition, concurrency, ...); REPLACES the stored config on update
+      --config-file string             Path to an agent config JSON object; REPLACES the stored config on update
       --cron string                    Cron schedule (standard 5-field, e.g. '0 2 * * *')
       --description string             Agent description
       --enabled string                 Enable agent (true/false)
@@ -1517,7 +1526,17 @@ Update an agent
 
 ### Synopsis
 
-Update an existing agent (partial update)
+Update an existing agent.
+
+Other fields are a partial update: only the flags you pass are sent. --config
+and --config-file are the exception — the server stores config as one JSON
+object, so a config update REPLACES the whole stored config rather than
+merging into it. Resubmit every section (e.g. triggerCondition and
+concurrency) you want to keep.
+
+When the server rejects a config write (HTTP 400 names the offending check),
+the command prints the agent's current stored config so you can rebuild a
+valid replacement.
 
 ```
 memory agents update [id] [flags]
@@ -1526,6 +1545,8 @@ memory agents update [id] [flags]
 ### Options
 
 ```
+      --config string           Agent config JSON object (triggerCondition, concurrency, ...); REPLACES the stored config on update
+      --config-file string      Path to an agent config JSON object; REPLACES the stored config on update
       --cron string             New cron schedule
       --description string      New description
       --enabled string          Enable/disable (true/false)
@@ -4131,7 +4152,8 @@ content has changed since they were last installed are reported as outdated —
 use --force to overwrite them with the latest version.
 
 Use --global to also install into all known global agent skill directories that
-already exist on disk (e.g. ~/.opencode/skills, ~/.claude/skills, ~/.gemini/skills).
+already exist on disk (e.g. ~/.agents/skills, ~/.opencode/skills, ~/.claude/skills,
+~/.gemini/skills).
 
 After installing, any "memory-" prefixed skill directories in the target that
 are no longer present in the catalog are considered stale. Use --prune to
@@ -4146,7 +4168,7 @@ memory install-memory-skills [flags]
 ```
       --dir string   target directory (default: .agents/skills relative to cwd)
       --force        overwrite existing skill directories
-      --global       also install into known global agent skill dirs (e.g. ~/.opencode/skills, ~/.claude/skills)
+      --global       also install into known global agent skill dirs (e.g. ~/.agents/skills, ~/.opencode/skills, ~/.claude/skills)
   -h, --help         help for install-memory-skills
       --prune        remove stale memory-* skill directories not present in the catalog
 ```
@@ -5659,6 +5681,33 @@ Commands for managing schemas in the Memory platform
       --project string   Project ID (overrides config/env)
 ```
 
+## memory schemas catalog
+
+Browse the shipped object-type catalogue as it applies to the project
+
+### Synopsis
+
+Browse the shipped object-type catalogue: the vocabulary a project should
+converge onto. Each row names whether the project already holds the type
+("installed") or holds it only as a projected ancestor ("projected").
+
+Filter with --query (case-insensitive substring), --category, or --installed.
+Use --output json to receive the raw response.
+
+```
+memory schemas catalog [flags]
+```
+
+### Options
+
+```
+      --category string   Catalogue category filter
+  -h, --help              help for catalog
+      --installed         Only types the project holds live
+      --limit int         Maximum number of types to return (0 = all)
+      --query string      Case-insensitive substring filter over name, label, description, category and parent
+```
+
 ## memory schemas compiled-types
 
 Show compiled object and relationship types for the current project
@@ -5873,6 +5922,65 @@ memory schemas list [flags]
 ```
       --available   Show schemas available in the registry (not yet installed) instead of installed schemas
   -h, --help        help for list
+```
+
+## memory schemas merge-candidates
+
+List plausible merge targets for an object type
+
+### Synopsis
+
+List the shipped catalogue types and project-authored types a source type
+could be merged into, ranked by property overlap. Each candidate reports the
+properties it shares with the source (which keep their names) and the source
+properties a mapping would still have to cover ("mapping required").
+
+A merge target must be live in the project: an uninstalled catalogue candidate is
+listed for discovery and has to be installed before a merge can name it.
+
+```
+memory schemas merge-candidates <type-name> [flags]
+```
+
+### Options
+
+```
+  -h, --help        help for merge-candidates
+      --limit int   Maximum number of candidates to return (default 10, maximum 100)
+```
+
+## memory schemas merge
+
+Merge an object type into another through an explicit property mapping
+
+### Synopsis
+
+Fold a source object type into a target type the project declares: every
+object of the source is retyped, its properties are rewritten through the
+mapping, and the source row is retired (archived, with its definition history
+kept).
+
+Use --map from=to to move a property and --drop name to discard one. Every source
+property the target does not already offer must be mapped or dropped, or the
+merge refuses; --force acknowledges an incomplete conversion instead. Run with
+--dry-run first: the response lists the properties the mapping still has to cover
+and any key or value conflicts.
+
+```
+memory schemas merge <source-type> [flags]
+```
+
+### Options
+
+```
+      --drop stringArray           Drop a source property (repeatable)
+      --dry-run                    Report the conversion without writing anything
+      --force                      Acknowledge an incomplete conversion instead of refusing it
+  -h, --help                       help for merge
+      --map stringArray            Move a source property: from=to (repeatable)
+      --on-key-conflict string     Object-key collision policy: fail (default) or suffix
+      --on-value-conflict string   Property-value collision policy: keep_target (default), overwrite or fail
+      --target string              Target type the source is folded into (required)
 ```
 
 ## memory schemas migrate
@@ -7059,9 +7167,10 @@ Create a new API token.
 Without --project, creates an account-level token usable across all projects.
 With --project, creates a project-scoped token.
 
-On success, prints the full plaintext Token value prominently (this is the only
-time the full token is shown — save it immediately), followed by ID, Name, Type,
-Prefix, Scopes, and Created timestamp.
+On success, prints the full plaintext Token value prominently, followed by ID,
+Name, Type, Prefix, Scopes, and Created timestamp. Save the value immediately:
+account token values cannot be retrieved later, and a project token's value is
+re-printed only by 'memory tokens get <id> --show-secret'.
 
 Valid scopes: schema:read, schema:write, agents:read, agents:write, projects:read, projects:write, chat:use, graph:read, graph:write, schema:migrate, branches:read, branches:write, search, journal:read, journal:write, skills:read, skills:write, documents:read, documents:write, documents:delete, chunks:read, chunks:write, ingest:write, extraction:read, extraction:write, discovery:read, discovery:write, tasks:read, tasks:write, notifications:read, notifications:write, user-activity:read, user-activity:write, search:read, graph:search:read, project:admin, admin, admin:all.
 Scopes are comma-separated. Use --scopes all to grant full admin access (admin:all).
@@ -7090,6 +7199,10 @@ Get details for a specific API token by its ID.
 Use --project to specify a project-scoped token; without it, looks up an
 account-level token.
 
+The full token value is hidden by default. Pass --show-secret to print a
+project token's plaintext value; account token values are never retrievable
+after creation.
+
 ```
 memory tokens get [token-id] [flags]
 ```
@@ -7097,7 +7210,8 @@ memory tokens get [token-id] [flags]
 ### Options
 
 ```
-  -h, --help   help for get
+  -h, --help          help for get
+      --show-secret   Print the full token value (project-scoped tokens; hidden by default)
 ```
 
 ## memory tokens list
@@ -7110,9 +7224,9 @@ List API tokens and their details.
 
 Without --project, lists account-level tokens. With --project, lists tokens
 for the specified project. Each token entry prints: Name, ID, Prefix, Type
-(account or project), Scopes, Created timestamp, and Revoked timestamp (if
-applicable). For project tokens, the full plaintext token value is also fetched
-and displayed — treat this output as sensitive.
+(account or project), Scopes, Created timestamp, and Revoked status (if
+applicable). Token values are never printed here; use 'memory tokens get
+<id> --show-secret' to reveal one explicitly.
 
 ```
 memory tokens list [flags]

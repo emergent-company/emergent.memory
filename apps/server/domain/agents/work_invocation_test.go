@@ -29,7 +29,9 @@ func (f fakeWorkInvocationResolver) ResolveSourceTriggerRow(_ context.Context, _
 	return nil, nil
 }
 
-func TestWorkRunInvocationPrefersSourceTrigger(t *testing.T) {
+// Work-rule invocation wins over a legacy source-trigger invocation: execution
+// rules live in the agent/work configuration, not in the source.
+func TestWorkRunInvocationPrefersWorkRuleTrigger(t *testing.T) {
 	head := &graph.WorkObjectHead{Type: "GitHubIssue", Properties: map[string]any{
 		"source_trigger_id": "trigger-1",
 		"source_id":         "source-1",
@@ -37,6 +39,19 @@ func TestWorkRunInvocationPrefersSourceTrigger(t *testing.T) {
 	resolver := fakeWorkInvocationResolver{inv: &AgentInvocation{Model: "trigger/model"}}
 	trigger := &AgentWorkTrigger{Invocation: &AgentInvocation{Model: "work-rule/model"}}
 	inv := workRunInvocation(context.Background(), resolver, "project-1", head, trigger, nil)
+	require.NotNil(t, inv)
+	require.Equal(t, "work-rule/model", inv.Model)
+}
+
+// A rule that declares no invocation keeps the legacy source-trigger
+// invocation as a fallback for migrated definitions.
+func TestWorkRunInvocationFallsBackToSourceTrigger(t *testing.T) {
+	head := &graph.WorkObjectHead{Type: "GitHubIssue", Properties: map[string]any{
+		"source_trigger_id": "trigger-1",
+		"source_id":         "source-1",
+	}}
+	resolver := fakeWorkInvocationResolver{inv: &AgentInvocation{Model: "trigger/model"}}
+	inv := workRunInvocation(context.Background(), resolver, "project-1", head, &AgentWorkTrigger{}, nil)
 	require.NotNil(t, inv)
 	require.Equal(t, "trigger/model", inv.Model)
 }
