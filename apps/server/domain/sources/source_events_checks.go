@@ -511,14 +511,5 @@ func (d *SourceEventDispatcher) issueReviewStatus(ctx context.Context, src *Sour
 }
 
 func checkReworkFeedback(link *SourceIssuePRLink, obs checkObservation, upd checksUpdate) string {
-	head := obs.headSHA
-	if len(head) > 12 {
-		head = head[:12]
-	}
-	body := fmt.Sprintf("CI checks failed for pull request #%d at %s", link.PRNumber, head)
-	if len(upd.failedNames) > 0 {
-		body += ": " + strings.Join(upd.failedNames, ", ")
-	}
-	body += fmt.Sprintf(" (%s). Fix the failing checks and update the pull request.", obs.conclusion)
-	return truncateUTF8(body, 4000)
+	return failedChecksReworkFeedback(link, obs.headSHA, upd.failedNames, obs.conclusion)
 }
