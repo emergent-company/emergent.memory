@@ -116,6 +116,23 @@ func TestDeriveReactionConfig(t *testing.T) {
 		}
 	})
 
+	t.Run("property-conditioned rule subscribes to updated", func(t *testing.T) {
+		def := &AgentDefinition{WorkConfig: AgentWorkConfig{
+			ObjectRules: []AgentObjectRule{{
+				ObjectType: "GitHubIssue",
+				Triggers:   []AgentWorkTrigger{{Status: "review"}},
+				Match:      []ReactionPropertyMatch{{Path: "/checks_state", Operator: "equals", Value: "failure"}},
+			}},
+		}}
+		rc := DeriveReactionConfig(def)
+		if rc == nil {
+			t.Fatal("expected a derived config")
+		}
+		if got, want := rc.Events, []ReactionEventType{EventTypeCreated, EventTypeStatusChanged, EventTypeUpdated}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("events = %#v, want %#v", got, want)
+		}
+	})
+
 	t.Run("a lane rule without a trigger derives nothing", func(t *testing.T) {
 		def := &AgentDefinition{WorkConfig: AgentWorkConfig{
 			ObjectRules: []AgentObjectRule{{

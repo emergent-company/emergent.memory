@@ -75,9 +75,6 @@ func gateMarkerHandler(t *testing.T, gate reviewGateRecorder, logBuf *bytes.Buff
 	h.newClient = func(_, token string) *githubapp.Client {
 		return githubapp.NewClient(api.url, token, api.server.Client())
 	}
-	// The handler keeps the repository as its issue/PR link reader; this test has
-	// no database, so it drops the link lookup instead of calling into a nil repo.
-	h.links = nil
 	h.reviewGates = gate
 	h.agentRuns = fakeReviewerRuns{agentID: uuid.New().String(), name: "review"}
 	ctx := provider.ContextWithRunID(mcp.ContextWithNewToolResultCache(context.Background()), "run-gate-marker")

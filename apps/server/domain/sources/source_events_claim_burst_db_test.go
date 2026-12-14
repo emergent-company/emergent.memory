@@ -213,20 +213,16 @@ func (f *raceWorkStore) headCopy() *graph.GraphObject {
 	return &cp
 }
 
-// TestIssueClaimBurstIsSerialized is the acceptance test for issue #1378: four
-// deliveries for one issue are processed concurrently, and the per-subject lock
-// must make them behave as one claim.
-//
-// It deliberately configures the *opt-in* auto-start rule (pickup lane
-// `backlog`, the lane a delivery lands in), because the claim write only happens
-// when ingest starts work. The shipped `coding` rule picks up `ready` and leaves
-// ingest idle; that path is pinned by TestSourceEventDispatcherIssueLandsInBacklog.
-func TestIssueClaimBurstIsSerialized(t *testing.T) {
+// TestIssueSyncBurstIsSerialized pins the per-subject lock after the source
+// became sync-only: four concurrent deliveries for one issue still serialize
+// their board upserts, and none of them writes a claim to GitHub or starts a
+// run. Execution is a work-rule decision on the mirrored item.
+func TestIssueSyncBurstIsSerialized(t *testing.T) {
 	if testing.Short() {
 		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
 	}
 	ctx := context.Background()
-	db := testutilDB(t, ctx, "issue_claim_burst")
+	db := testutilDB(t, ctx, "issue_sync_burst")
 	defer db.Close()
 	repo := NewRepository(db.DB, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	agentsRepo := agents.NewRepository(db.DB)
@@ -238,8 +234,6 @@ func TestIssueClaimBurstIsSerialized(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.DB.ExecContext(ctx, `INSERT INTO kb.agents (id, name, strategy_type, cron_schedule, project_id) VALUES (?, ?, 'definition', '', ?)`, agentID, "coding-agent", projectID)
 	require.NoError(t, err)
-	// The claim burst only exists when ingest starts work, which needs a rule
-	// that picks up the lane the issue lands in.
 	insertIssueWorkRule(t, ctx, db, projectID, agentID, GitHubIssueInitialStatus)
 
 	keyHex, err := cryptoutil.GenerateKey()
@@ -290,23 +284,19 @@ func TestIssueClaimBurstIsSerialized(t *testing.T) {
 		return dispatcher.HandleWebhook(ctx, app.WebhookKey, "issues", delivery, signWebhook(webhookSecret, body), body)
 	}
 
-	// Four deliveries for the same issue, released together. Each is a distinct
-	// delivery (so the insert dedupe does not swallow any) and each is an
-	// `opened`: exactly one may claim and post a receipt, and the siblings see an
-	// item that is already on the board and does not start again.
 	const burst = 4
 	var wg sync.WaitGroup
-	start := make(chan struct{})
+	startCh := make(chan struct{})
 	errs := make(chan error, burst)
 	for i := 0; i < burst; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			<-start
+			<-startCh
 			errs <- deliver("opened", fmt.Sprintf("burst-%d", i))
 		}(i)
 	}
-	close(start)
+	close(startCh)
 	wg.Wait()
 	close(errs)
 	for err := range errs {
@@ -314,58 +304,39 @@ func TestIssueClaimBurstIsSerialized(t *testing.T) {
 	}
 
 	snap := live.snapshot()
-	require.Equal(t, 1, snap.comments, "one claim must produce exactly one receipt comment")
-	require.Equal(t, 1, snap.labelWrites, "only the winning delivery may write the claim labels")
-	require.Equal(t, 1, snap.assignWrites, "only the winning delivery may assign the issue")
+	require.Zero(t, snap.comments, "the source posts no claim receipt")
+	require.Zero(t, snap.labelWrites, "the source writes no claim labels")
+	require.Zero(t, snap.assignWrites, "the source assigns no GitHub issue")
 
 	require.Equal(t, 1, store.created, "one issue must create exactly one board item")
 	require.LessOrEqual(t, store.changed, burst, "each delivery may write at most one board version")
 	head := store.headCopy()
 	require.NotNil(t, head)
 	require.Equal(t, GitHubIssueInitialStatus, *head.Status)
-	require.Equal(t, "coding-agent", *head.Assignee)
+	require.Nil(t, head.Assignee, "ingest never routes the item to an agent")
 	require.Equal(t, trigger.ID.String(), head.Properties["source_trigger_id"],
-		"the version that starts the run must carry the source trigger, never the definition fallback")
-	// The board mirror of the labels is the last payload's list, not the claimed
-	// one: a sibling that does not start the item never reads GitHub, so its
-	// payload (which predates the claim) is the mirror it writes. The claim labels
-	// themselves are on the issue — `snap.labelWrites == 1` above — and the next
-	// real delivery (GitHub's own `labeled` events) carries them.
+		"ingest stamps the provenance pointer only; work rules decide dispatch")
 	labels, ok := head.Properties["labels"].([]any)
 	require.True(t, ok)
 	require.Contains(t, labels, "bug")
 
-	dispatched := 0
 	for i := 0; i < burst; i++ {
 		ev, err := repo.FindSourceEventByDelivery(ctx, projectID, sourceID, fmt.Sprintf("burst-%d", i))
 		require.NoError(t, err)
-		if ev.State == SourceEventDispatched {
-			dispatched++
-		} else {
-			// A sibling that lost the race sees the item already on the board,
-			// in a lane already picked up, and must report that it started
-			// nothing rather than a second dispatch.
-			require.Equal(t, SourceEventSkipped, ev.State)
-		}
+		require.Equal(t, SourceEventReceived, ev.State)
 	}
-	require.Equal(t, 1, dispatched, "exactly one delivery of the burst may report a dispatch")
 
-	// A labelled/status_changed delivery on the now-claimed item must neither
-	// comment, re-claim, nor start another run. It does rewrite the mirrored
-	// labels from its own payload — a non-start delivery reads no live state —
-	// but a mirror is not a claim: nothing is written to the issue, and the
-	// dispatch provenance stays put.
 	before := live.snapshot()
-	require.NoError(t, deliver("labeled", "after-claim-labeled"))
+	require.NoError(t, deliver("labeled", "after-sync-labeled"))
 	after := live.snapshot()
 	require.Equal(t, before.comments, after.comments)
 	require.Equal(t, before.labelWrites, after.labelWrites)
 	require.Equal(t, before.assignWrites, after.assignWrites)
 	head = store.headCopy()
 	require.Equal(t, trigger.ID.String(), head.Properties["source_trigger_id"],
-		"a later non-start delivery must preserve the dispatch provenance")
-	require.Equal(t, "coding-agent", *head.Assignee)
-	ev, err := repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "after-claim-labeled")
+		"a later delivery preserves the provenance pointer")
+	require.Nil(t, head.Assignee)
+	ev, err := repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "after-sync-labeled")
 	require.NoError(t, err)
-	require.Equal(t, SourceEventSkipped, ev.State, "a label change must not start a second run")
+	require.Equal(t, SourceEventReceived, ev.State)
 }

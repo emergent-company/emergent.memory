@@ -109,49 +109,38 @@ func TestSourceEventDispatcher(t *testing.T) {
 	require.NoError(t, deliver("d1", payload("opened", currentHead)))
 	ev, err := repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d1")
 	require.NoError(t, err)
-	require.Equal(t, SourceEventDispatched, ev.State)
+	require.Equal(t, SourceEventReceived, ev.State,
+		"the source mirrors the pull request and records the delivery; it dispatches no run")
 	claim, err := repo.FindSourceEventClaim(ctx, projectID, sourceID, "owner/repo#7", currentHead)
 	require.NoError(t, err)
-	require.Equal(t, SourceClaimRunning, claim.State)
-	require.NotNil(t, claim.RunID)
-	var run agents.AgentRun
-	require.NoError(t, db.DB.NewSelect().Model(&run).Where("id = ?", claim.RunID.String()).Scan(ctx))
-	require.Equal(t, sourceID.String(), run.TriggerMetadata["sourceId"])
-	require.Equal(t, "owner/repo#7", run.TriggerMetadata["subjectRef"])
-	require.False(t, run.TrustedInternal, "source-trigger runs stay externally untrusted")
-	require.NotNil(t, run.SourceSubject)
-	require.Equal(t, sourceID.String(), run.SourceSubject.SourceID)
-	require.Equal(t, "owner/repo", run.SourceSubject.Repo)
-	require.Equal(t, 7, run.SourceSubject.PRNumber)
-	require.Equal(t, currentHead, run.SourceSubject.HeadSHA)
+	require.Equal(t, SourceClaimPending, claim.State, "the claim is a delivery dedupe marker")
+	require.Nil(t, claim.RunID, "run_id stays diagnostic: the source never binds a run")
+	require.Zero(t, countSourceRuns(t, db, agentID), "the source must not enqueue a run")
 
 	// Duplicate delivery is a no-op.
 	require.NoError(t, deliver("d1", payload("opened", currentHead)))
-	require.Equal(t, 1, countSourceRuns(t, db, agentID))
+	require.Zero(t, countSourceRuns(t, db, agentID))
 
-	// Out-of-order head is skipped and does not disturb the active claim.
+	// Out-of-order head is skipped and does not disturb the recorded head.
 	require.NoError(t, deliver("d2", payload("synchronize", strings.Repeat("b", 40))))
 	ev2, err := repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d2")
 	require.NoError(t, err)
 	require.Equal(t, SourceEventSkipped, ev2.State)
-	require.Equal(t, 1, countSourceRuns(t, db, agentID))
+	require.Zero(t, countSourceRuns(t, db, agentID))
 
-	// A capped project blocks dispatch: the delivery is recorded skipped with
-	// the budget reason and the subject claim is retired, so no run is created
-	// and the head is not left permanently claimed.
+	// A capped project still syncs facts: the source never checks a run budget
+	// because it never enqueues a run.
 	agentsRepo.SetBudgetGate(sourceBudgetExceeded{}, true)
 	cappedHead := strings.Repeat("e", 40)
 	currentHead = cappedHead // fake GitHub advertises this head as live
 	require.NoError(t, deliver("d-budget", payload("synchronize", cappedHead)))
 	evBudget, err := repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d-budget")
 	require.NoError(t, err)
-	require.Equal(t, SourceEventSkipped, evBudget.State)
-	require.NotNil(t, evBudget.Error)
-	require.Contains(t, *evBudget.Error, "budget")
+	require.Equal(t, SourceEventReceived, evBudget.State)
 	claimBudget, err := repo.FindSourceEventClaim(ctx, projectID, sourceID, "owner/repo#7", cappedHead)
 	require.NoError(t, err)
-	require.Equal(t, SourceClaimCancelled, claimBudget.State)
-	require.Equal(t, 1, countSourceRuns(t, db, agentID))
+	require.Equal(t, SourceClaimPending, claimBudget.State)
+	require.Zero(t, countSourceRuns(t, db, agentID))
 	agentsRepo.SetBudgetGate(nil, false)
 
 	// Invalid signature and unknown app fail closed.
@@ -179,21 +168,19 @@ func TestSourceEventDispatcher(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, rec.Code)
 	require.JSONEq(t, `{"error":{"code":"source_app_not_found","message":"unknown app"}}`, rec.Body.String())
 
-	// Disabled trigger: a new head claims but does not enqueue. The claim the
-	// delivery created must be retired, not left pending with run_id NULL: no run
-	// will ever bind it (issue #1823).
+	// A disabled trigger is still a source fact sync: no run is enqueued either
+	// way, and the delivery is recorded as received.
 	trigger.Enabled = false
 	require.NoError(t, repo.UpdateSourceTrigger(ctx, trigger))
 	currentHead = strings.Repeat("c", 40)
 	require.NoError(t, deliver("d3", payload("opened", currentHead)))
 	ev3, err := repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d3")
 	require.NoError(t, err)
-	require.Equal(t, SourceEventSkipped, ev3.State)
-	require.Equal(t, 1, countSourceRuns(t, db, agentID))
+	require.Equal(t, SourceEventReceived, ev3.State)
+	require.Zero(t, countSourceRuns(t, db, agentID))
 	claimD3, err := repo.FindSourceEventClaim(ctx, projectID, sourceID, "owner/repo#7", currentHead)
 	require.NoError(t, err)
-	require.Equal(t, SourceClaimCancelled, claimD3.State,
-		"a delivery that dispatches no run must not leave a pending claim")
+	require.Equal(t, SourceClaimPending, claimD3.State)
 	require.Nil(t, claimD3.RunID)
 
 	// Uninstall disables the source.
@@ -383,10 +370,11 @@ func TestSourceEventDispatcherFansOutAndLifecycle(t *testing.T) {
 		return d.HandleWebhook(ctx, app.WebhookKey, event, delivery, signWebhook("whsec", body), body)
 	}
 
-	// One delivery fans out to both sources.
+	// One delivery fans out to both sources: both mirror the pull request, and
+	// neither enqueues a run (work rules own dispatch).
 	require.NoError(t, deliver("pull_request", "d1", payload("opened", "mkucharz", "owner/repo", currentHead)))
-	require.Equal(t, 1, countSourceRuns(t, db, agent1))
-	require.Equal(t, 1, countSourceRuns(t, db, agent2))
+	require.Zero(t, countSourceRuns(t, db, agent1))
+	require.Zero(t, countSourceRuns(t, db, agent2))
 
 	// Closing cancels both claims.
 	require.NoError(t, deliver("pull_request", "d2", payload("closed", "mkucharz", "owner/repo", currentHead)))
@@ -399,7 +387,7 @@ func TestSourceEventDispatcherFansOutAndLifecycle(t *testing.T) {
 	// Repo allowlist and App-authored PRs are ignored.
 	require.NoError(t, deliver("pull_request", "d3", payload("opened", "mkucharz", "other/repo", currentHead)))
 	require.NoError(t, deliver("pull_request", "d4", payload("opened", "memory-reviewer[bot]", "owner/repo", currentHead)))
-	require.Equal(t, 1, countSourceRuns(t, db, agent1))
+	require.Zero(t, countSourceRuns(t, db, agent1))
 
 	// Repository deltas update every source.
 	delta := []byte(`{"action":"added","installation":{"id":42},"repository":{"full_name":"owner/repo"},"repositories_added":[{"full_name":"owner/other"}],"repositories_removed":[]}`)

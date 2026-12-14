@@ -66,6 +66,32 @@ func TestMatchWorkPickupUpdatedIsReviewOnly(t *testing.T) {
 		}
 	})
 
+	t.Run("property-conditioned issue rule wakes on its fact change, not a content edit", func(t *testing.T) {
+		ciRule := &AgentDefinition{WorkConfig: AgentWorkConfig{
+			ObjectRules: []AgentObjectRule{{
+				ObjectType: "GitHubIssue",
+				Triggers:   []AgentWorkTrigger{{Status: "review", Prompt: "fix ci"}},
+				Match:      []ReactionPropertyMatch{{Path: "/checks_state", Operator: "equals", Value: "failure"}},
+			}},
+		}}
+		tr, ok := matchWorkPickup(EventTypeUpdated, nil, ciRule, "GitHubIssue", map[string]any{
+			"status": "review", "properties": []any{"/checks_state"},
+		})
+		if !ok || tr == nil || tr.Prompt != "fix ci" {
+			t.Fatalf("checks_state update = %#v, %v; want the rule trigger", tr, ok)
+		}
+		if tr, ok := matchWorkPickup(EventTypeUpdated, nil, ciRule, "GitHubIssue", map[string]any{
+			"status": "review", "properties": []any{"/title"},
+		}); ok {
+			t.Fatalf("unrelated property edit woke the rule with %#v", tr)
+		}
+		if tr, ok := matchWorkPickup(EventTypeUpdated, nil, ciRule, "GitHubIssue", map[string]any{
+			"status": "ready", "properties": []any{"/checks_state"},
+		}); ok {
+			t.Fatalf("update outside the rule's pickup status woke it with %#v", tr)
+		}
+	})
+
 	// Several pickup statuses leave the config-wide status Match empty (the
 	// predicates are AND-only), so the per-rule status check in the `updated`
 	// branch is the only thing keeping a parked lane parked.

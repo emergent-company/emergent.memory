@@ -164,7 +164,8 @@ func TestSourceEventDispatcherIssueLandsInBacklog(t *testing.T) {
 		"a new issue lands in the backlog lane, never in the rule's pickup lane")
 	require.Equal(t, trigger.ID.String(), store.req.Properties["source_trigger_id"],
 		"the provenance a human board move needs is stamped on ingest")
-	require.Equal(t, "coding-agent", store.req.Properties[agents.SourceDispatchedByProperty])
+	_, stampedLane := store.req.Properties[agents.SourceDispatchedByProperty]
+	require.False(t, stampedLane, "the source never picks the execution lane; work rules do")
 	require.Equal(t, "mkucharz", store.req.Properties["reporter"],
 		"the board carries who reported the issue, distinct from the agent assignee")
 	require.Equal(t, "User", store.req.Properties["reporter_type"])
@@ -186,7 +187,7 @@ func TestSourceEventDispatcherIssueLandsInBacklog(t *testing.T) {
 
 	ev, err := repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d-issue")
 	require.NoError(t, err)
-	require.Equal(t, SourceEventSkipped, ev.State, "landing an issue in the backlog starts no work")
+	require.Equal(t, SourceEventReceived, ev.State, "the source mirrors the issue and records the delivery")
 	// Nothing was written to GitHub: no claim labels, no assignee, no receipt.
 	// The issue stays free for the human and for a peer lane until a human
 	// starts it on the board.
@@ -213,18 +214,20 @@ func TestSourceEventDispatcherIssueLandsInBacklog(t *testing.T) {
 	require.Contains(t, peerLabels, "manager: peer-lane")
 	ev, err = repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d-issue-peer")
 	require.NoError(t, err)
-	require.Equal(t, SourceEventSkipped, ev.State)
+	require.Equal(t, SourceEventReceived, ev.State)
 
-	// If the board item already exists and becomes peer-owned, it is blocked
-	// rather than started.
+	// An existing board item keeps the lane and assignee a human put it in and
+	// mirrors the peer's labels; the source does not adjudicate claims or move
+	// status. The agents-side foreign-claim guard owns refusing a run later.
 	store.req = nil
 	store.head = &graph.GraphObject{CanonicalID: uuid.New(), Type: "GitHubIssue", Status: ptr("ready"), Assignee: ptr("coding-agent"), Properties: map[string]any{}}
 	peerExisting := []byte(`{"action":"labeled","installation":{"id":42},"repository":{"full_name":"owner/repo"},"issue":{"number":737,"title":"fix it","body":"details","state":"open","html_url":"https://github.com/owner/repo/issues/737","labels":[{"name":"status: in-progress"},{"name":"manager: peer-lane"}],"user":{"login":"mkucharz","type":"User"}}}`)
 	require.NoError(t, dispatcher.HandleWebhook(ctx, app.WebhookKey, "issues", "d-issue-peer-existing", signWebhook(webhookSecret, peerExisting), peerExisting))
 	require.NotNil(t, store.req)
-	require.Equal(t, "blocked", *store.req.Status)
-	require.Nil(t, store.req.Assignee)
-	require.Equal(t, true, store.req.Properties["claim_conflict"])
+	require.Equal(t, "ready", *store.req.Status)
+	require.Equal(t, "coding-agent", *store.req.Assignee)
+	_, conflict := store.req.Properties["claim_conflict"]
+	require.False(t, conflict, "the source does not adjudicate claims")
 
 	// A delivery that cannot start work must not stamp the dispatch markers on
 	// an item that is already ready and unassigned (the bulk-backfill shape).
@@ -251,7 +254,7 @@ func TestSourceEventDispatcherIssueLandsInBacklog(t *testing.T) {
 		require.Equal(t, "ready", *store.req.Status)
 		ev, err = repo.FindSourceEventByDelivery(ctx, projectID, sourceID, delivery)
 		require.NoError(t, err)
-		require.Equal(t, SourceEventSkipped, ev.State)
+		require.Equal(t, SourceEventReceived, ev.State)
 	}
 
 	// A delivery whose payload omits the author must not erase the reporter an
@@ -290,13 +293,14 @@ func TestSourceEventDispatcherIssueLandsInBacklog(t *testing.T) {
 		require.Equal(t, GitHubIssueInitialStatus, *store.req.Status, "a reopen from %s lands in Backlog, not the pickup lane", closedLane)
 		require.Nil(t, store.req.Assignee, "a reopen from %s clears the old agent: the item takes a fresh move", closedLane)
 		require.Equal(t, trigger.ID.String(), store.req.Properties["source_trigger_id"], "a reopen restamps the provenance")
-		require.Equal(t, "coding-agent", store.req.Properties[agents.SourceDispatchedByProperty])
+		_, staleLane := store.req.Properties[agents.SourceDispatchedByProperty]
+		require.False(t, staleLane, "a reopen does not pick an execution lane")
 		require.Equal(t, beforeAssigned, assignedPath, "a reopen must not assign the GitHub issue")
 		require.Equal(t, beforeLabels, labelsPath, "a reopen must not write claim labels")
 		require.Equal(t, beforeComment, commentPath, "a reopen must not post a receipt")
 		ev, err = repo.FindSourceEventByDelivery(ctx, projectID, sourceID, delivery)
 		require.NoError(t, err)
-		require.Equal(t, SourceEventSkipped, ev.State, "a reopen starts no work")
+		require.Equal(t, SourceEventReceived, ev.State)
 	}
 }
 
@@ -359,14 +363,14 @@ func TestSourceEventDispatcherIssueUnresolvableAgentFails(t *testing.T) {
 	dispatcher.workObjects = store
 
 	body := []byte(`{"action":"opened","installation":{"id":42},"repository":{"full_name":"owner/repo"},"issue":{"number":737,"title":"fix it","body":"details","state":"open","html_url":"https://github.com/owner/repo/issues/737","labels":[{"name":"bug"}],"user":{"login":"mkucharz","type":"User"}}}`)
-	err = dispatcher.HandleWebhook(ctx, app.WebhookKey, "issues", "d-missing-agent", signWebhook(webhookSecret, body), body)
-	require.Error(t, err, "a delivery whose trigger names an unresolvable agent must fail")
-	require.Contains(t, err.Error(), "cannot be resolved")
-	require.Nil(t, store.req, "a delivery that cannot route must not mirror the issue")
+	require.NoError(t, dispatcher.HandleWebhook(ctx, app.WebhookKey, "issues", "d-missing-agent", signWebhook(webhookSecret, body), body))
+	require.NotNil(t, store.req, "the source mirrors facts and never resolves an execution agent")
+	require.Equal(t, GitHubIssueInitialStatus, *store.req.Status)
+	require.Nil(t, store.req.Assignee)
 
 	ev, err := repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d-missing-agent")
 	require.NoError(t, err)
-	require.Equal(t, SourceEventFailed, ev.State)
+	require.Equal(t, SourceEventReceived, ev.State)
 }
 
 // TestSourceEventDispatcherIssueClaimDegradesAndDispatches is the regression
@@ -487,41 +491,19 @@ func TestSourceEventDispatcherIssueClaimDegradesAndDispatches(t *testing.T) {
 	body := []byte(`{"action":"opened","installation":{"id":42},"repository":{"full_name":"owner/repo"},"issue":{"number":737,"title":"fix it","body":"details","state":"open","html_url":"https://github.com/owner/repo/issues/737","labels":[{"name":"bug"}],"user":{"login":"mkucharz","type":"User"}}}`)
 	require.NoError(t, dispatcher.HandleWebhook(ctx, app.WebhookKey, "issues", "d-degraded", signWebhook(webhookSecret, body), body))
 
-	require.NotNil(t, store.req, "a dropped claim label must not cancel the board item")
-	require.Equal(t, "coding-agent", *store.req.Assignee)
+	require.NotNil(t, store.req)
+	require.Nil(t, store.req.Assignee, "ingest never assigns an agent")
 	require.Equal(t, GitHubIssueInitialStatus, *store.req.Status)
 	require.Equal(t, trigger.ID.String(), store.req.Properties["source_trigger_id"],
-		"the trigger id must not depend on the mirrored assignee")
-	require.Equal(t, "coding-agent", store.req.Properties[agents.SourceDispatchedByProperty])
-	degraded, _ := store.req.Properties["claim_degraded"].(string)
-	require.NotEmpty(t, degraded, "a degraded claim must be visible on the item")
-	require.Contains(t, degraded, "add issue claim labels")
-	require.Equal(t, 2, claimLabelAdds, "the claim is retried once before it degrades")
+		"provenance is stamped as a fact, independent of any claim write")
+	require.Zero(t, claimLabelAdds, "the source no longer writes claim labels on ingest")
+	_, degraded := store.req.Properties["claim_degraded"]
+	require.False(t, degraded, "no claim attempt means no claim degradation")
 
 	ev, err := repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d-degraded")
 	require.NoError(t, err)
-	require.Equal(t, SourceEventDispatched, ev.State)
+	require.Equal(t, SourceEventReceived, ev.State)
 	require.Nil(t, ev.Error)
-
-	// Post-condition: the persisted item cannot dispatch, so the delivery must
-	// be recorded failed with the reason rather than a healthy `dispatched`.
-	// The head has no status, so the delivery still enters the board (as a new
-	// item does) and therefore still starts work — that is what makes this an
-	// assertion about the write, not about the gate.
-	dropClaimLabels = false
-	store.req = nil
-	store.head = &graph.GraphObject{
-		CanonicalID: uuid.New(), Type: "GitHubIssue", Assignee: ptr(""),
-		Properties: map[string]any{},
-	}
-	err = dispatcher.HandleWebhook(ctx, app.WebhookKey, "issues", "d-no-assignee", signWebhook(webhookSecret, body), body)
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "cannot dispatch")
-	ev, err = repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d-no-assignee")
-	require.NoError(t, err)
-	require.Equal(t, SourceEventFailed, ev.State)
-	require.NotNil(t, ev.Error)
-	require.Contains(t, *ev.Error, "cannot dispatch")
 }
 
 func testRSAKeyPEM(t *testing.T) []byte {
@@ -789,12 +771,12 @@ func TestSourceEventDispatcherIssueDisabledAgentDoesNotClaim(t *testing.T) {
 	// later (an unassigned issue with no provable trigger is treated as a backfill
 	// and skipped). Nothing on GitHub is touched either way.
 	require.Equal(t, trigger.ID.String(), store.req.Properties["source_trigger_id"])
-	require.Equal(t, "coding-agent", store.req.Properties[agents.SourceDispatchedByProperty])
+	_, stampedLane := store.req.Properties[agents.SourceDispatchedByProperty]
+	require.False(t, stampedLane, "the source does not route to an agent")
 	ev, err := repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d-disabled")
 	require.NoError(t, err)
-	require.Equal(t, SourceEventSkipped, ev.State)
-	require.NotNil(t, ev.Error)
-	require.Contains(t, *ev.Error, "disabled agent")
+	require.Equal(t, SourceEventReceived, ev.State)
+	require.Nil(t, ev.Error)
 
 	// Re-enabling the agent starts nothing on this redelivery: the item is
 	// already on the board, so the delivery is not an entry. It is not stranded —
@@ -825,5 +807,5 @@ func TestSourceEventDispatcherIssueDisabledAgentDoesNotClaim(t *testing.T) {
 	require.Equal(t, trigger.ID.String(), store.req.Properties["source_trigger_id"], "provenance survives a non-start delivery")
 	ev, err = repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d-enabled")
 	require.NoError(t, err)
-	require.Equal(t, SourceEventSkipped, ev.State)
+	require.Equal(t, SourceEventReceived, ev.State)
 }

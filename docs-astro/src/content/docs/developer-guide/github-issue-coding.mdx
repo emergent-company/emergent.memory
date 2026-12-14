@@ -15,11 +15,12 @@ points over the same `GitHubIssue` board item:
 - **Backfill**: **Import open issues** imports the open issues unassigned in
   `ready`; assigning one to the agent starts it.
 
-Ingest starts a run only when the bound agent's rule names the lane the issue
-lands in. By default that is not the case: a new issue rests in Backlog. The
-source `issues` trigger binds the source to the agent that owns its issues and
-stamps the provenance the Board needs to route a start; adding `backlog` to that
-agent's trigger statuses is the opt-in that starts work as the issue arrives.
+Ingest is sync-only: it mirrors the issue, its labels and its status and never
+decides that work starts. Execution rules live in the agent's work
+configuration. A new issue rests in Backlog because the configured rule picks up
+`ready`; a rule that names `backlog` lets the board reconciler start work as the
+issue arrives. The source `issues` trigger remains the provenance binding a
+later run-start claim needs, not a dispatch rule.
 
 Both paths use the same run invocation contract, so an agent can run with a
 different model, context, environment or source credential depending on the
@@ -52,33 +53,25 @@ Importing is idempotent and never starts a run.
 For work a human starts, configure the coding agent's work rule for object type
 `GitHubIssue` with pickup status `ready` (the lane above Backlog), plus a prompt
 and an invocation. Moving a Backlog item to Ready then starts the run, and so does
-assigning the item to the agent. The run works an item the source minted because
-the item carries the trigger's provenance: the Board resolves the invocation from
-the trigger row named by `source_trigger_id`, and `dispatched_by` names the agent
-that dispatched it.
+assigning the item to the agent. The run's invocation, model, context,
+environment and credential come from the matched work-rule trigger, so they are
+edited in the agent's work configuration without a source change. The source
+stamps `source_trigger_id` only as provenance: it proves the item came from a
+source, so the run-start claim can resolve the source's installation and App.
 
-The source trigger has event `issues`, the same agent picker as pull-request
-triggers, and can also carry:
-
-- model and max-step overrides
-- a static context object
-- allowlisted, non-secret environment variables
-- a request for a source credential with `contents`/`pull_requests`/`issues`
-  write permission
-
-It does not start work unless the agent's rule names the lane the issue lands in
-(the opt-in below): by default a new issue lands in Backlog and waits. To restore
-start-on-ingest deliberately, add `backlog` to that agent's `GitHubIssue` rule
-trigger (or to its legacy `triggerStatuses`) — the delivery then starts the run as
-the issue arrives, and the integration claims the issue (below).
+The source `issues` trigger binds the source to an agent row as that provenance
+pointer. It does not decide dispatch, and the source no longer starts a run or
+writes a GitHub claim at ingest. To start work as an issue arrives, add `backlog`
+to the agent's `GitHubIssue` rule trigger: the board reconciler picks up the
+newly created item through that rule.
 
 The credential is not stored on the trigger. The server mints a short-lived
 installation token at run start and injects it as `GH_TOKEN` into the sandbox.
 
 An issue edit updates the board item without starting a run. Closing cancels a
-live run and cancels the item; reopening an item a human closed puts it back in
-Backlog, unassigned, and it takes a fresh move. Under the opt-in rule the reopen
-is an arrival like any other, so it starts a run as it arrives.
+live run and marks the item cancelled; reopening an item a human closed puts it
+back in Backlog, unassigned, and it takes a fresh move. A rule that names
+`backlog` picks the reopened item up through the same created/status path.
 
 ## Issue ownership and claims
 
@@ -89,17 +82,14 @@ agent's work rule does not pick up stays free on GitHub until a human moves it
 into a lane the rule triggers on.
 
 A claim is the cross-lane signal on the issue itself: `status: in-progress`, a
-`manager: memory-coding` label, and an assignee. Before the integration starts
-work it reads the live issue and refuses to start if another lane holds it: any
-`status: blocked`, any other `manager:` label, `status: in-progress` without
-`manager: memory-coding`, or an assignee that is not the configured
-`assignee_login`. Without `assignee_login` the source has no responsible owner:
-it never claims, so nothing is read and nothing is written. That check runs when
-a delivery starts work at ingest, again when a run starts for an item the source
-dispatched, and on a delivery that observes an item sitting in `ready` or
-`in_progress`. The refused item is mirrored as blocked with a `claim_conflict`
-property; on the first sight of an issue there is no board item yet, so the
-delivery is recorded skipped instead.
+`manager: memory-coding` label, and an assignee. Ingest never claims: the source
+only mirrors the issue's labels as facts. The claim is written once, when a work
+run actually starts for an item the source minted (issue #1729), and that is the
+only point where the integration reads the live issue. It refuses to start if
+another lane holds it: any `status: blocked`, any other `manager:` label,
+`status: in-progress` without `manager: memory-coding`, or an assignee that is
+not the configured `assignee_login`. Without `assignee_login` the source has no
+responsible owner: it never claims, so nothing is read and nothing is written.
 
 When a run starts for an issue this source dispatched, the integration claims it:
 
@@ -206,10 +196,10 @@ the trusted `Reviewed-SHA` marker. The PR is linked to its coding issue by
 
 - **MERGE**: the issue item moves to `done`, the issue is closed, and auto-merge
   completes once required checks are green.
-- **CHANGES_REQUESTED**: the review text is stored as work feedback and the work
-  is sent back with the PR number and branch. It must push to the same branch;
-  opening a second PR is a failure. The PR `synchronize` event triggers a fresh
-  review.
+- **CHANGES_REQUESTED**: the review text is stored as work feedback on the
+  finding. The repair work must push to the same branch; opening a second PR is
+  a failure. The PR `synchronize` event triggers a fresh review once a new head
+  lands.
 
 The verdict is also a **fact on the pull-request object**, not only an event the
 source reacts to in code. The aggregate verdict moves the `GitHubPullRequest`
@@ -232,11 +222,39 @@ Rework is expressed as a **work rule**. A repair agent declares a pickup for
 }
 ```
 
-When such a rule is configured, it owns the rework pickup — the source does not
-also enqueue the linked issue's coding agent, which would start two competing
-runs for one finding. Until a rule exists (and whenever the fact write is
-refused for a superseded head), the automatic issue `review` → `revision`
-dispatch remains the fallback, so a blocking verdict always has a consumer.
+Rework is owned entirely by that work rule. The source never enqueues the linked
+issue's coding agent or runs a fallback: a blocking verdict records the fact and
+finalizes its own review lane, and nothing else happens until a configured rule
+picks the pull-request object up. Configure the repair rule before relying on a
+blocking verdict to start repair work.
+
+## Check state and CI rework
+
+The source mirrors CI facts onto the `GitHubIssue` item — `checks_state`
+(`success`/`failure`/`pending`/`cancelled`), `checks_conclusion`,
+`checks_head_sha`, `checks_failed` and `checks_updated_at` — for the pull
+request's current head. Mirroring never moves the item's status, never dispatches
+a run, and never requests rework. There is no periodic retry sweep in the source.
+
+A reaction is a work rule whose `match` names the fact. For example, a CI repair
+agent on the review lane:
+
+```json
+{
+  "objectRules": [
+    {
+      "objectType": "GitHubIssue",
+      "triggers": [{"status": "review", "prompt": "Fix the failing checks on this pull request."}],
+      "match": [{"path": "/checks_state", "operator": "equals", "value": "failure"}]
+    }
+  ]
+}
+```
+
+The derived reaction config subscribes to `updated` for a rule with property
+conditions, and wakes only when a changed property path intersects those
+conditions while the item is in the rule's pickup status — an unrelated edit
+(title/body) does not wake it.
 
 A pull request authored by a source-trigger run (a GitHub App bot) needs at
 least two reviewer agents. The server snapshots that quorum on the review gate

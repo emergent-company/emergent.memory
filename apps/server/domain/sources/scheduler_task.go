@@ -31,14 +31,3 @@ func RegisterProbeSchedulerTask(sched *scheduler.Scheduler, svc *Service) error 
 	}
 	return sched.AddIntervalTask("source_grant_probe", probeSweepInterval, svc.ProbeDueSources)
 }
-
-// RegisterFailedCheckSchedulerTask registers the periodic failed-check rework
-// sweep. It is the retry-on-red reconciler: an item whose check failure was
-// mirrored while the coding run was still mid-flight, or whose delivery was
-// lost, is found here and sent back for rework once per pull request head.
-func RegisterFailedCheckSchedulerTask(sched *scheduler.Scheduler, d *SourceEventDispatcher) error {
-	if sched == nil || d == nil {
-		return nil
-	}
-	return sched.AddIntervalTask("source_failed_check_rework", time.Minute, d.ReconcileFailedChecks)
-}

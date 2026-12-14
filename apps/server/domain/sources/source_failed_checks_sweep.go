@@ -2,12 +2,8 @@ package sources
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"strconv"
 	"strings"
-
-	"github.com/google/uuid"
 
 	"github.com/emergent-company/emergent.memory/domain/agents"
 )
@@ -141,72 +137,11 @@ func failedChecksReworkFeedback(link *SourceIssuePRLink, head string, failed []s
 	return truncateUTF8(body, 4000)
 }
 
-// ReconcileFailedChecks re-dispatches coding rework for review-stage items
-// whose pull request head is red and which have not been reworked for that
-// head yet. A check_suite delivery can arrive while the coding run is still
-// mid-flight (the review→revision dispatch is refused then) or be missed
-// entirely; because the review lane only picks up green checks, a red item
-// would otherwise sit in review for ever. This sweep is the retry trigger.
+// ReconcileFailedChecks is retained as a no-op interval task for upgrade
+// compatibility. The GitHub source no longer dispatches rework for red checks:
+// it mirrors checks_state as a fact and a project's agent/work configuration
+// owns any reaction to it.
 func (d *SourceEventDispatcher) ReconcileFailedChecks(ctx context.Context) error {
-	if d == nil || d.repo == nil || d.workObjects == nil || d.reworker == nil {
-		return nil
-	}
-	links, err := d.repo.ListOpenSourceIssuePRLinks(ctx, failedCheckSweepLinkLimit)
-	if err != nil {
-		return err
-	}
-	for _, link := range links {
-		if link == nil || link.IssueSourceID == uuid.Nil || link.IssueNumber <= 0 || strings.TrimSpace(link.HeadSHA) == "" {
-			continue
-		}
-		if !strings.EqualFold(strings.TrimSpace(link.State), "open") {
-			continue
-		}
-		src, err := d.repo.FindSourceByID(ctx, link.IssueSourceID)
-		if err != nil {
-			if !errors.Is(err, sql.ErrNoRows) {
-				d.warnSweep("failed to resolve source for issue pull request link", link, err)
-			}
-			continue
-		}
-		if src == nil {
-			continue
-		}
-		issueRef := githubRef(link.IssueSourceID, link.Repo, link.IssueNumber, "")
-		issue, err := d.workObjects.FindHeadObjectByExternalRef(ctx, src.ProjectID.String(), "GitHubIssue", issueRef)
-		if err != nil {
-			d.warnSweep("failed to read issue board item for failed checks", link, err)
-			continue
-		}
-		if issue == nil {
-			continue
-		}
-		issueStatus := ""
-		if issue.Status != nil {
-			issueStatus = *issue.Status
-		}
-		head, failed, conclusion, ok := failedChecksReworkCandidate(issueStatus, d.issueReviewStatus(ctx, src, issue), issue.Properties, link.HeadSHA)
-		if !ok {
-			continue
-		}
-		if d.agents != nil {
-			feedback, ferr := d.agents.ListWorkFeedback(ctx, src.ProjectID.String(), issue.CanonicalID.String())
-			if ferr != nil {
-				d.warnSweep("failed to read work feedback for failed checks", link, ferr)
-				continue
-			}
-			if checksReworkAlreadyDispatched(feedback, link.PRNumber, head) {
-				continue
-			}
-		}
-		text := failedChecksReworkFeedback(link, head, failed, conclusion)
-		if err := d.reworker.RequestWorkItemChanges(ctx, src.ProjectID.String(), issue.CanonicalID.String(), checksReworkAuthor, text); err != nil {
-			// A conflict is expected when the item already moved out of review
-			// or a peer lane owns the issue. Keep sweeping the other links.
-			d.warnSweep("could not dispatch rework for failed checks", link, err)
-			continue
-		}
-	}
 	return nil
 }
 
