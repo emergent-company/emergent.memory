@@ -67,6 +67,10 @@ type Config struct {
 	// Agent sandbox configuration
 	Sandbox SandboxConfig
 
+	// Billing holds the customer-facing plan upgrade path used when a feature
+	// is unavailable on an organization's current plan.
+	Billing BillingConfig
+
 	// Agent worker pool configuration
 	AgentWorkerPoolSize     int           `env:"AGENT_WORKER_POOL_SIZE" envDefault:"5"`
 	AgentWorkerPollInterval time.Duration `env:"AGENT_WORKER_POLL_INTERVAL" envDefault:"5s"`
@@ -573,6 +577,13 @@ func (s *StorageConfig) IsConfigured() bool {
 }
 
 // SandboxConfig holds configuration for agent sandboxes
+type BillingConfig struct {
+	// UpgradeURL is BILLING_UPGRADE_URL: where a user goes to move their
+	// organization onto a plan that grants paid features. Shown alongside the
+	// plan-required error and on the agent sandbox settings page.
+	UpgradeURL string `env:"BILLING_UPGRADE_URL" envDefault:"https://emergent-company.ai/pricing"`
+}
+
 type SandboxConfig struct {
 	// Enabled determines if agent sandbox endpoints and cleanup are active
 	Enabled bool `env:"ENABLE_AGENT_SANDBOXES" envDefault:"true"`

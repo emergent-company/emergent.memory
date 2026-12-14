@@ -41,6 +41,24 @@ type ImageResolver interface {
 	GetImageStatus(ctx context.Context, projectID, imageName string) (string, error)
 }
 
+// SandboxAccessChecker is the entitlement seam: it decides whether the
+// project's organization may provision an agent sandbox. Implemented by the
+// entitlements service. Returning a typed *apperror.Error fails the run
+// closed with a legible plan-required / unavailable message.
+type SandboxAccessChecker interface {
+	CheckAgentSandboxes(ctx context.Context, projectID string) error
+}
+
+// AutoProvisionerOption configures optional AutoProvisioner collaborators.
+type AutoProvisionerOption func(*AutoProvisioner)
+
+// WithSandboxAccessChecker installs the entitlement seam consulted before any
+// sandbox container is provisioned. Without it the provisioner behaves as it
+// did before plan gating, for unit tests that construct it directly.
+func WithSandboxAccessChecker(checker SandboxAccessChecker) AutoProvisionerOption {
+	return func(ap *AutoProvisioner) { ap.accessChecker = checker }
+}
+
 // AutoProvisioner handles automatic workspace provisioning for agent sessions.
 type AutoProvisioner struct {
 	service       *Service
@@ -49,6 +67,7 @@ type AutoProvisioner struct {
 	setupExec     *SetupExecutor
 	warmPool      *WarmPool
 	imageResolver ImageResolver // optional — if nil, falls back to ResolveProviderType()
+	accessChecker SandboxAccessChecker
 	log           *slog.Logger
 
 	// createWorkspace persists the initial workspace row. Overridable in tests.
@@ -65,6 +84,7 @@ func NewAutoProvisioner(
 	warmPool *WarmPool,
 	log *slog.Logger,
 	imageResolver ImageResolver,
+	opts ...AutoProvisionerOption,
 ) *AutoProvisioner {
 	ap := &AutoProvisioner{
 		service:       service,
@@ -75,10 +95,25 @@ func NewAutoProvisioner(
 		imageResolver: imageResolver,
 		log:           log.With("component", "workspace-auto-provisioner"),
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(ap)
+		}
+	}
 	if service != nil {
 		ap.createWorkspace = service.Create
 	}
 	return ap
+}
+
+// CheckSandboxAccess consults the installed entitlement checker for a project.
+// A nil checker (unit-test construction only) is a no-op; production wiring
+// always installs the entitlements service.
+func (ap *AutoProvisioner) CheckSandboxAccess(ctx context.Context, projectID string) error {
+	if ap == nil || ap.accessChecker == nil {
+		return nil
+	}
+	return ap.accessChecker.CheckAgentSandboxes(ctx, projectID)
 }
 
 // createWorkspaceWithContainer persists the workspace row with the container
@@ -228,6 +263,13 @@ func (ap *AutoProvisioner) ProvisionForSession(
 
 	if cfg == nil || !cfg.Enabled {
 		return nil, nil // Workspace not configured or disabled
+	}
+
+	// Plan entitlement gate: refuse before touching providers or containers.
+	// This is a deliberate fail-closed return, not a degraded-provisioning
+	// retry, so the caller fails the run with the typed plan error.
+	if err := ap.CheckSandboxAccess(ctx, projectID); err != nil {
+		return nil, err
 	}
 
 	// Resolve repo source

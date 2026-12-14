@@ -11,6 +11,7 @@ import (
 	"github.com/uptrace/bun"
 	"go.uber.org/fx"
 
+	"github.com/emergent-company/emergent.memory/domain/entitlements"
 	"github.com/emergent-company/emergent.memory/internal/config"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 )
@@ -105,12 +106,14 @@ type autoProvisionerParams struct {
 	WarmPool      *WarmPool
 	Cfg           *config.Config
 	Log           *slog.Logger
+	Entitlements  *entitlements.Service
 	ImageResolver ImageResolver `optional:"true"`
 }
 
 // newAutoProvisioner creates the auto-provisioning service for agent sandboxes.
 func newAutoProvisioner(p autoProvisionerParams) *AutoProvisioner {
-	return NewAutoProvisioner(p.Service, p.Orchestrator, p.CheckoutSvc, p.SetupExec, p.WarmPool, p.Log, p.ImageResolver)
+	return NewAutoProvisioner(p.Service, p.Orchestrator, p.CheckoutSvc, p.SetupExec, p.WarmPool, p.Log, p.ImageResolver,
+		WithSandboxAccessChecker(p.Entitlements))
 }
 
 // newCleanupJob creates a cleanup job with configuration from env vars.

@@ -669,6 +669,12 @@ func (h *MCPToolHandler) ExecuteTriggerAgent(ctx context.Context, projectID stri
 		return errResult(delegationScopeError())
 	}
 
+	// Plan entitlement: do not enqueue/start a sandboxed run for an
+	// organization without sandbox access; return the typed plan message.
+	if err := h.executor.CheckSandboxEntitlement(ctx, agent.ProjectID, agentDef); err != nil {
+		return errResult(apperror.PublicMessage(err))
+	}
+
 	// Build the user message from structured input
 	// Accepts: message as a JSON object { instructions, task_id } or legacy plain string
 	userMessage := "Execute agent tasks"

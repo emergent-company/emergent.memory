@@ -721,8 +721,11 @@ type AgentDefinitionSummary struct {
 	Skills      []string `json:"skills"`
 	IsDefault   bool     `json:"isDefault"`
 	Enabled     bool     `json:"enabled"`
-	CreatedAt   string   `json:"createdAt"`
-	UpdatedAt   string   `json:"updatedAt"`
+	// SandboxEnabled reports whether the definition's workspace config is
+	// enabled, so schedules can warn about the plan requirement before running.
+	SandboxEnabled bool   `json:"sandboxEnabled,omitempty"`
+	CreatedAt      string `json:"createdAt"`
+	UpdatedAt      string `json:"updatedAt"`
 	// EffectiveModel is the model this agent would run with (explicit override
 	// wins, else the project's resolved generative default). Present on the
 	// list endpoint from memory ≥ the effective-model deploy; empty means

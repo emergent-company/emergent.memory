@@ -30,6 +30,7 @@ import (
 	"github.com/emergent-company/emergent.memory/domain/documents"
 	"github.com/emergent-company/emergent.memory/domain/email"
 	"github.com/emergent-company/emergent.memory/domain/embeddingpolicies"
+	"github.com/emergent-company/emergent.memory/domain/entitlements"
 	"github.com/emergent-company/emergent.memory/domain/extraction"
 	"github.com/emergent-company/emergent.memory/domain/graph"
 	"github.com/emergent-company/emergent.memory/domain/invites"
@@ -239,6 +240,9 @@ var models = []any{
 	(*orgs.Org)(nil),
 	(*orgs.OrganizationMembership)(nil),
 	(*orgs.OrgToolSetting)(nil),
+
+	// domain/entitlements
+	(*entitlements.OrgEntitlement)(nil),
 
 	// domain/chat
 	(*chat.Conversation)(nil),

@@ -45,6 +45,7 @@ type MemoryBackend interface {
 	GetAgentRun(ctx context.Context, runID string) (*AgentRun, error)
 	GetAgentSandboxConfig(ctx context.Context, id string) (*AgentSandboxConfig, error)
 	SetAgentSandboxConfig(ctx context.Context, id string, cfg *AgentSandboxConfig) (*AgentSandboxConfig, error)
+	GetSandboxEntitlement(ctx context.Context) (*SandboxEntitlement, error)
 	ListSandboxProviders(ctx context.Context) ([]SandboxProvider, error)
 	ListSandboxImages(ctx context.Context) ([]SandboxImage, error)
 	ChatStream(ctx context.Context, req ChatRequest) (io.ReadCloser, error)

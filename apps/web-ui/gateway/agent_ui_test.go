@@ -3715,3 +3715,82 @@ func TestSkillCapturedBadgeNamesTheAuthor(t *testing.T) {
 		t.Errorf("nil agent: badge = %q, want the author", got)
 	}
 }
+
+func TestRenderAgentSandboxPage_PlanRequirement(t *testing.T) {
+	ent := &SandboxEntitlement{
+		Plan:           "free",
+		SandboxEnabled: false,
+		RequiredPlan:   "paid",
+		UpgradeURL:     "https://upgrade.test/pricing",
+		Reason:         "plan_required",
+	}
+	data := agentSandboxData{
+		Agent:       &AgentDefinition{ID: "a1", Name: "diane"},
+		Entitlement: ent,
+	}
+	html := renderHTML(t, AgentSandboxPage(data))
+	for _, want := range []string{
+		"Agent sandboxes require a paid plan",
+		`href="https://upgrade.test/pricing"`,
+		"Upgrade your plan",
+		"sandbox-plan-requirement",
+		`id="agent-sandbox-enabled"`,
+		"disabled",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("plan-gated sandbox page missing %q", want)
+		}
+	}
+}
+
+func TestUIAgentSandboxUpdate_RejectsEnableWithoutPlan(t *testing.T) {
+	f := &fakeMemory{
+		defs: map[string]*AgentDefinition{"a1": {ID: "a1", Name: "diane"}},
+		sandboxEntitlement: &SandboxEntitlement{
+			Plan:           "free",
+			SandboxEnabled: false,
+			RequiredPlan:   "paid",
+			UpgradeURL:     "https://upgrade.test/pricing",
+		},
+	}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.POST("/agents/:id/sandbox/update", s.uiAgentSandboxUpdate)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/agents/a1/sandbox/update", strings.NewReader("enabled=on&provider="))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	e.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("update status = %d, want 303 redirect", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "err=Agent+sandboxes+require+a+paid+plan") {
+		t.Errorf("Location = %q, want the plan-required message", loc)
+	}
+	if f.sandboxConfig != nil {
+		t.Errorf("a non-entitled enable must not persist config, got %+v", f.sandboxConfig)
+	}
+}
+
+func TestUIAgentSandboxUpdate_FailsClosedWhenEntitlementUnavailable(t *testing.T) {
+	f := &fakeMemory{
+		defs:                  map[string]*AgentDefinition{"a1": {ID: "a1", Name: "diane"}},
+		sandboxEntitlementErr: errors.New("memory 503 service_unavailable"),
+	}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.POST("/agents/:id/sandbox/update", s.uiAgentSandboxUpdate)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/agents/a1/sandbox/update", strings.NewReader("enabled=on"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	e.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("update status = %d, want 303 redirect", rec.Code)
+	}
+	if f.sandboxConfig != nil {
+		t.Errorf("unverifiable entitlement must fail closed and not persist config, got %+v", f.sandboxConfig)
+	}
+}
