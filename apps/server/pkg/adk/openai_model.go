@@ -641,7 +641,10 @@ func (m *openaiCompatibleModel) applyThinkingToggle(body *openaiRequest, hasTool
 
 	// Resolve the vendor's thinking-toggle mechanism. The zero value reproduces
 	// the legacy model-name heuristic (deepseek → top-level "thinking", otherwise
-	// chat_template_kwargs).
+	// chat_template_kwargs). A generic compat such as the litellm provider's
+	// chat_template_kwargs must not override a DeepSeek model name: DeepSeek
+	// ignores chat_template_kwargs and stays in thinking mode, which makes its
+	// strict reasoning_content echo requirement fail on follow-up turns.
 	style := m.compat.ThinkingStyle
 	if style == "" {
 		if isDeepSeekModel(m.modelName) {
@@ -649,6 +652,8 @@ func (m *openaiCompatibleModel) applyThinkingToggle(body *openaiRequest, hasTool
 		} else {
 			style = "chat_template_kwargs"
 		}
+	} else if style == "chat_template_kwargs" && isDeepSeekModel(m.modelName) {
+		style = "thinking"
 	}
 	switch style {
 	case "thinking", "thinking_type":
