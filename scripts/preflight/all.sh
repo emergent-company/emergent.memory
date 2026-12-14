@@ -310,7 +310,7 @@ case "$ios_release_xcode_path_status" in
     echo "==> .github/scripts/ios-release-xcode-path.sh PASSED"
     ;;
   3)
-    echo "==> .github/scripts/ios-release-xcode-path.sh PENDING -- NOT a pass: .github/workflows/ios-release.yml still documents the stale Xcode 27.1 example; run 'bash .github/scripts/ios-release-xcode-path.sh --apply', commit the edited workflow and the deleted patch in one commit, and push from a lane with workflows: write (#2098)"
+    echo "==> .github/scripts/ios-release-xcode-path.sh PENDING -- NOT a pass: .github/workflows/ios-release.yml still documents the stale Xcode 27.1 example; from a lane with workflows: write run a trusted script copy from the protected main branch (never the branch-controlled .github/scripts copy): git show origin/main:.github/scripts/ios-release-xcode-path.sh > /tmp/ios-release-xcode-path.sh && bash /tmp/ios-release-xcode-path.sh --apply --root ., commit the edited workflow and the deleted patch in one commit (#2098)"
     ios_release_xcode_path_pending=1
     ;;
   *)
@@ -480,7 +480,7 @@ if [ "$environment_policy_pending" -eq 1 ]; then
 fi
 
 if [ "$ios_release_xcode_path_pending" -eq 1 ]; then
-  echo "preflight: WARN: ios-release-xcode-path.sh is PENDING, so this run did NOT fix the ios-release xcode_path example -- .github/workflows/ios-release.yml still names Xcode 27.1; run 'bash .github/scripts/ios-release-xcode-path.sh --apply', commit, and push from a lane with workflows: write (#2098)"
+  echo "preflight: WARN: ios-release-xcode-path.sh is PENDING, so this run did NOT fix the ios-release xcode_path example -- .github/workflows/ios-release.yml still names Xcode 27.1; from a lane with workflows: write run a trusted script copy from the protected main branch (never the branch-controlled .github/scripts copy): git show origin/main:.github/scripts/ios-release-xcode-path.sh > /tmp/ios-release-xcode-path.sh && bash /tmp/ios-release-xcode-path.sh --apply --root ., commit, and push (#2098)"
 fi
 
 if [ "$cli_release_windows_pending" -eq 1 ]; then
