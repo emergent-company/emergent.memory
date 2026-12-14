@@ -307,7 +307,9 @@ struct ChatsView: View {
         )
         .listRowBackground(Color.clear)
     }
+}
 
+extension ChatsView {
     /// Opens the branch containing the chat the user currently has open, so a
     /// sub-chat launched from elsewhere is visible (not stranded under a
     /// collapsed parent).
