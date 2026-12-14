@@ -62,6 +62,10 @@ struct ColorTokenPlatformTests {
         #expect(source.contains("#elseif canImport(AppKit)"))
         #expect(source.contains("Color(uiColor: UIColor { traits in"))
         #expect(source.contains("Color(nsColor: NSColor(name: nil) { appearance in"))
+        // The app defaults to main-actor isolation, so the provider closures
+        // must be built off a nonisolated function: SwiftUI resolves dynamic
+        // colours on its async renderer, where a main-actor closure traps.
+        #expect(source.contains("private nonisolated static func adaptive("))
         // The roles `Color.swift` re-points at are all emitted as adaptive
         // accessors, not just the fixed `darkX`/`lightX` halves.
         for role in [
