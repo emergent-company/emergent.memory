@@ -9,11 +9,6 @@ import (
 )
 
 const (
-	// failedCheckSweepLinkLimit bounds one reconciler pass. Open issue/PR links
-	// are few and the sweep is idempotent, so a bounded oldest-first batch makes
-	// progress even when the backlog is larger than the limit.
-	failedCheckSweepLinkLimit = 500
-
 	// checksReworkAuthor marks CI-authored feedback rounds so the sweep can tell
 	// whether this head already triggered a rework.
 	checksReworkAuthor = "ci"
@@ -143,12 +138,4 @@ func failedChecksReworkFeedback(link *SourceIssuePRLink, head string, failed []s
 // owns any reaction to it.
 func (d *SourceEventDispatcher) ReconcileFailedChecks(ctx context.Context) error {
 	return nil
-}
-
-func (d *SourceEventDispatcher) warnSweep(msg string, link *SourceIssuePRLink, err error) {
-	if d == nil || d.log == nil || link == nil {
-		return
-	}
-	d.log.Warn("sources: "+msg,
-		"repo", link.Repo, "pr", link.PRNumber, "issue", link.IssueNumber, "head", link.HeadSHA, "error", err)
 }
