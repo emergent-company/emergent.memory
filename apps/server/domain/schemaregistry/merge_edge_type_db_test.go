@@ -66,8 +66,8 @@ func insertEdgeGraphSchema(t *testing.T, ctx context.Context, db bun.IDB, name s
 	t.Helper()
 	id := uuid.NewString()
 	_, err := db.NewRaw(`
-		INSERT INTO kb.graph_schemas (id, name, version, created_at, updated_at)
-		VALUES (?::uuid, ?, '1.0.0', now(), now())
+		INSERT INTO kb.graph_schemas (id, name, version, object_type_schemas, created_at, updated_at)
+		VALUES (?::uuid, ?, '1.0.0', '[]'::jsonb, now(), now())
 	`, id, name).Exec(ctx)
 	require.NoError(t, err, "seed graph schema %q", name)
 	return id
@@ -197,10 +197,10 @@ func readEdgeLedgerRow(t *testing.T, ctx context.Context, db bun.IDB, mergeID st
 	t.Helper()
 	var row edgeLedgerRow
 	require.NoError(t, db.NewRaw(`
-		SELECT source_registry_ids::text[] AS source_registry_ids,
-		       target_registry_ids::text[] AS target_registry_ids,
+		SELECT array_to_json(source_registry_ids) AS source_registry_ids,
+		       array_to_json(target_registry_ids) AS target_registry_ids,
 		       source_type_name, target_type_name,
-		       archived_type_names, mapping::text AS mapping,
+		       array_to_json(archived_type_names) AS archived_type_names, mapping::text AS mapping,
 		       relationship_count, history_row_count
 		FROM kb.edge_type_merges
 		WHERE id = ?::uuid

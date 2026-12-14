@@ -86,16 +86,6 @@ func ruleAt(t *testing.T, rules []any, index int) map[string]any {
 	return rule
 }
 
-// reviewMatchJSON renders a runtime row's still-present legacy narrowing.
-func reviewMatchJSON(t *testing.T, reactionConfig map[string]any) string {
-	t.Helper()
-	match, ok := reactionConfig["reviewMatch"]
-	require.True(t, ok, "reviewMatch missing from %#v", reactionConfig)
-	b, err := json.Marshal(match)
-	require.NoError(t, err)
-	return string(b)
-}
-
 // TestMigration00360FoldsLegacyReviewMatchIntoRule pins the migration for
 // #2081. A definition with an authored GitHubReviewLane rule (which makes the
 // legacy reaction config stop being consulted) and a leftover
@@ -106,10 +96,12 @@ func reviewMatchJSON(t *testing.T, reactionConfig map[string]any) string {
 // It also pins the boundaries: an authored rule that already carries
 // conditions is left alone (and keeps the legacy key), a definition with no
 // lane rule is left alone because its legacy config is still read, and a
-// second run is a no-op. A definition bound to several agents folds only when
-// every agent that still carries the key carries the same predicate list; when
-// they disagree the definition and all of its keys are left untouched, because
-// folding one agent's narrowing would silently discard another's.
+// second run is a no-op.
+//
+// A definition is bound to at most one runtime agent since 00303's unique
+// index uq_agents_project_agent_definition, so the migration's multi-agent
+// ambiguity guard cannot be seeded through the schema and is not exercised
+// here.
 func TestMigration00360FoldsLegacyReviewMatchIntoRule(t *testing.T) {
 	if testing.Short() {
 		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
@@ -128,7 +120,6 @@ func TestMigration00360FoldsLegacyReviewMatchIntoRule(t *testing.T) {
 
 	emptyRule := `{"objectRules":[{"objectType":"GitHubReviewLane","triggers":[{"status":"ready"}]}]}`
 	reviewMatch := `{"objectTypes":["GitHubReviewLane"],"events":["created","updated"],"reviewer":true,"reviewSubjectType":"GitHubPullRequest","reviewMatch":[{"path":"/labels","operator":"contains","value":"review:ui"}],"concurrencyStrategy":"skip"}`
-	securityMatch := `{"objectTypes":["GitHubReviewLane"],"events":["created","updated"],"reviewer":true,"reviewSubjectType":"GitHubPullRequest","reviewMatch":[{"path":"/labels","operator":"contains","value":"review:security"}],"concurrencyStrategy":"skip"}`
 
 	emptyRuleFolded := seedReviewMatchFixture(t, ctx, db, projectID, "ui-reviewer", emptyRule, reviewMatch)
 
@@ -139,17 +130,6 @@ func TestMigration00360FoldsLegacyReviewMatchIntoRule(t *testing.T) {
 	noLaneKept := seedReviewMatchFixture(t, ctx, db, projectID, "issue-worker", noLaneRule, reviewMatch)
 
 	noLegacy := seedReviewMatchFixture(t, ctx, db, projectID, "no-legacy", emptyRule, `{"objectTypes":["GitHubReviewLane"],"events":["created"],"concurrencyStrategy":"skip"}`)
-
-	// Two agents on one definition with the same narrowing: deterministic,
-	// because both describe the same predicate list.
-	sharedNarrowing := seedReviewMatchFixture(t, ctx, db, projectID, "shared-narrowing-a", emptyRule, reviewMatch)
-	sharedSecondAgent := seedAgentOnDefinition(t, ctx, db, projectID, sharedNarrowing.definitionID, "shared-narrowing-b", reviewMatch)
-
-	// Two agents on one definition narrowed differently: no single match can
-	// represent both, so the migration must leave the definition alone instead
-	// of picking a winner by row order.
-	conflictingNarrowing := seedReviewMatchFixture(t, ctx, db, projectID, "conflicting-narrowing-a", emptyRule, reviewMatch)
-	conflictingSecondAgent := seedAgentOnDefinition(t, ctx, db, projectID, conflictingNarrowing.definitionID, "conflicting-narrowing-b", securityMatch)
 
 	up := migration00360Up(t)
 	_, err := db.ExecContext(ctx, up)
@@ -190,23 +170,4 @@ func TestMigration00360FoldsLegacyReviewMatchIntoRule(t *testing.T) {
 	assert.NotContains(t, noLegacyAgent, "reviewMatch")
 	noLegacyWork := readJSONBColumn(t, ctx, db, "kb.agent_definitions", "work_config", noLegacy.definitionID)
 	assert.JSONEq(t, noLegacy.workConfig, mustJSON(t, noLegacyWork))
-
-	sharedRules := objectRules(t, readJSONBColumn(t, ctx, db, "kb.agent_definitions", "work_config", sharedNarrowing.definitionID))
-	assert.JSONEq(t, `[{"path":"/labels","operator":"contains","value":"review:ui"}]`,
-		mustJSON(t, ruleAt(t, sharedRules, 0)["match"]),
-		"agents that agree fold deterministically")
-	sharedFirst := readJSONBColumn(t, ctx, db, "kb.agents", "reaction_config", sharedNarrowing.agentID)
-	assert.NotContains(t, sharedFirst, "reviewMatch")
-	sharedSecond := readJSONBColumn(t, ctx, db, "kb.agents", "reaction_config", sharedSecondAgent)
-	assert.NotContains(t, sharedSecond, "reviewMatch")
-
-	conflictingWork := readJSONBColumn(t, ctx, db, "kb.agent_definitions", "work_config", conflictingNarrowing.definitionID)
-	assert.JSONEq(t, emptyRule, mustJSON(t, conflictingWork),
-		"an ambiguous definition's rule must not be rewritten")
-	conflictingFirst := readJSONBColumn(t, ctx, db, "kb.agents", "reaction_config", conflictingNarrowing.agentID)
-	assert.JSONEq(t, `[{"path":"/labels","operator":"contains","value":"review:ui"}]`, reviewMatchJSON(t, conflictingFirst),
-		"the first agent's narrowing is preserved when the fold is ambiguous")
-	conflictingSecond := readJSONBColumn(t, ctx, db, "kb.agents", "reaction_config", conflictingSecondAgent)
-	assert.JSONEq(t, `[{"path":"/labels","operator":"contains","value":"review:security"}]`, reviewMatchJSON(t, conflictingSecond),
-		"the second agent's narrowing is preserved when the fold is ambiguous")
 }
