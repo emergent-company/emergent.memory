@@ -10,8 +10,10 @@ import (
 const (
 	// DiscoveryScopeDocuments analyses the document_ids named in the request.
 	DiscoveryScopeDocuments = "documents"
-	// DiscoveryScopeProject analyses the project's own documents, newest first,
-	// up to the per-run cap. It is what the UI's "all documents" action uses.
+	// DiscoveryScopeProject analyses the project's own documents, preferring
+	// never-discovered documents first and then the least recently discovered,
+	// up to the per-run cap, so repeated runs walk the corpus. It is what the
+	// UI's "all documents" action uses.
 	DiscoveryScopeProject = "project"
 )
 
