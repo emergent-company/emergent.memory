@@ -79,7 +79,7 @@ func toADKCredential(c *ResolvedCredential) *adk.ResolvedCredential {
 
 // ModelLimitAdapter wraps CredentialService + Repository to satisfy
 // adk.ModelLimitResolver. It resolves the active model for the request context
-// then looks up its max_input_tokens from provider_supported_models.
+// then looks up its token limits from provider_supported_models.
 type ModelLimitAdapter struct {
 	credSvc *CredentialService
 	repo    *Repository
@@ -97,4 +97,13 @@ func (a *ModelLimitAdapter) GetInputLimit(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	return a.repo.GetModelInputLimit(ctx, cred.GenerativeModel)
+}
+
+// GetOutputLimit satisfies adk.ModelLimitResolver.
+func (a *ModelLimitAdapter) GetOutputLimit(ctx context.Context) (int, error) {
+	cred, err := a.credSvc.ResolveAny(ctx)
+	if err != nil || cred == nil {
+		return 0, err
+	}
+	return a.repo.GetModelOutputLimit(ctx, cred.GenerativeModel)
 }
