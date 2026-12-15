@@ -1,20 +1,17 @@
 # Brand system
 
 One token contract, everything else generated. FigCraft's design-system document
-(`design/design-system.figcraft` in `emergent.memory.infra`, built from
-`design/source/design-system-v2.figcraft`) is the design spec **and** the value
-authority: `Palette · reference` holds the `color.*` reference tokens and
-`Theme · library` holds the semantic roles (aliased to the palette) plus the
-data series and non-colour scales. This directory mirrors that contract in DTCG
-form — `tokens/memory.tokens.json` is the only hand-written token file here, and
-every artefact under `dist/`, `brand.go` and the iOS Swift copy is generated from
-it by `build.py`. Where this mirror and FigCraft disagree, FigCraft wins and the
-file here is adjusted. Application code consumes the output; nobody writes a
-brand value by hand outside the FigCraft contract or `tokens/memory.tokens.json`.
-The single named exception is the catalogue's per-type identity palette,
-declared and gated in the server (see "Deliberately not here yet" below). The
-full FigCraft contract and v4 rename map live in
-`docs/figcraft-token-contract.md` (infra repo).
+is the design spec **and** the value authority: `Palette · reference` holds the
+`color.*` reference tokens and `Theme · library` holds the semantic roles
+(aliased to the palette) plus the data series and non-colour scales. This
+directory mirrors that contract in DTCG form — `tokens/memory.tokens.json` is
+the only hand-written token file here, and every artefact under `dist/`,
+`brand.go` and the iOS Swift copy is generated from it by `build.py`. Where this
+mirror and FigCraft disagree, FigCraft wins and the file here is adjusted.
+Application code consumes the output; nobody writes a brand value by hand
+outside the FigCraft contract or `tokens/memory.tokens.json`. The single named
+exception is the catalogue's per-type identity palette, declared and gated in
+the server (see "Deliberately not here yet" below).
 
 ```
 design-system/
@@ -140,9 +137,8 @@ nobody's module and would therefore never be built.
 
 ## Adding or changing a value
 
-1. Change the value in FigCraft first (`design/source/design-system-v2.figcraft`
-   in the infra repo, then `python3 design/build.py` there), then mirror it in
-   `tokens/memory.tokens.json` here. Source colours are `oklch` only — the build
+1. Change the value in the FigCraft design-system source first, then mirror it
+   in `tokens/memory.tokens.json` here. Source colours are `oklch` only — the build
    converts to sRGB and hex for every platform, so a colour is defined once.
 2. `task brand:build`, then `task brand:check`.
 3. If you changed a colour that appears in `CONTRAST_PAIRS`, expect the gate to
