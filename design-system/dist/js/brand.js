@@ -297,6 +297,38 @@ export const colors = {
     hex: "#f5f7fa",
     css: "oklch(0.975 0.004 265)",
   },
+  "semantic.dark.data.1": {
+    hex: "#d99f36",
+    css: "oklch(0.74 0.135 78)",
+  },
+  "semantic.dark.data.2": {
+    hex: "#4994c5",
+    css: "oklch(0.64 0.105 240)",
+  },
+  "semantic.dark.data.3": {
+    hex: "#3ace93",
+    css: "oklch(0.76 0.15 162)",
+  },
+  "semantic.dark.data.4": {
+    hex: "#ea6878",
+    css: "oklch(0.68 0.16 15)",
+  },
+  "semantic.dark.data.5": {
+    hex: "#ab73e4",
+    css: "oklch(0.66 0.17 305)",
+  },
+  "semantic.dark.data.6": {
+    hex: "#2cb3b3",
+    css: "oklch(0.7 0.11 195)",
+  },
+  "semantic.dark.data.7": {
+    hex: "#fba952",
+    css: "oklch(0.8 0.14 65)",
+  },
+  "semantic.dark.data.8": {
+    hex: "#6783ec",
+    css: "oklch(0.64 0.16 270)",
+  },
   "semantic.dark.focus.ring": {
     hex: "#e6b25c",
     css: "oklch(0.795 0.12 78)",
@@ -392,6 +424,38 @@ export const colors = {
   "semantic.light.content.strong": {
     hex: "#030406",
     css: "oklch(0.105 0.01 274)",
+  },
+  "semantic.light.data.1": {
+    hex: "#8b5f00",
+    css: "oklch(0.520161 0.108613 77.523)",
+  },
+  "semantic.light.data.2": {
+    hex: "#1d5e85",
+    css: "oklch(0.46 0.09 240)",
+  },
+  "semantic.light.data.3": {
+    hex: "#1a7551",
+    css: "oklch(0.5 0.1 162)",
+  },
+  "semantic.light.data.4": {
+    hex: "#ae3b4c",
+    css: "oklch(0.52 0.15 15)",
+  },
+  "semantic.light.data.5": {
+    hex: "#7241a0",
+    css: "oklch(0.48 0.15 305)",
+  },
+  "semantic.light.data.6": {
+    hex: "#006666",
+    css: "oklch(0.460684 0.078604 195.042)",
+  },
+  "semantic.light.data.7": {
+    hex: "#935a11",
+    css: "oklch(0.52 0.11 65)",
+  },
+  "semantic.light.data.8": {
+    hex: "#3d52a8",
+    css: "oklch(0.47 0.14 270)",
   },
   "semantic.light.focus.ring": {
     hex: "#94680f",

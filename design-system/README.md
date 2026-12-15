@@ -1,11 +1,20 @@
 # Brand system
 
-One token file, everything else generated. This directory is the single source of
-truth for how Memory looks: colour, type, space, radii, motion, the mark and its
-grid. Application code consumes the output; nobody writes a brand value by hand
-outside `tokens/memory.tokens.json`. The single named exception is the
-catalogue's per-type identity palette, declared and gated in the server (see
-"Deliberately not here yet" below).
+One token contract, everything else generated. FigCraft's design-system document
+(`design/design-system.figcraft` in `emergent.memory.infra`, built from
+`design/source/design-system-v2.figcraft`) is the design spec **and** the value
+authority: `Palette · reference` holds the `color.*` reference tokens and
+`Theme · library` holds the semantic roles (aliased to the palette) plus the
+data series and non-colour scales. This directory mirrors that contract in DTCG
+form — `tokens/memory.tokens.json` is the only hand-written token file here, and
+every artefact under `dist/`, `brand.go` and the iOS Swift copy is generated from
+it by `build.py`. Where this mirror and FigCraft disagree, FigCraft wins and the
+file here is adjusted. Application code consumes the output; nobody writes a
+brand value by hand outside the FigCraft contract or `tokens/memory.tokens.json`.
+The single named exception is the catalogue's per-type identity palette,
+declared and gated in the server (see "Deliberately not here yet" below). The
+full FigCraft contract and v4 rename map live in
+`docs/figcraft-token-contract.md` (infra repo).
 
 ```
 design-system/
@@ -117,7 +126,12 @@ nobody's module and would therefore never be built.
 - **Reference** (`color.*`) — raw ramps, named by hue and step (`ink.800`,
   `brass.500`). Never used directly in product code.
 - **Semantic** (`semantic.dark.*`, `semantic.light.*`) — the roles a surface asks
-  for (`surface.base`, `content.body`, `interactive.primary`). This is what
+  for (`surface.base`, `content.body`, `interactive.primary`) plus the
+  categorical chart series `semantic.<mode>.data.1..8`. Dark `data.N` aliases
+  `color.data.N`; Light carries the darker mode-specific series values from
+  FigCraft, so `--brand-data-*` (under `[data-theme="brand-light"]`),
+  `MemoryBrand.Palette.lightDataSeries` and `brand.LightDataSeries` match
+  FigCraft Light. This is what
   application code and daisyUI both read.
 - **Component** — *not here.* Shape, structure and component primitives belong to
   `go-daisy`, which owns them as CSS custom properties. Memory supplies values;
@@ -126,7 +140,9 @@ nobody's module and would therefore never be built.
 
 ## Adding or changing a value
 
-1. Edit `tokens/memory.tokens.json`. Source colours are `oklch` only — the build
+1. Change the value in FigCraft first (`design/source/design-system-v2.figcraft`
+   in the infra repo, then `python3 design/build.py` there), then mirror it in
+   `tokens/memory.tokens.json` here. Source colours are `oklch` only — the build
    converts to sRGB and hex for every platform, so a colour is defined once.
 2. `task brand:build`, then `task brand:check`.
 3. If you changed a colour that appears in `CONTRAST_PAIRS`, expect the gate to
@@ -140,7 +156,8 @@ gate catches the omission as drift.
 
 - **Dark is the shipped theme.** Light is generated and documented so the choice
   is reversible, but no product surface imports it. A surface opts in with
-  `[data-theme="brand-light"]`.
+  `[data-theme="brand-light"]`; it then also picks up the light `--brand-data-*`
+  series values.
 - **Type stays on the system stack.** No web font, no licence, native rendering.
   The scale, weight and tracking are tokens, which is why they can be tuned
   without shipping a file. A future typeface is a change here plus woff2 files.

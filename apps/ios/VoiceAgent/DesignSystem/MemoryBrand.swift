@@ -67,6 +67,18 @@ public enum MemoryBrand {
             SwiftUI.Color(.sRGB, red: 0.4041, green: 0.5156, blue: 0.9270, opacity: 1),
         ]
 
+        /// Light-mode chart series, matching FigCraft's Theme light data values.
+        public static let lightDataSeries: [SwiftUI.Color] = [
+            SwiftUI.Color(.sRGB, red: 0.5455, green: 0.3741, blue: 0.0000, opacity: 1),
+            SwiftUI.Color(.sRGB, red: 0.1149, green: 0.3678, blue: 0.5213, opacity: 1),
+            SwiftUI.Color(.sRGB, red: 0.1028, green: 0.4569, blue: 0.3190, opacity: 1),
+            SwiftUI.Color(.sRGB, red: 0.6818, green: 0.2295, blue: 0.2994, opacity: 1),
+            SwiftUI.Color(.sRGB, red: 0.4462, green: 0.2567, blue: 0.6273, opacity: 1),
+            SwiftUI.Color(.sRGB, red: 0.0000, green: 0.3983, blue: 0.3992, opacity: 1),
+            SwiftUI.Color(.sRGB, red: 0.5781, green: 0.3511, blue: 0.0674, opacity: 1),
+            SwiftUI.Color(.sRGB, red: 0.2402, green: 0.3222, blue: 0.6600, opacity: 1),
+        ]
+
         // Adaptive accessors — one per role. Each wraps its dark/light
         // halves in a dynamic provider: a `UIColor` on UIKit platforms and
         // an `NSColor` appearance provider on macOS, so a surface tracks

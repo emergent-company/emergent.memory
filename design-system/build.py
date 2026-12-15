@@ -343,7 +343,7 @@ def tokens_css() -> str:
         *role_vars("dark", ""),
     ]
     for i in range(1, 9):
-        lines.append(f"  --brand-data-{i}: {COLOR['color.data.' + str(i)].css};")
+        lines.append(f"  --brand-data-{i}: {COLOR['semantic.dark.data.' + str(i)].css};")
     lines += [
         "",
         "  --brand-font-body: " + ", ".join(f'"{f}"' if " " in f else f for f in SEM_FAMILIES["body"]) + ";",
@@ -382,6 +382,7 @@ def tokens_css() -> str:
         '[data-theme="brand-light"] {',
         "  color-scheme: light;",
         *role_vars("light", ""),
+        *(f"  --brand-data-{i}: {COLOR['semantic.light.data.' + str(i)].css};" for i in range(1, 9)),
         "}",
         "",
         "/* Tailwind bridges: the literal radius scale is aliased onto the semantic",
@@ -484,7 +485,17 @@ def swift() -> str:
             )
     out += ["", "        public static let dataSeries: [SwiftUI.Color] = ["]
     for i in range(1, 9):
-        col = COLOR[f"color.data.{i}"]
+        col = COLOR[f"semantic.dark.data.{i}"]
+        r, g, b = col.srgb
+        out.append(f"            SwiftUI.Color(.sRGB, red: {r:.4f}, green: {g:.4f}, blue: {b:.4f}, opacity: 1),")
+    out += [
+        "        ]",
+        "",
+        "        /// Light-mode chart series, matching FigCraft's Theme light data values.",
+        "        public static let lightDataSeries: [SwiftUI.Color] = [",
+    ]
+    for i in range(1, 9):
+        col = COLOR[f"semantic.light.data.{i}"]
         r, g, b = col.srgb
         out.append(f"            SwiftUI.Color(.sRGB, red: {r:.4f}, green: {g:.4f}, blue: {b:.4f}, opacity: 1),")
     out += [
@@ -615,7 +626,10 @@ def go() -> str:
     lines += ["const (", *body, ")", ""]
 
     lines += ["// DataSeries is the categorical chart palette, in assignment order.", "var DataSeries = []string{"]
-    lines += [f'\t"{COLOR[f"color.data.{i}"].hex}",' for i in range(1, 9)]
+    lines += [f'\t"{COLOR[f"semantic.dark.data.{i}"].hex}",' for i in range(1, 9)]
+    lines += ["}", ""]
+    lines += ["// LightDataSeries is the light-mode chart palette.", "var LightDataSeries = []string{"]
+    lines += [f'\t"{COLOR[f"semantic.light.data.{i}"].hex}",' for i in range(1, 9)]
     lines += ["}", ""]
 
     ref_keys = [

@@ -1026,6 +1026,94 @@
       ],
       "type": "color"
     },
+    "semantic.dark.data.1": {
+      "css": "oklch(0.74 0.135 78)",
+      "hex": "#d99f36",
+      "light_hex": "#8b5f00",
+      "srgb": [
+        0.851325,
+        0.623092,
+        0.21246
+      ],
+      "type": "color"
+    },
+    "semantic.dark.data.2": {
+      "css": "oklch(0.64 0.105 240)",
+      "hex": "#4994c5",
+      "light_hex": "#1d5e85",
+      "srgb": [
+        0.286818,
+        0.58088,
+        0.773977
+      ],
+      "type": "color"
+    },
+    "semantic.dark.data.3": {
+      "css": "oklch(0.76 0.15 162)",
+      "hex": "#3ace93",
+      "light_hex": "#1a7551",
+      "srgb": [
+        0.225965,
+        0.807656,
+        0.577944
+      ],
+      "type": "color"
+    },
+    "semantic.dark.data.4": {
+      "css": "oklch(0.68 0.16 15)",
+      "hex": "#ea6878",
+      "light_hex": "#ae3b4c",
+      "srgb": [
+        0.915702,
+        0.409773,
+        0.470545
+      ],
+      "type": "color"
+    },
+    "semantic.dark.data.5": {
+      "css": "oklch(0.66 0.17 305)",
+      "hex": "#ab73e4",
+      "light_hex": "#7241a0",
+      "srgb": [
+        0.669757,
+        0.449784,
+        0.895306
+      ],
+      "type": "color"
+    },
+    "semantic.dark.data.6": {
+      "css": "oklch(0.7 0.11 195)",
+      "hex": "#2cb3b3",
+      "light_hex": "#006666",
+      "srgb": [
+        0.173729,
+        0.703556,
+        0.703898
+      ],
+      "type": "color"
+    },
+    "semantic.dark.data.7": {
+      "css": "oklch(0.8 0.14 65)",
+      "hex": "#fba952",
+      "light_hex": "#935a11",
+      "srgb": [
+        0.984417,
+        0.664156,
+        0.322702
+      ],
+      "type": "color"
+    },
+    "semantic.dark.data.8": {
+      "css": "oklch(0.64 0.16 270)",
+      "hex": "#6783ec",
+      "light_hex": "#3d52a8",
+      "srgb": [
+        0.404108,
+        0.515574,
+        0.927044
+      ],
+      "type": "color"
+    },
     "semantic.dark.focus.ring": {
       "css": "oklch(0.795 0.12 78)",
       "hex": "#e6b25c",
@@ -1287,6 +1375,94 @@
         0.012372,
         0.014479,
         0.025334
+      ],
+      "type": "color"
+    },
+    "semantic.light.data.1": {
+      "css": "oklch(0.520161 0.108613 77.523)",
+      "hex": "#8b5f00",
+      "light_hex": null,
+      "srgb": [
+        0.545542,
+        0.374057,
+        0.0
+      ],
+      "type": "color"
+    },
+    "semantic.light.data.2": {
+      "css": "oklch(0.46 0.09 240)",
+      "hex": "#1d5e85",
+      "light_hex": null,
+      "srgb": [
+        0.11486,
+        0.367807,
+        0.521263
+      ],
+      "type": "color"
+    },
+    "semantic.light.data.3": {
+      "css": "oklch(0.5 0.1 162)",
+      "hex": "#1a7551",
+      "light_hex": null,
+      "srgb": [
+        0.102801,
+        0.456918,
+        0.319048
+      ],
+      "type": "color"
+    },
+    "semantic.light.data.4": {
+      "css": "oklch(0.52 0.15 15)",
+      "hex": "#ae3b4c",
+      "light_hex": null,
+      "srgb": [
+        0.681835,
+        0.229499,
+        0.299353
+      ],
+      "type": "color"
+    },
+    "semantic.light.data.5": {
+      "css": "oklch(0.48 0.15 305)",
+      "hex": "#7241a0",
+      "light_hex": null,
+      "srgb": [
+        0.446227,
+        0.256731,
+        0.627279
+      ],
+      "type": "color"
+    },
+    "semantic.light.data.6": {
+      "css": "oklch(0.460684 0.078604 195.042)",
+      "hex": "#006666",
+      "light_hex": null,
+      "srgb": [
+        0.0,
+        0.398261,
+        0.399163
+      ],
+      "type": "color"
+    },
+    "semantic.light.data.7": {
+      "css": "oklch(0.52 0.11 65)",
+      "hex": "#935a11",
+      "light_hex": null,
+      "srgb": [
+        0.578127,
+        0.351068,
+        0.067449
+      ],
+      "type": "color"
+    },
+    "semantic.light.data.8": {
+      "css": "oklch(0.47 0.14 270)",
+      "hex": "#3d52a8",
+      "light_hex": null,
+      "srgb": [
+        0.240224,
+        0.322227,
+        0.65996
       ],
       "type": "color"
     },
