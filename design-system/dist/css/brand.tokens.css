@@ -96,6 +96,14 @@
   --brand-error: oklch(0.46 0.15 26);
   --brand-on-error: oklch(0.88 0.06 26);
   --brand-focus-ring: oklch(0.55 0.11 78);  /* 2px ring, 2px offset */
+  --brand-data-1: oklch(0.520161 0.108613 77.523);
+  --brand-data-2: oklch(0.46 0.09 240);
+  --brand-data-3: oklch(0.5 0.1 162);
+  --brand-data-4: oklch(0.52 0.15 15);
+  --brand-data-5: oklch(0.48 0.15 305);
+  --brand-data-6: oklch(0.460684 0.078604 195.042);
+  --brand-data-7: oklch(0.52 0.11 65);
+  --brand-data-8: oklch(0.47 0.14 270);
 }
 
 /* Tailwind bridges: the literal radius scale is aliased onto the semantic

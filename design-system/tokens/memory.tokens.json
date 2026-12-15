@@ -168,6 +168,17 @@
         "error": { "$value": "{color.ember.500}" },
         "onError": { "$value": "{color.ember.950}" }
       },
+      "data": {
+        "$description": "Categorical chart series in assignment order. dark aliases the color.data ramp; light uses the darker FigCraft series for light surfaces.",
+        "1": { "$value": "{color.data.1}" },
+        "2": { "$value": "{color.data.2}" },
+        "3": { "$value": "{color.data.3}" },
+        "4": { "$value": "{color.data.4}" },
+        "5": { "$value": "{color.data.5}" },
+        "6": { "$value": "{color.data.6}" },
+        "7": { "$value": "{color.data.7}" },
+        "8": { "$value": "{color.data.8}" }
+      },
       "focus": {
         "ring": { "$value": "{color.brass.400}", "$description": "2px ring, 2px offset. Never colour-only: pair with an outline change (SC 1.4.1)." }
       }
@@ -205,6 +216,16 @@
         "onWarning": { "$value": "{color.brass.50}" },
         "error": { "$value": "{color.ember.700}" },
         "onError": { "$value": "{color.ember.200}" }
+      },
+      "data": {
+        "1": { "$value": { "colorSpace": "oklch", "components": [0.520161, 0.108613, 77.523] } },
+        "2": { "$value": { "colorSpace": "oklch", "components": [0.46, 0.09, 240] } },
+        "3": { "$value": { "colorSpace": "oklch", "components": [0.5, 0.1, 162] } },
+        "4": { "$value": { "colorSpace": "oklch", "components": [0.52, 0.15, 15] } },
+        "5": { "$value": { "colorSpace": "oklch", "components": [0.48, 0.15, 305] } },
+        "6": { "$value": { "colorSpace": "oklch", "components": [0.460684, 0.078604, 195.042] } },
+        "7": { "$value": { "colorSpace": "oklch", "components": [0.52, 0.11, 65] } },
+        "8": { "$value": { "colorSpace": "oklch", "components": [0.47, 0.14, 270] } }
       },
       "focus": {
         "ring": { "$value": "{color.brass.700}" }

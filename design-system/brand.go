@@ -46,6 +46,18 @@ var DataSeries = []string{
 	"#6783ec",
 }
 
+// LightDataSeries is the light-mode chart palette.
+var LightDataSeries = []string{
+	"#8b5f00",
+	"#1d5e85",
+	"#1a7551",
+	"#ae3b4c",
+	"#7241a0",
+	"#006666",
+	"#935a11",
+	"#3d52a8",
+}
+
 // Ref holds the reference ramps, for charts and one-off renderers that must pick a step.
 var Ref = map[string]string{
 	"color.brass.100": "#fae9ce",
