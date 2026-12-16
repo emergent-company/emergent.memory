@@ -59,34 +59,70 @@ type CompiledType struct {
 	// reserved root (or at a parent the project does not define). The terminal
 	// element is how the tree header names the root without spelling it.
 	Ancestors []string `json:"ancestors,omitempty"`
+	// Required lists the type's own required property names, and
+	// ResolvedRequired the union over its ancestor chain. The root descriptor
+	// carries Required for the core Thing properties.
+	Required         []string `json:"required,omitempty"`
+	ResolvedRequired []string `json:"resolvedRequired,omitempty"`
 }
 
 // CompiledSchemaTypes is the merged object + relationship types across active
 // installs.
 type CompiledSchemaTypes struct {
+	// Root is the implicit reserved root's catalogue definition (name,
+	// description, core properties and required list). Thing is never one of
+	// ObjectTypes: it is rendered as the Schema page's non-clickable tree root
+	// and is the extra "Thing — general object" choice in the object type
+	// picker.
+	Root              *CompiledType  `json:"root,omitempty"`
 	ObjectTypes       []CompiledType `json:"objectTypes"`
 	RelationshipTypes []CompiledType `json:"relationshipTypes"`
 }
 
 func (m *MemoryClient) GetCompiledTypes(ctx context.Context) (*CompiledSchemaTypes, error) {
+	type wireType struct {
+		Name               string          `json:"name"`
+		Label              string          `json:"label"`
+		Description        string          `json:"description"`
+		Properties         json.RawMessage `json:"properties"`
+		ResolvedProperties json.RawMessage `json:"resolvedProperties"`
+		UI                 json.RawMessage `json:"ui"`
+		SchemaID           string          `json:"schemaId"`
+		SchemaName         string          `json:"schemaName"`
+		SchemaVersion      string          `json:"schemaVersion"`
+		Shadowed           bool            `json:"shadowed"`
+		BoardEnabled       bool            `json:"boardEnabled"`
+		AllowedStatuses    []string        `json:"allowedStatuses"`
+		Parent             string          `json:"parent"`
+		Projected          bool            `json:"projected"`
+		Ancestors          []string        `json:"ancestors"`
+		Required           []string        `json:"required"`
+		ResolvedRequired   []string        `json:"resolvedRequired"`
+	}
+	toCompiled := func(w wireType) CompiledType {
+		return CompiledType{
+			Name:               w.Name,
+			Label:              w.Label,
+			Description:        w.Description,
+			Properties:         w.Properties,
+			ResolvedProperties: w.ResolvedProperties,
+			UI:                 w.UI,
+			SchemaID:           w.SchemaID,
+			SchemaName:         w.SchemaName,
+			SchemaVersion:      w.SchemaVersion,
+			Shadowed:           w.Shadowed,
+			BoardEnabled:       w.BoardEnabled,
+			AllowedStatuses:    w.AllowedStatuses,
+			Parent:             w.Parent,
+			Projected:          w.Projected,
+			Ancestors:          w.Ancestors,
+			Required:           w.Required,
+			ResolvedRequired:   w.ResolvedRequired,
+		}
+	}
 	var wire struct {
-		ObjectTypes []struct {
-			Name               string          `json:"name"`
-			Label              string          `json:"label"`
-			Description        string          `json:"description"`
-			Properties         json.RawMessage `json:"properties"`
-			ResolvedProperties json.RawMessage `json:"resolvedProperties"`
-			UI                 json.RawMessage `json:"ui"`
-			SchemaID           string          `json:"schemaId"`
-			SchemaName         string          `json:"schemaName"`
-			SchemaVersion      string          `json:"schemaVersion"`
-			Shadowed           bool            `json:"shadowed"`
-			BoardEnabled       bool            `json:"boardEnabled"`
-			AllowedStatuses    []string        `json:"allowedStatuses"`
-			Parent             string          `json:"parent"`
-			Projected          bool            `json:"projected"`
-			Ancestors          []string        `json:"ancestors"`
-		} `json:"objectTypes"`
+		Root              *wireType  `json:"root"`
+		ObjectTypes       []wireType `json:"objectTypes"`
 		RelationshipTypes []struct {
 			Name          string `json:"name"`
 			Label         string `json:"label"`
@@ -106,24 +142,12 @@ func (m *MemoryClient) GetCompiledTypes(ctx context.Context) (*CompiledSchemaTyp
 		ObjectTypes:       make([]CompiledType, 0, len(wire.ObjectTypes)),
 		RelationshipTypes: make([]CompiledType, 0, len(wire.RelationshipTypes)),
 	}
+	if wire.Root != nil {
+		root := toCompiled(*wire.Root)
+		out.Root = &root
+	}
 	for _, w := range wire.ObjectTypes {
-		out.ObjectTypes = append(out.ObjectTypes, CompiledType{
-			Name:               w.Name,
-			Label:              w.Label,
-			Description:        w.Description,
-			Properties:         w.Properties,
-			ResolvedProperties: w.ResolvedProperties,
-			UI:                 w.UI,
-			SchemaID:           w.SchemaID,
-			SchemaName:         w.SchemaName,
-			SchemaVersion:      w.SchemaVersion,
-			Shadowed:           w.Shadowed,
-			BoardEnabled:       w.BoardEnabled,
-			AllowedStatuses:    w.AllowedStatuses,
-			Parent:             w.Parent,
-			Projected:          w.Projected,
-			Ancestors:          w.Ancestors,
-		})
+		out.ObjectTypes = append(out.ObjectTypes, toCompiled(w))
 	}
 	for _, w := range wire.RelationshipTypes {
 		out.RelationshipTypes = append(out.RelationshipTypes, CompiledType{

@@ -509,7 +509,7 @@ func staticSchemaWriteToolDefinitions() []ToolDefinition {
 		{
 			Name:         "schema-compiled-types",
 			OutputSchema: objectOutputSchema(),
-			Description:  "Return the compiled (merged) set of object and relationship types currently active in this project, across all installed schemas. Optionally includes shadow detection metadata.",
+			Description:  "Return the compiled (merged) set of object and relationship types currently active in this project, across all installed schemas. The reserved root type is not listed as an installed object type; its implicit catalogue descriptor is returned under `root` (validated core properties: required `name`, optional description/url/same_as/identifier; extra free properties are allowed). Optionally includes shadow detection metadata.",
 			InputSchema: InputSchema{
 				Type: "object",
 				Properties: map[string]PropertySchema{
@@ -539,7 +539,7 @@ func staticEntityWriteToolDefinitions() []ToolDefinition {
 		{
 			Name:         "entity-create",
 			OutputSchema: envelopeOutputSchema(),
-			Description:  "Create one or more entities (graph objects) in the project. Always pass an 'entities' array — use a single-element array for one entity. Each entity type should match a type defined in an installed schema. Returns slim {id, type, key, name} per entity. Every entity spec MUST carry a display `name`; a spec without one is rejected. `key` is an internal dedup identity: batch specs may pass it to make an import re-run upsert in place, but the flat single-entity form (type at the top level) is a human create and rejects a caller-supplied key. Each entity spec may include an optional 'relationships' array to create relationships in the same call, avoiding a separate create_relationship call. Each inline relationship reports its own result in 'relationship_results' ({ok, relationship|reason, error, index}); the batch returns ok=false if any entity or inline relationship failed, even though entities that were created remain created. meta.relationships_total counts the inline specs actually attempted: specs belonging to an entity skipped as a near-duplicate are reported on that item as relationships_skipped and are not attempted.",
+			Description:  "Create one or more entities (graph objects) in the project. Always pass an 'entities' array — use a single-element array for one entity. Each entity type should match a type defined in an installed schema, or explicitly be `Thing` — the reserved root general object (validated core properties required `name`, optional description/url/same_as/identifier; arbitrary extra top-level properties are allowed). A missing type is rejected and never defaults to Thing; legacy untyped objects stay distinct. Returns slim {id, type, key, name} per entity. Every entity spec MUST carry a display `name`; a spec without one is rejected. `key` is an internal dedup identity: batch specs may pass it to make an import re-run upsert in place, but the flat single-entity form (type at the top level) is a human create and rejects a caller-supplied key. Each entity spec may include an optional 'relationships' array to create relationships in the same call, avoiding a separate create_relationship call. Each inline relationship reports its own result in 'relationship_results' ({ok, relationship|reason, error, index}); the batch returns ok=false if any entity or inline relationship failed, even though entities that were created remain created. meta.relationships_total counts the inline specs actually attempted: specs belonging to an entity skipped as a near-duplicate are reported on that item as relationships_skipped and are not attempted.",
 			InputSchema: InputSchema{
 				Type: "object",
 				Properties: map[string]PropertySchema{
@@ -764,6 +764,58 @@ func staticEntityWriteToolDefinitions() []ToolDefinition {
 					"verbose": {
 						Type:        "boolean",
 						Description: "When true, include non-typical metadata: score breakdown, timestamps, versioning, branch, external-sync fields. Default false.",
+					},
+				},
+				Required: []string{"entity_id"},
+			},
+		},
+		{
+			Name:         "entity-specialise",
+			OutputSchema: envelopeOutputSchema(),
+			Description:  "Move a Thing general object to an installed concrete object type. Unlike entity-reclassify, no `_unclassified` marker is required: pass the target `type` explicitly. All top-level content carries over (including arbitrary free properties), any legacy `_unclassified` proposed properties are merged, internal `_unclassified`/`_schema_violations` metadata is dropped, and the result is validated strictly against the target type's effective schema. Only objects currently of type `Thing` can be specialised. Returns slim {id, type, key, name, properties}.",
+			InputSchema: InputSchema{
+				Type: "object",
+				Properties: map[string]PropertySchema{
+					"entity_id": {
+						Type:        "string",
+						Description: "UUID or key of the Thing object to specialise",
+					},
+					"type": {
+						Type:        "string",
+						Description: "Target concrete object type; must be installed in this project's effective schema",
+					},
+					"verbose": {
+						Type:        "boolean",
+						Description: "When true, include non-typical metadata: timestamps, versioning, branch, external-sync fields. Default false.",
+					},
+					"field_strategy": {
+						Type:        "string",
+						Enum:        []string{"compact", "full"},
+						Description: "Property response strategy: compact (default, truncates long values) or full.",
+					},
+				},
+				Required: []string{"entity_id", "type"},
+			},
+		},
+		{
+			Name:         "entity-reclassify",
+			OutputSchema: envelopeOutputSchema(),
+			Description:  "Move a Thing object to the type recorded in its legacy `_unclassified` marker (written by the unknown-type extraction fallback). The marker's proposed properties are merged, internal metadata is dropped, and the result validates against the target type's schema. Prefer entity-specialise with an explicit target type when you know it; reclassify is the marker-driven shortcut. Returns slim {id, type, key, name, properties}.",
+			InputSchema: InputSchema{
+				Type: "object",
+				Properties: map[string]PropertySchema{
+					"entity_id": {
+						Type:        "string",
+						Description: "UUID or key of the Thing object carrying the _unclassified marker",
+					},
+					"verbose": {
+						Type:        "boolean",
+						Description: "When true, include non-typical metadata: timestamps, versioning, branch, external-sync fields. Default false.",
+					},
+					"field_strategy": {
+						Type:        "string",
+						Enum:        []string{"compact", "full"},
+						Description: "Property response strategy: compact (default, truncates long values) or full.",
 					},
 				},
 				Required: []string{"entity_id"},

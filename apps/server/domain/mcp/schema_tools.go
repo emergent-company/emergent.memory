@@ -1431,6 +1431,13 @@ func (s *Service) executeSchemaCompiledTypes(ctx context.Context, projectID stri
 		"total_object_types": len(objectTypes),
 		"total_rel_types":    len(relTypes),
 	}
+	// The reserved root is implicit and never an installed object type, so it
+	// stays out of object_types while its catalogue core (required "name",
+	// optional description/url/same_as/identifier, plus open free properties) is
+	// exposed separately for explicit Thing creation and specialisation.
+	if root := schemas.CompiledRootTypeSchema(); root != nil {
+		result["root"] = root
+	}
 	return s.wrapResult(result)
 }
 

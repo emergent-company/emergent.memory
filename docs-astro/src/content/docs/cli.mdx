@@ -262,8 +262,15 @@ memory graph objects list --key user-alice
 memory graph objects list --filter status=active --filter-op eq
 memory graph objects get <id-or-key>
 memory graph objects get <id-or-key> --branch <branch-id-or-name>
+memory graph objects specialise <object-id> --type Person
+memory graph objects reclassify <object-id>
 memory graph relationships list --type KNOWS --limit 20
 ```
+
+`specialise` moves a general `Thing` object to any concrete type installed in
+the project, carrying its properties over and validating them against the target
+type. `reclassify` is the marker-driven shortcut for fallback objects whose
+`_unclassified` marker names the proposed type.
 
 Object creation:
 

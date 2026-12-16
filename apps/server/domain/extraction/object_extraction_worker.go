@@ -1832,12 +1832,6 @@ func (w *ObjectExtractionWorker) persistResults(
 		droppedObjects++
 		quarantined = append(quarantined, unknownTypeQuarantineItem(entity, nil))
 	}
-	// rootSchema is the catalogue's root definition, resolved once per persist
-	// pass — that is, once per batch, because persistResults is called once per
-	// batch (not once per run) — and used only to validate a `thing` fallback
-	// write. It is never added to `schemas.ObjectSchemas`, so the type list the
-	// extractor is asked to produce is unchanged by the fallback (design D12).
-	var rootSchema *agents.ObjectSchema
 	for _, entity := range output.Entities {
 		// unclassified is set when this entity's type is outside the schema and
 		// the policy persists it under the reserved root instead of discarding it.
@@ -1859,20 +1853,6 @@ func (w *ObjectExtractionWorker) persistResults(
 				// Persisted under the root below, so it is not discarded and not
 				// counted as a dropped object.
 				unclassified = true
-				if rootSchema == nil {
-					resolved, serr := loadRootObjectSchema()
-					if serr != nil {
-						// No root definition means the fallback cannot validate its
-						// write. Fail closed to quarantine rather than storing an
-						// unvalidated object or losing the payload.
-						w.log.Warn("unclassified fallback: catalogue root unavailable, quarantining instead",
-							logger.Error(serr))
-						droppedObjects++
-						quarantined = append(quarantined, unknownTypeQuarantineItem(entity, nil))
-						continue
-					}
-					rootSchema = &resolved
-				}
 			default: // pipeline.UnknownTypeQuarantine
 				droppedObjects++
 				quarantined = append(quarantined, unknownTypeQuarantineItem(entity, nil))
@@ -1922,23 +1902,10 @@ func (w *ObjectExtractionWorker) persistResults(
 
 		objectType := entity.Type
 		if unclassified {
-			// Rewrite the write into the reserved root and validate it against the
-			// catalogue's root definition — the project's schema set need not carry
-			// the root, and graph validation would pass the type through unvalidated.
-			validated, fallbackErr := applyUnclassifiedFallback(entity, properties, *rootSchema, job)
-			if fallbackErr != nil {
-				// Refused: the payload does not satisfy the root's definition, so it
-				// is not written as a root object. Quarantine it instead of losing
-				// it, which is also the pre-policy behaviour for an unknown type.
-				w.log.Warn("unclassified fallback refused, quarantining instead",
-					slog.String("name", entity.Name),
-					slog.String("type", entity.Type),
-					logger.Error(fallbackErr))
-				droppedObjects++
-				quarantined = append(quarantined, unknownTypeQuarantineItem(entity, nil))
-				continue
-			}
-			properties = validated
+			// Rewrite the write into the reserved root. All proposed properties stay
+			// top-level; the marker carries only review metadata. Graph validation
+			// applies the root's core definition leniently (see validateObjectProperties).
+			properties = applyUnclassifiedFallback(entity, properties, job)
 			objectType = catalog.RootTypeName
 			// Scope the dedup key to the proposed type: two proposals that share
 			// a name but not a type are different entities, and a name-only key

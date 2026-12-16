@@ -425,7 +425,7 @@ func catalogReservedRootMessage(named []string) string {
 		quoted = append(quoted, fmt.Sprintf("%q", name))
 	}
 	return fmt.Sprintf(
-		"requested types name the reserved root %s: the root is implicit and declares nothing — it resolves as a parent and as a terminal ancestor without a registry row, so it cannot be installed, alone or beside other types. The request is refused as a whole, so nothing is installed and no other requested name is silently dropped; remove it from \"types\" and retry",
+		"requested types name the reserved root %s: the root is implicit and cannot be installed — it resolves as a parent and as a terminal ancestor without a registry row and its general-object core is built in, so it cannot be installed, alone or beside other types. The request is refused as a whole, so nothing is installed and no other requested name is silently dropped; remove it from \"types\" and retry",
 		strings.Join(quoted, ", "))
 }
 

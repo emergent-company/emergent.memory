@@ -93,12 +93,17 @@ var consolidatedFamilies = []consolidatedFamily{
 			"both actions accept name — the entity's display name column, which the app and entity-query show and which " +
 			"properties.name does not update on an existing object; " +
 			"action=delete soft-deletes one entity_id or an entity_ids[] batch of up to 100 with per-item results; " +
-			"action=restore undeletes. Filter-based bulk actions use entity-bulk-update (default soft_delete; hard_delete explicit).",
+			"action=restore undeletes; action=specialise moves a Thing general object to an installed concrete type named by `type`; " +
+			"action=reclassify moves a Thing object to the type recorded in its legacy `_unclassified` marker. " +
+			"Creating with type `Thing` makes a schemaless general object (validated core properties name/description/url/same_as/identifier, extra free properties allowed); a missing type is rejected, never defaulted. " +
+			"Filter-based bulk actions use entity-bulk-update (default soft_delete; hard_delete explicit).",
 		Actions: []consolidatedAction{
 			{Action: "create", Handler: "entity-create", Description: "create one or more entities"},
 			{Action: "update", Handler: "entity-update", Description: "merge properties on one entity, or update up to 100 entities via updates[] with per-item results"},
 			{Action: "delete", Handler: "entity-delete", Description: "soft-delete one entity, or up to 100 entities via entity_ids[] with per-item results"},
 			{Action: "restore", Handler: "entity-restore", Description: "restore a soft-deleted entity"},
+			{Action: "specialise", Handler: "entity-specialise", Description: "move a Thing general object to an installed concrete type"},
+			{Action: "reclassify", Handler: "entity-reclassify", Description: "move a Thing object using its _unclassified proposed type"},
 		},
 	},
 	{

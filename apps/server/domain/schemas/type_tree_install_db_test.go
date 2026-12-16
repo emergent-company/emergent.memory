@@ -917,7 +917,7 @@ func TestAssignPackWithTypesMergesTheDefinitionItReadUnderTheLock(t *testing.T) 
 // TestAssignPackWithTypesRefusesAReservedRootDeclaration is #1528: a stored pack
 // may predate the write-time pack guard, so the install refuses a declaration of
 // the reserved root before it plans a row for it. The root is implicit and
-// declares nothing (design D3); installing it would write a root registry row
+// cannot be installed (design D3); installing it would write a root registry row
 // the compiled types, the extraction allowlist and the Schema page would present
 // as an installed type. Declaring it alone and beside another type are both
 // refused, and nothing at all is written.
@@ -946,7 +946,7 @@ func TestAssignPackWithTypesRefusesAReservedRootDeclaration(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%s: install accepted a pack declaring the reserved root", tc.name)
 		}
-		for _, want := range []string{"reserved root", "implicit", "declares nothing"} {
+		for _, want := range []string{"reserved root", "implicit", "cannot be installed"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("%s: refusal %q does not contain %q", tc.name, err, want)
 			}

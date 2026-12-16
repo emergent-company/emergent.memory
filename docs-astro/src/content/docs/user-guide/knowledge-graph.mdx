@@ -35,6 +35,87 @@ Types are defined by your project's installed **template packs** or custom type 
 - `Meeting` — meeting records with participants and outcomes
 - `Risk` — identified risks with severity and mitigation
 
+Object types form a single-inheritance tree: each type has at most one `parent`, and a type with no explicit parent sits directly under the reserved root rather than having no parent at all.
+
+### The reserved root `Thing`
+
+`Thing` is the single reserved root of every project's type tree. It is **implicit**:
+
+- It is not a registry row, cannot be declared by a pack, and cannot be installed or deleted.
+- Pack authors cannot name `Thing` as a parent; omit `parent` (or leave it empty) to place a type at the top level.
+- It is omitted from project type listings, catalog cards and details, pack review parent chains, parent pickers, and catalog hierarchy outputs. Top-level types are shown there as roots.
+- On the **Schema** page in the web UI, `Thing` is still shown as a non-clickable root node so the tree's shape is visible. Elsewhere in the UI and API it stays implicit.
+
+Object `type` is always required. Omitting it is an error — it is never defaulted to `Thing` — and legacy untyped or `Untyped` objects remain distinct from general `Thing` objects.
+
+### General objects (`Thing`)
+
+You can create or select an explicit `Thing` object through the API, CLI, MCP tools, and the UI, where it is offered as **Thing — general object**. A `Thing` is a schemaless general object with a validated core and open free properties:
+
+| Core property | Type | Notes |
+|---|---|---|
+| `name` | string | Required |
+| `description` | string | One-paragraph description |
+| `url` | url | Canonical URL for the entity |
+| `same_as` | array of urls | URLs identifying the same entity elsewhere |
+| `identifier` | string | External stable identifier |
+
+Explicit `Thing` writes are validated and coerced against the catalogue's root definition: `name` is required and the core formats are checked. Any additional top-level property is allowed and stored unchanged — schemas are not allowlists — so a general object can carry whatever fields fit the source material.
+
+```http
+POST /api/graph/objects
+Content-Type: application/json
+
+{
+  "type": "Thing",
+  "name": "Ada",
+  "properties": {
+    "name": "Ada",
+    "role": "analyst",
+    "employer": "Babbage & Co"
+  }
+}
+```
+
+```bash
+memory graph objects create \
+  --type Thing \
+  --name "Ada" \
+  --properties '{"role": "analyst", "employer": "Babbage & Co"}'
+```
+
+Extraction falls back to a `Thing` when the model proposes a type the project has not installed (under the `thing` unknown-type fallback). The payload stays a normal `Thing`: proposed core fields and free properties stay top-level, malformed core values are preserved and recorded under `_schema_violations` instead of being dropped, and `_unclassified` holds only review/provenance metadata (the proposed type, job, document, and reason). See [Extraction Pipeline](/developer-guide/extraction/#unknown-type-fallback).
+
+### Specialising a Thing
+
+A `Thing` object can be specialised into any concrete type installed in the project. This writes a new version (the `canonical_id` stays stable), re-embeds the object, and validates the carried content against the target type's effective schema. All top-level properties — including arbitrary free properties — carry over; for older fallback objects, proposed properties stored under `_unclassified.proposed_properties` are also merged in, with top-level keys winning.
+
+<Tabs>
+<TabItem label="CLI">
+
+```bash
+memory graph objects specialise <object-id> --type Person
+```
+
+</TabItem>
+<TabItem label="API">
+
+```http
+POST /api/graph/objects/{id}/specialise
+Content-Type: application/json
+
+{
+  "type": "Person"
+}
+```
+
+</TabItem>
+</Tabs>
+
+In the web UI, open the `Thing` object and choose an installed type in its specialise panel. In MCP, use `entity-write` with `action: "specialise"` and the target `type` (or the legacy `entity-specialise` tool).
+
+The marker-driven `reclassify` action remains available as a shortcut for fallback objects whose `_unclassified` marker already records the proposed type: `POST /api/graph/objects/{id}/reclassify`, `memory graph objects reclassify <object-id>`, MCP `entity-write` with `action: "reclassify"` (and the legacy `entity-reclassify` tool). It reads the proposed type and properties from the marker; specialise does not require a marker.
+
 List available types for your project:
 
 ```http
@@ -96,8 +177,8 @@ Response includes both `id` (version) and `canonical_id` (stable reference).
 
 | Field | Description |
 |---|---|
-| `type` | Object type name (must exist in the type registry) |
-| `properties` | Key-value map of typed properties per the type schema |
+| `type` | Required object type name: any type installed in the project, or `Thing` for a general object. Never defaulted when omitted; see [Object Types](#object-types) |
+| `properties` | Key-value map of typed properties per the type schema. Extra top-level properties are allowed and preserved, including arbitrary free properties on a `Thing` |
 | `labels` | Free-form string tags for filtering and organization |
 | `status` | Optional status flag (e.g. `draft`, `approved`, `archived`) |
 | `name` | Human-readable title shown in the UI and ranked first in search. **Required** on a single hand-created object; the server assigns the internal `key` |

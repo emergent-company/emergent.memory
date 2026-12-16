@@ -229,7 +229,7 @@ func (r *Repository) MergeType(ctx context.Context, projectID, userID, typeName 
 		return nil, apperror.NewBadRequest(fmt.Sprintf("a type cannot be merged into itself: %q", sourceName))
 	}
 	if strings.EqualFold(sourceName, schemas.RootTypeName) {
-		// The root is implicit: it declares nothing and holds no objects of its
+		// The root is implicit: it has no registry row and holds no objects of its
 		// own, so there is nothing to merge and nothing to retire.
 		return nil, apperror.NewValidation(fmt.Sprintf(
 			"the reserved root type %q is implicit and cannot be merged", schemas.RootTypeName,

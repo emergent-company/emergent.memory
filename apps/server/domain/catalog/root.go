@@ -20,6 +20,15 @@ import (
 // never offered to extraction merely because it is the root (design D3).
 const RootTypeName = "Thing"
 
+// IsRootTypeName reports whether name is the reserved root's canonical name at
+// the presentation boundary (catalog browse, details and hierarchy output). The
+// type model's internal resolution trims and folds case on top of this; browse
+// output omits only the exact reserved spelling so a legitimate case variant
+// remains a type of its own (design D3/D8).
+func IsRootTypeName(name string) bool {
+	return strings.TrimSpace(name) == RootTypeName
+}
+
 // validateRoot refuses a shipped vocabulary that does not have exactly one
 // parentless type, or whose parentless type is not the reserved root. Without
 // it a data edit that adds a second root, or renames the root, would surface as

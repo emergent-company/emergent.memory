@@ -213,7 +213,7 @@ func (h *Handler) GetTypeStats(c *echo.Context) error {
 // CreateType handles POST /api/schema-registry/projects/:projectId/types
 // @Summary      Register custom type
 // @Description  Registers a new custom object type for a project with JSON schema, UI config, and extraction config
-// @Description  "parent" names the single supertype the type specialises; omitted (or blank) makes it a child of the reserved root Thing, and a name that is a case variant of the root is normalised to it. A parent the project does not hold is resolved against the shipped catalogue and its ancestor chain is materialised as projected rows, which the response reports in "projectedAncestors"; the created type itself carries "parentType" and "projected": false. An invalid edge (a cycle, or a parent the catalogue cannot resolve) is a 400, and so is a type_name that is the reserved root Thing — it is implicit and declares nothing.
+// @Description  "parent" names the single supertype the type specialises; omitted (or blank) makes it a child of the reserved root Thing, and a name that is a case variant of the root is normalised to it. A parent the project does not hold is resolved against the shipped catalogue and its ancestor chain is materialised as projected rows, which the response reports in "projectedAncestors"; the created type itself carries "parentType" and "projected": false. An invalid edge (a cycle, or a parent the catalogue cannot resolve) is a 400, and so is a type_name that is the reserved root Thing — it is implicit and cannot be created.
 // @Tags         schema-registry
 // @Accept       json
 // @Produce      json
@@ -243,7 +243,7 @@ func (h *Handler) CreateType(c *echo.Context) error {
 		return apperror.NewBadRequest("type_name is required")
 	}
 	// The create-time rule refuses a create that names the reserved root (#1555):
-	// the root is implicit and declares nothing, so creating it would write the
+	// the root is implicit and cannot be created, so creating it would write the
 	// root row #1510/#1515 removed from the catalogue path. It stays a bad request
 	// (design D3) and is answered before anything reaches the repository.
 	if err := schemas.ValidateCreateTypeName(req.TypeName); err != nil {

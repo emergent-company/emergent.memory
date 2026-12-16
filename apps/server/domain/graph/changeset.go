@@ -831,8 +831,9 @@ func buildChangesetObject(projectID uuid.UUID, branchID *uuid.UUID, sourceID uui
 		props = map[string]any{}
 	}
 
+	typeName := canonicalTypeName(item.Type)
 	schemaVersion := ""
-	if schema, ok := objectSchema(schemas, item.Type); ok {
+	if schema, ok := objectSchema(schemas, typeName); ok {
 		schemaVersion = schema.Version
 		coerced, err := checkSchemaProperties(props, schema)
 		if err != nil {
@@ -847,7 +848,7 @@ func buildChangesetObject(projectID uuid.UUID, branchID *uuid.UUID, sourceID uui
 	obj := &GraphObject{
 		ProjectID:     projectID,
 		BranchID:      branchID,
-		Type:          item.Type,
+		Type:          typeName,
 		Name:          resolveObjectName(item.Name),
 		Key:           item.Key,
 		Status:        statusForWrite(props, item.Status),
@@ -888,7 +889,7 @@ func buildChangesetObjectVersion(head *GraphObject, item *ChangesetObjectItem, s
 	version.ActorID = actorID
 
 	if item.Type != "" {
-		version.Type = item.Type
+		version.Type = canonicalTypeName(item.Type)
 	}
 	if item.Key != nil {
 		version.Key = item.Key
@@ -965,6 +966,13 @@ func buildChangesetObjectVersion(head *GraphObject, item *ChangesetObjectItem, s
 }
 
 func objectSchema(schemas *ExtractionSchemas, objectType string) (agents.ObjectSchema, bool) {
+	if IsRootType(objectType) {
+		schema, err := RootObjectSchema()
+		if err != nil {
+			return agents.ObjectSchema{}, false
+		}
+		return schema, true
+	}
 	if schemas == nil || schemas.ObjectSchemas == nil {
 		return agents.ObjectSchema{}, false
 	}

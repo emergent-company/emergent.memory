@@ -13,7 +13,22 @@ The schema registry defines the schema of objects that can live in your project'
 |---|---|
 | **Type** | A named schema: what properties an object can have and how it behaves |
 | **Source** | Where the type came from: `schema`, `custom`, or `discovered` |
+| **Parent** | The type's single supertype in the object-type tree; omitted means the reserved root `Thing` |
 | **Embedding policy** | Controls whether and how objects of this type are embedded for vector search |
+
+---
+
+## The reserved root `Thing`
+
+Every project's object-type tree has one reserved root, `Thing`, which is **implicit** rather than a registry row:
+
+- It is not stored in `kb.project_object_type_registry`, is not listed by the registry API, cannot be created as a custom type, and cannot be declared by a schema pack.
+- A type created with no `parent` sits directly under `Thing`. Pack definitions cannot use `Thing` as a `parent` value — omit `parent` to place a type at the top level; write APIs that receive the root name (or a case/whitespace variant) fold it to the same implicit top level without creating a root row.
+- Registry reads, catalog browse/detail output, pack review parent chains, and parent-picker labels omit `Thing`, so top-level types appear as roots. Only the Schema page's tree renders `Thing` as a visible, non-clickable root.
+- Objects may still be explicitly typed `Thing`: it is a schemaless general object with validated core properties (`name` required, plus `description`, `url`, `same_as`, `identifier`) and arbitrary free top-level properties. Explicit `Thing` writes validate against the catalogue root definition even when the project has no installed schemas.
+- A `Thing` object can be specialised into any installed concrete type via `POST /api/graph/objects/{id}/specialise` with `{"type": "<installed type>"}`. The legacy marker-driven `POST /api/graph/objects/{id}/reclassify` remains available for fallback objects. See [Knowledge Graph → Object Types](/user-guide/knowledge-graph/#object-types).
+
+`Thing` is never returned by `GetProjectTypes` or compiled `objectTypes`, and it is never offered to extraction as a declared type.
 
 ---
 

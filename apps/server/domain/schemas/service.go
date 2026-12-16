@@ -480,7 +480,7 @@ func validateSchemaDefinitions(objectTypeSchemas, relationshipTypeSchemas json.R
 	// before this guard existed.
 	errs = append(errs, caseVariantDeclarationProblems(objectTypeSchemas)...)
 
-	// The reserved root is implicit and declares nothing (design D3), so a pack
+	// The reserved root is implicit and cannot be installed (design D3), so a pack
 	// that names it is refused where the pack is written — CreatePack, UpdatePack
 	// and the MCP create-schema tool all run this guard — rather than being
 	// installed as an ordinary root registry row (#1528). The install path runs

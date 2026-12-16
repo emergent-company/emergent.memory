@@ -42,8 +42,8 @@ func ValidateTypeName(name string) error {
 // ValidateCreateTypeName is the name rule for a create: ValidateTypeName plus the
 // refusal of the reserved root (design D3).
 //
-// The root is implicit in every project and declares nothing: it resolves as a
-// parent and as a terminal ancestor without a registry row, so a create naming it
+// The root is implicit in every project and cannot be created: it resolves as a
+// parent and as a terminal ancestor without a registry row and its core is built in, so a create naming it
 // would write a root row that the compiled types, the extraction allowlist and the
 // Schema page would present as an installed type — the state #1510/#1515 removed
 // from the catalogue path and #1528 refused at the pack-definition and
@@ -63,6 +63,6 @@ func ValidateCreateTypeName(name string) error {
 		return nil
 	}
 	return fmt.Errorf(
-		"type name %q is the reserved root %q; the root is implicit and declares nothing — it resolves as a parent and as a terminal ancestor without a registry row, so it cannot be created. Create a type under the root instead: a create that names no parent is a child of %q",
+		"type name %q is the reserved root %q; the root is implicit and cannot be created — it resolves as a parent and as a terminal ancestor without a registry row and its general-object core is built in. Create a type under the root instead: a create that names no parent is a child of %q",
 		name, RootTypeName, RootTypeName)
 }

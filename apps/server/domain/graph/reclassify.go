@@ -134,6 +134,14 @@ func reclassifyChangeSummary(oldProps, newProps map[string]any, fromType, toType
 	return summary
 }
 
+// retypePlan resolves the target type for a root-object retype once the live
+// HEAD is known, and optionally carries the legacy `_unclassified` proposal
+// whose stored properties must be folded back into the object's content.
+type retypePlan struct {
+	target   string
+	proposal *UnclassifiedProposal
+}
+
 // ReclassifyObject moves an `_unclassified` root-typed object to the type its
 // marker proposes, once that type is installed in the project's effective
 // schema.
@@ -145,30 +153,71 @@ func reclassifyChangeSummary(oldProps, newProps map[string]any, fromType, toType
 // a new HEAD with a version row, the merged content validated against the
 // target schema, and a fresh embedding for the new type/name/properties — not
 // a bare type-column update.
-//
-// id may be the physical id written by the fallback or a canonical id. On the
-// default staging-branch path the write is published by a merge as a NEW row
-// with a NEW canonical id, so a physical id is resolved through the merge
-// ledger (merged_to_canonical_id) before the write; the merge target's own
-// branch is honoured rather than assumed to be main. The ledger is followed
-// transitively (ResolveMergeTarget): a survivor that was itself absorbed later
-// forms a chain, and one hop would land on a tombstone.
-//
-// A merged root object is retyped whole: the object carries the merged content,
-// and the marker only names the last proposal's type. Splitting the proposed
-// properties out would strand the other merged content on the reserved root. Retyping
-// whole cannot lose properties; a key that already exists for the target type
-// is refused rather than duplicated.
 func (s *Service) ReclassifyObject(ctx context.Context, projectID, id uuid.UUID, actorID *uuid.UUID) (*GraphObjectResponse, error) {
+	return s.retypeRootObject(ctx, projectID, id, actorID, "reclassify", func(head *GraphObject) (retypePlan, error) {
+		proposal, ok := parseUnclassifiedProposal(head.Properties)
+		if !ok {
+			return retypePlan{}, apperror.NewConflict("cannot reclassify: the object carries no complete _unclassified marker")
+		}
+		if IsRootType(proposal.Type) {
+			return retypePlan{}, apperror.NewConflict("cannot reclassify: the marker proposes the reserved root type")
+		}
+		if proposal.Type == head.Type {
+			return retypePlan{}, apperror.NewConflict(fmt.Sprintf("cannot reclassify: the object is already of type %q", proposal.Type))
+		}
+		return retypePlan{target: proposal.Type, proposal: &proposal}, nil
+	})
+}
+
+// SpecialiseObject moves a Thing object to any installed concrete type. Unlike
+// ReclassifyObject it does not require an `_unclassified` marker: the caller
+// names the target type explicitly. All top-level content is carried over
+// (including arbitrary free properties, because schemas are open), legacy
+// marker-stored proposal properties are merged as well, and the result is
+// validated strictly against the target's effective schema.
+func (s *Service) SpecialiseObject(ctx context.Context, projectID, id uuid.UUID, targetType string, actorID *uuid.UUID) (*GraphObjectResponse, error) {
+	target := strings.TrimSpace(targetType)
+	if target == "" {
+		return nil, apperror.NewBadRequest("cannot specialise: target type is required")
+	}
+	target = canonicalTypeName(target)
+	return s.retypeRootObject(ctx, projectID, id, actorID, "specialise", func(head *GraphObject) (retypePlan, error) {
+		if !IsRootType(head.Type) {
+			return retypePlan{}, apperror.NewConflict(fmt.Sprintf(
+				"cannot specialise: only %s objects can be specialised (object is %q)", catalog.RootTypeName, head.Type))
+		}
+		plan := retypePlan{target: target}
+		// A Thing object written by the extraction fallback may still carry the
+		// legacy marker with proposed_properties; fold those keys in so nothing
+		// the extractor proposed is lost.
+		if proposal, ok := parseUnclassifiedProposal(head.Properties); ok {
+			plan.proposal = &proposal
+		}
+		return plan, nil
+	})
+}
+
+// retypeRootObject is the shared transactional body of reclassify and
+// specialise: resolve the live HEAD (following merge pointers), assemble the
+// carried content, validate it against the target schema, refuse duplicate
+// identity/status violations, and append a new version that re-embeds.
+func (s *Service) retypeRootObject(
+	ctx context.Context,
+	projectID, id uuid.UUID,
+	actorID *uuid.UUID,
+	action string,
+	resolve func(head *GraphObject) (retypePlan, error),
+) (*GraphObjectResponse, error) {
 	if s.schemaProvider == nil {
-		return nil, apperror.NewConflict("cannot reclassify: project schemas are unavailable, so the proposed type cannot be verified as installed")
+		return nil, apperror.NewConflict(fmt.Sprintf(
+			"cannot %s: project schemas are unavailable, so the target type cannot be verified as installed", action))
 	}
 	schemas, err := s.schemaProvider.GetProjectSchemas(ctx, projectID.String())
 	if err != nil {
 		return nil, apperror.NewInternal("failed to load project schemas", err)
 	}
 	if schemas == nil {
-		return nil, apperror.NewConflict("cannot reclassify: the project has no effective object schema")
+		return nil, apperror.NewConflict(fmt.Sprintf("cannot %s: the project has no effective object schema", action))
 	}
 
 	// Resolve the row the caller named before opening the transaction: a
@@ -189,7 +238,7 @@ func (s *Service) ReclassifyObject(ctx context.Context, projectID, id uuid.UUID,
 
 	tx, err := s.repo.BeginTx(ctx)
 	if err != nil {
-		return nil, apperror.NewInternal("failed to begin reclassify transaction", err)
+		return nil, apperror.NewInternal("failed to begin "+action+" transaction", err)
 	}
 	defer s.rollbackTx(tx)
 
@@ -218,62 +267,81 @@ func (s *Service) ReclassifyObject(ctx context.Context, projectID, id uuid.UUID,
 		return nil, err
 	}
 	if head.DeletedAt != nil {
-		return nil, apperror.NewBadRequest("cannot reclassify deleted object")
+		return nil, apperror.NewBadRequest("cannot " + action + " deleted object")
 	}
 
-	proposal, ok := parseUnclassifiedProposal(head.Properties)
-	if !ok {
-		return nil, apperror.NewConflict("cannot reclassify: the object carries no complete _unclassified marker")
+	plan, err := resolve(head)
+	if err != nil {
+		return nil, err
 	}
-	if proposal.Type == catalog.RootTypeName {
-		return nil, apperror.NewConflict("cannot reclassify: the marker proposes the reserved root type")
+	target := plan.target
+	if IsRootType(target) {
+		return nil, apperror.NewConflict(fmt.Sprintf("cannot %s: the target is the reserved root type", action))
 	}
-	if proposal.Type == head.Type {
-		return nil, apperror.NewConflict(fmt.Sprintf("cannot reclassify: the object is already of type %q", proposal.Type))
+	if target == head.Type {
+		return nil, apperror.NewConflict(fmt.Sprintf("cannot %s: the object is already of type %q", action, target))
 	}
 
-	schema, installed := schemas.ObjectSchemas[proposal.Type]
+	schema, installed := schemas.ObjectSchemas[target]
 	if !installed {
 		return nil, apperror.NewConflict(fmt.Sprintf(
-			"cannot reclassify: type %q is not installed in this project's effective schema", proposal.Type))
+			"cannot %s: type %q is not installed in this project's effective schema", action, target))
 	}
 
-	props := reclassifiedProperties(head.Properties, proposal)
+	var props map[string]any
+	if plan.proposal != nil {
+		props = reclassifiedProperties(head.Properties, *plan.proposal)
+	} else {
+		props = make(map[string]any, len(head.Properties))
+		for key, value := range head.Properties {
+			if key == UnclassifiedMarkerKey || key == SchemaViolationsProperty {
+				continue
+			}
+			props[key] = value
+		}
+	}
+	if plan.proposal != nil {
+		delete(props, SchemaViolationsProperty)
+	}
+
 	validated, err := validateProperties(props, schema)
 	if err != nil {
-		return nil, apperror.NewBadRequest("cannot reclassify: " + err.Error())
+		return nil, apperror.NewBadRequest("cannot " + action + ": " + err.Error())
 	}
 	applySchemaDefaults(validated, schema)
 
-	newKey := reclassifiedKey(head.Key, proposal.Type)
+	newKey := head.Key
+	if plan.proposal != nil {
+		newKey = reclassifiedKey(head.Key, plan.proposal.Type)
+	}
 
 	// A retype into an existing identity would create the duplicate the
 	// quarantine path refuses; surface it as an explicit conflict the reviewer
 	// can resolve by merging instead.
 	if newKey != nil {
-		existing, err := s.repo.FindHeadByTypeAndKey(ctx, tx.Tx, projectID, head.BranchID, proposal.Type, *newKey)
+		existing, err := s.repo.FindHeadByTypeAndKey(ctx, tx.Tx, projectID, head.BranchID, target, *newKey)
 		if err != nil {
 			return nil, err
 		}
 		if existing != nil && existing.DeletedAt == nil {
 			return nil, apperror.NewConflict(fmt.Sprintf(
-				"cannot reclassify: an object of type %q with key %q already exists; merge the two objects instead",
-				proposal.Type, *newKey))
+				"cannot %s: an object of type %q with key %q already exists; merge the two objects instead",
+				action, target, *newKey))
 		}
 	}
 
-	workCfg, err := s.objectTypeWorkConfig(ctx, projectID, proposal.Type)
+	workCfg, err := s.objectTypeWorkConfig(ctx, projectID, target)
 	if err != nil {
 		return nil, apperror.NewInternal("failed to load schemas", err)
 	}
 	if err := validateTypeStatus(workCfg, head.Status, nil); err != nil {
 		return nil, apperror.NewConflict(fmt.Sprintf(
-			"cannot reclassify: status %q is not allowed for type %q; set an allowed status first",
-			derefString(head.Status), proposal.Type))
+			"cannot %s: status %q is not allowed for type %q; set an allowed status first",
+			action, derefString(head.Status), target))
 	}
 
 	newVersion := &GraphObject{
-		Type:       proposal.Type,
+		Type:       target,
 		Name:       head.Name,
 		Key:        newKey,
 		Status:     head.Status,
@@ -282,11 +350,11 @@ func (s *Service) ReclassifyObject(ctx context.Context, projectID, id uuid.UUID,
 		Labels:     head.Labels,
 		// The type change is the point of this write, so the resulting version
 		// is a new identity for the embedding text: never carry the old vector.
-		ChangeSummary: reclassifyChangeSummary(head.Properties, validated, head.Type, proposal.Type),
+		ChangeSummary: reclassifyChangeSummary(head.Properties, validated, head.Type, target),
 		ActorType:     &actorType,
 		ActorID:       actorID,
 	}
-	if sv := s.resolveSchemaVersion(ctx, projectID, proposal.Type); sv != "" {
+	if sv := s.resolveSchemaVersion(ctx, projectID, target); sv != "" {
 		newVersion.SchemaVersion = &sv
 	}
 
@@ -297,9 +365,9 @@ func (s *Service) ReclassifyObject(ctx context.Context, projectID, id uuid.UUID,
 	// The embedding text includes the type, so a retype always re-embeds. The
 	// enqueue helper honours the target type's skipEmbeddings flag.
 	if err := tx.Commit(); err != nil {
-		return nil, apperror.NewInternal("failed to commit reclassify", err)
+		return nil, apperror.NewInternal("failed to commit "+action, err)
 	}
-	s.enqueueEmbeddingForType(ctx, projectID, proposal.Type, newVersion.ID.String())
+	s.enqueueEmbeddingForType(ctx, projectID, target, newVersion.ID.String())
 
 	objType := newVersion.Type
 	entityType := entityTypeObject

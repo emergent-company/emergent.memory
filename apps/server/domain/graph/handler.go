@@ -961,6 +961,52 @@ func (h *Handler) ReclassifyObject(c *echo.Context) error {
 	return c.JSON(http.StatusOK, result)
 }
 
+// SpecialiseObject moves a Thing object to an installed concrete type,
+// carrying all of its properties (including arbitrary free properties) and
+// validating the result against the target's effective schema.
+// @Summary      Specialise a general Thing object
+// @Description  Retype a Thing object to an installed concrete type. All top-level properties, including arbitrary extra properties, are carried over and validated against the target schema. Writes a new object version; refuses when the object is not a Thing, the target type is not installed, or the target identity already exists.
+// @Tags         graph
+// @Accept       json
+// @Produce      json
+// @Param        id path string true "Object ID (physical or canonical UUID)"
+// @Param        request body SpecialiseObjectRequest true "Target type"
+// @Param        X-Project-ID header string true "Project ID"
+// @Success      200 {object} GraphObject
+// @Failure      400 {object} apperror.Error "Invalid request or the object's properties do not satisfy the target type"
+// @Failure      404 {object} apperror.Error "Object not found"
+// @Failure      409 {object} apperror.Error "Object is not a Thing, the target type is not installed, or the target identity already exists"
+// @Failure      401 {object} apperror.Error "Unauthorized"
+// @Router       /api/graph/objects/{id}/specialise [post]
+// @Security     bearerAuth
+func (h *Handler) SpecialiseObject(c *echo.Context) error {
+	projectID, err := auth.GetProjectUUID(c)
+	if err != nil {
+		return apperror.NewBadRequest("invalid project_id")
+	}
+
+	id, err := parsePathID(c.Param("id"))
+	if err != nil {
+		return err
+	}
+
+	var req SpecialiseObjectRequest
+	if err := c.Bind(&req); err != nil {
+		return apperror.NewBadRequest("invalid request body")
+	}
+	if req.Type == "" {
+		return apperror.NewBadRequest("type is required")
+	}
+
+	actorID, _ := getUserID(c)
+	result, err := h.svc.SpecialiseObject(c.Request().Context(), projectID, id, req.Type, actorID)
+	if err != nil {
+		return err
+	}
+
+	return c.JSON(http.StatusOK, result)
+}
+
 // GetObjectHistory returns version history for a graph object.
 // @Summary      Get object version history
 // @Description  Retrieve all versions of a graph object ordered by creation time

@@ -195,7 +195,7 @@ func TestCreateTypeRefusesReservedRoot(t *testing.T) {
 		if apErr.HTTPStatus != http.StatusBadRequest {
 			t.Fatalf("%q create status = %d, want %d: %s", typeName, apErr.HTTPStatus, http.StatusBadRequest, apErr.Message)
 		}
-		for _, want := range []string{"reserved root", "implicit", "declares nothing"} {
+		for _, want := range []string{"reserved root", "implicit", "cannot be created"} {
 			if !strings.Contains(apErr.Message, want) {
 				t.Fatalf("%q refusal %q does not mention %q", typeName, apErr.Message, want)
 			}

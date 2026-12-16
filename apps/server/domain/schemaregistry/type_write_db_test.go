@@ -478,7 +478,7 @@ func TestCreateTypeRefusesReservedRootAtTheRepository(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, appErr.HTTPStatus)
 		require.Contains(t, appErr.Message, "reserved root")
 		require.Contains(t, appErr.Message, "implicit")
-		require.Contains(t, appErr.Message, "declares nothing")
+		require.Contains(t, appErr.Message, "cannot be created")
 	}
 	require.Equal(t, 0, liveTypeCount(t, ctx, db, projectID, "Thing"),
 		"no refused create may write a root row")

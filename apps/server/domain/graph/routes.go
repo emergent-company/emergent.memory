@@ -60,6 +60,8 @@ func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware, g
 	// Recovery action for a `thing` unknown-type fallback object: move it to
 	// the type its `_unclassified` marker proposes (#1681).
 	objects.POST("/:id/reclassify", h.ReclassifyObject)
+	// General specialisation: move any Thing object to an installed concrete type.
+	objects.POST("/:id/specialise", h.SpecialiseObject)
 	objects.GET("/:id/history", h.GetObjectHistory)
 	objects.GET("/:id/edges", h.GetObjectEdges)
 
