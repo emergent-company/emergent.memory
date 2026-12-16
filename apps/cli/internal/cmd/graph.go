@@ -890,11 +890,11 @@ func writeRetypedObjectOutput(cmd *cobra.Command, obj *sdkgraph.GraphObject, ver
 	if graphOutputFlag == "json" {
 		return json.NewEncoder(out).Encode(obj)
 	}
-	fmt.Fprintf(out, "%s\n", verb)
-	fmt.Fprintf(out, "  Entity ID:  %s\n", obj.EntityID)
-	fmt.Fprintf(out, "  Version ID: %s\n", obj.VersionID)
-	fmt.Fprintf(out, "  Type:       %s\n", obj.Type)
-	fmt.Fprintf(out, "  Version:    %d\n", obj.Version)
+	_, _ = fmt.Fprintf(out, "%s\n", verb)
+	_, _ = fmt.Fprintf(out, "  Entity ID:  %s\n", obj.EntityID)
+	_, _ = fmt.Fprintf(out, "  Version ID: %s\n", obj.VersionID)
+	_, _ = fmt.Fprintf(out, "  Type:       %s\n", obj.Type)
+	_, _ = fmt.Fprintf(out, "  Version:    %d\n", obj.Version)
 	return nil
 }
 
