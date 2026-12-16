@@ -5,7 +5,7 @@ import SwiftUI
 /// One row per queued message: its text (editable, capped at about five lines),
 /// **Send next**, and remove. The row's text stays live in the store, so an
 /// edit that empties it leaves a row the user can still remove or refill.
-struct ChatQueueRowsView: View {
+struct QueuedMessageView: View {
     let items: [QueuedMessage]
     /// Whether a turn is running, which changes what the rows promise: an armed
     /// queue goes out when the turn ends, an idle one waits for Send next.

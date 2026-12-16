@@ -134,7 +134,7 @@ struct ChatsView: View {
     // MARK: - Header
 
     private var header: some View {
-        ScreenHeader(
+        ScreenHeaderView(
             title: Text("chats.title"),
             subtitle: Text(agentName),
             trailing: AnyView(headerActions)
@@ -246,7 +246,7 @@ struct ChatsView: View {
                 // is directly selectable (a DisclosureGroup label cannot be a
                 // selection target).
                 ForEach(store.sessions) { summary in
-                    ChatRow(summary: summary, agent: agent, agentName: agentName)
+                    ChatRowView(summary: summary, agent: agent, agentName: agentName)
                         .tag(summary.id)
                         .listRowBackground(Color.clear)
                 }
@@ -293,7 +293,7 @@ struct ChatsView: View {
                 // simultaneous drag gesture and the row's long-press, so the
                 // room is pushed programmatically instead (the same route the
                 // session sheet's "Open" action takes).
-                ChatRow(
+                ChatRowView(
                     summary: summary,
                     agent: agent,
                     agentName: agentName,

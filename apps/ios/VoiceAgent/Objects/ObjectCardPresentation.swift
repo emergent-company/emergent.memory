@@ -44,7 +44,7 @@ struct ObjectCardScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScreenHeader(
+            ScreenHeaderView(
                 title: Text("objects.detail.title"),
                 subtitle: store.card.map { Text(verbatim: $0.title) }
             ) {

@@ -4,7 +4,7 @@ import SwiftUI
 /// not available.
 ///
 /// Agents carry an icon and a colour in `uiConfig`, so the surfaces that name a
-/// conversation (`ChatRow`, `AllAgentsChatsView`, `ChatSessionSheet`) draw the
+/// conversation (`ChatRowView`, `AllAgentsChatsView`, `ChatSessionSheet`) draw the
 /// agent's identity tile — the same mark the picker shows. The monogram is the
 /// fallback for a session whose `agentDefinitionID` no longer resolves (the
 /// agent was deleted, or the list has not loaded): the leading slot stays a

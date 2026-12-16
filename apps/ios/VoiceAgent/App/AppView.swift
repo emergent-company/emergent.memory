@@ -21,7 +21,7 @@ struct AppView: View {
             }
 
             if case let .failed(failure) = controller.phase {
-                MemoryFailureView(failure: failure) {
+                FailureBannerView(failure: failure) {
                     Task { await controller.retry() }
                 }
                 .transition(.move(edge: .top).combined(with: .opacity))
@@ -33,7 +33,7 @@ struct AppView: View {
         #if os(visionOS)
             .ornament(attachmentAnchor: .scene(.bottom)) {
                 VStack(spacing: 4 * .grid) {
-                    VoiceConnectionBar(state: controller.voiceConnection) {
+                    VoiceBarView(state: controller.voiceConnection) {
                         await controller.retry()
                     }
                     if session.isConnected {
@@ -51,7 +51,7 @@ struct AppView: View {
         #else
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 4 * .grid) {
-                    VoiceConnectionBar(state: controller.voiceConnection) {
+                    VoiceBarView(state: controller.voiceConnection) {
                         await controller.retry()
                     }
                     if session.isConnected, !keyboardFocus {
@@ -77,7 +77,7 @@ struct AppView: View {
     }
 
     private func start() -> some View {
-        StartView()
+        StartPaneView()
             .onAppear {
                 chat = false
             }
@@ -108,7 +108,7 @@ struct AppView: View {
     private func errors() -> some View {
         #if !os(visionOS)
             if let mediaError = localMedia.error {
-                ErrorView(error: mediaError) { localMedia.dismissError() }
+                FailureBannerView(error: mediaError) { localMedia.dismissError() }
             }
         #endif
     }

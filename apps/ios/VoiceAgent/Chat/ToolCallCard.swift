@@ -153,7 +153,7 @@ struct ToolCallInfo: Identifiable, Equatable {
 ///
 /// Shared by the recorded-session timeline (`ToolCallsCard`) and the live chat
 /// chips, so reviewing a finished run reads the same as watching one happen.
-struct ToolCallRow: View {
+struct ToolCallView: View {
     let tool: ToolCallInfo
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -287,7 +287,7 @@ struct ToolCallRow: View {
 
 /// A titled, grouped card of expandable tool-call rows — used by the recorded
 /// session timeline. The live chat renders individual chips around
-/// `ToolCallRow` instead.
+/// `ToolCallView` instead.
 struct ToolCallsCard: View {
     let tools: [ToolCallInfo]
     /// Record-level error flag: renders the error banner + red border.
@@ -308,7 +308,7 @@ struct ToolCallsCard: View {
             .foregroundStyle(.fg1)
 
             ForEach(tools) { tool in
-                ToolCallRow(tool: tool)
+                ToolCallView(tool: tool)
             }
         }
         .padding(3 * .grid)
@@ -332,7 +332,7 @@ struct LiveToolChip: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ToolCallRow(tool: tool)
+            ToolCallView(tool: tool)
         }
         .padding(2 * .grid)
         .frame(maxWidth: .infinity, alignment: .leading)

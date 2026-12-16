@@ -116,7 +116,7 @@ struct MemoryQRScannerView: View {
 
     private func requestingView() -> some View {
         VStack(spacing: 3 * .grid) {
-            Spinner()
+            SpinnerView()
             Text("qr.requesting")
                 .font(MemoryFont.meta)
                 .foregroundStyle(.fg3)

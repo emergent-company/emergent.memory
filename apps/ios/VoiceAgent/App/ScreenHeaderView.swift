@@ -7,7 +7,7 @@ import SwiftUI
 /// chats list and chat room screens so every pushed screen reads the same. The
 /// back button keeps the `agents.level.back` accessibility label the previous
 /// headers used.
-struct ScreenHeader: View {
+struct ScreenHeaderView: View {
     /// Title line. Pass `Text("some.key")` for localized copy or `Text(name)`
     /// for runtime data.
     let title: Text

@@ -122,7 +122,7 @@ struct ChatView: View {
     private func surfaceCards() -> some View {
         ForEach(store.surfaces.filter(\.hasContent)) { surface in
             ForEach(surface.components) { component in
-                A2UIComponentCard(
+                A2UICardView(
                     component: component,
                     submittedResponse: surface.submittedActions[component.id]
                 ) { action in

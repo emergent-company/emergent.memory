@@ -109,12 +109,12 @@ private struct ChatEndedTurnSnapshot: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2 * .grid) {
-            ChatMessageBubble(message: ChatMessage(
+            MessageBubbleView(message: ChatMessage(
                 id: "u1",
                 role: .user,
                 text: "Who owns Acme Ltd?"
             ))
-            ChatMessageBubble(message: ChatMessage(
+            MessageBubbleView(message: ChatMessage(
                 id: "a1",
                 role: .assistant,
                 text: "**Acme Ltd** is owned by Dana Reid, who has held it since 2019.",

@@ -140,13 +140,13 @@ struct ChatUISurfaceTests {
         )
         for id in catalogIDs {
             let component = ChatUIComponent(id: id, component: id, props: [:])
-            _ = A2UIComponentCard(component: component, submittedResponse: nil) { _ in }
+            _ = A2UICardView(component: component, submittedResponse: nil) { _ in }
         }
 
         // A component outside the catalog (the RenderCatalog superset's
         // `object-card`) keeps resolving to the summary fallback, never crashes.
         let fallback = ChatUIComponent(id: "mystery", component: "mystery", props: [:])
-        _ = A2UIComponentCard(component: fallback, submittedResponse: nil) { _ in }
+        _ = A2UICardView(component: fallback, submittedResponse: nil) { _ in }
     }
 
     /// The `sources` card resolves its items like the reply footer resolves a

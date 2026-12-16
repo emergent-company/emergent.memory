@@ -65,7 +65,7 @@ struct AccessibilityLayoutTests {
 
     private func headerHeight(_ title: Text, dynamicTypeSize: DynamicTypeSize) -> CGFloat {
         height(
-            of: ScreenHeader(title: title, subtitle: nil, onBack: {}),
+            of: ScreenHeaderView(title: title, subtitle: nil, onBack: {}),
             width: headerWidth,
             dynamicTypeSize: dynamicTypeSize
         )

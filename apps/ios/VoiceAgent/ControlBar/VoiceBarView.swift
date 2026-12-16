@@ -6,7 +6,7 @@ import SwiftUI
 /// `MemorySessionController` resolves ``VoiceConnectionState`` from the LiveKit
 /// room, so this view only owns the copy and the retry affordance. It renders
 /// nothing while the call is healthy, so both voice surfaces look unchanged then.
-struct VoiceConnectionBar: View {
+struct VoiceBarView: View {
     let state: VoiceConnectionState
 
     /// Retry action for the dropped state. Nil hides the button on a surface
@@ -43,7 +43,7 @@ struct VoiceConnectionBar: View {
     @ViewBuilder
     private var icon: some View {
         if state == .reconnecting {
-            Spinner(tint: .fgModerate)
+            SpinnerView(tint: .fgModerate)
                 .frame(width: 3 * .grid, height: 3 * .grid)
                 .accessibilityHidden(true)
         } else {
@@ -76,13 +76,13 @@ struct VoiceConnectionBar: View {
 }
 
 #Preview("Reconnecting") {
-    VoiceConnectionBar(state: .reconnecting)
+    VoiceBarView(state: .reconnecting)
         .padding()
         .background(.bg1)
 }
 
 #Preview("Dropped") {
-    VoiceConnectionBar(state: .dropped, onReconnect: {})
+    VoiceBarView(state: .dropped, onReconnect: {})
         .padding()
         .background(.bg1)
 }

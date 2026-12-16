@@ -100,7 +100,7 @@ struct ChatTranscriptView: View {
     @ViewBuilder
     private var historyStatus: some View {
         if let error = timeline.historyError {
-            ChatHistoryErrorBanner(message: error, onRetry: onHistoryRetry)
+            FailureBannerView(historyMessage: error, onRetry: onHistoryRetry)
         }
         if timeline.isLoadingHistory, timeline.items.isEmpty {
             LoadingStateView(title: "chats.history.loading", fillsHeight: false)
@@ -119,7 +119,7 @@ struct ChatTranscriptView: View {
     private func surfaceCards() -> some View {
         ForEach(activity.surfaces.filter(\.hasContent)) { surface in
             ForEach(surface.components) { component in
-                A2UIComponentCard(
+                A2UICardView(
                     component: component,
                     submittedResponse: surface.submittedActions[component.id]
                 ) { action in
@@ -135,7 +135,7 @@ struct ChatTranscriptView: View {
 /// One chat message, shared by recorded and live messages. User messages stay
 /// right-aligned bubbles; assistant replies are plain leading Markdown, matching
 /// the Paseo-style live chat.
-struct ChatMessageBubble: View {
+struct MessageBubbleView: View {
     let message: ChatMessage
     /// True while this reply is still arriving. The caret marks where the text
     /// currently ends, and the copy row and Sources disclosure wait for the
@@ -209,7 +209,7 @@ struct ChatMessageBubble: View {
     }
 }
 
-// MARK: - Empty / error
+// MARK: - Empty
 
 /// Empty new chat: the agent's identity plus suggested prompts that fill the
 /// composer (never send on tap).
@@ -251,39 +251,5 @@ struct ChatSessionEmptyState: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal)
-    }
-}
-
-/// Non-fatal history failure: the live room still works, so this stays a banner
-/// with a retry instead of taking over the screen.
-struct ChatHistoryErrorBanner: View {
-    let message: String
-    let onRetry: () -> Void
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 2 * .grid) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.caption)
-                .foregroundStyle(.fgSerious)
-            VStack(alignment: .leading, spacing: 0.5 * .grid) {
-                Text("chats.history.error")
-                    .font(MemoryFont.label)
-                    .foregroundStyle(.fg1)
-                Text(message)
-                    .font(MemoryFont.meta)
-                    .foregroundStyle(.fg3)
-                    .lineLimit(2)
-            }
-            Spacer(minLength: 2 * .grid)
-            Button("chats.history.retry") {
-                onRetry()
-            }
-            .font(MemoryFont.labelEmphasis)
-            .foregroundStyle(.fgAccent)
-            .buttonStyle(.plain)
-        }
-        .padding(2 * .grid)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.bg2, in: RoundedRectangle(cornerRadius: .cornerRadiusSmall))
     }
 }

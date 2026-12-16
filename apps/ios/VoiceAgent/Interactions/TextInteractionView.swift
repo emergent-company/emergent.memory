@@ -38,7 +38,7 @@ struct TextInteractionView: View {
             }
             #endif
             SubagentTrackView()
-            ChatInputView(keyboardFocus: _keyboardFocus, text: $messageText)
+            ComposerView(keyboardFocus: _keyboardFocus, text: $messageText)
         }
     }
 
