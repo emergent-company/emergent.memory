@@ -66,7 +66,7 @@ func TestInstallCatalogWritesNoReservedRootRow(t *testing.T) {
 }
 
 // TestInstallCatalogRefusesAReservedRootOnlyRequest pins the companion case: a
-// request that names only the implicit root declares nothing, so it is refused
+// request that names only the implicit root installs nothing, so it is refused
 // rather than materialising an empty pack.
 func TestInstallCatalogRefusesAReservedRootOnlyRequest(t *testing.T) {
 	db := connectTestDB(t)

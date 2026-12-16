@@ -480,6 +480,17 @@ func (m *MemoryClient) UpdateObject(ctx context.Context, id string, req *UpdateO
 	return &out, nil
 }
 
+// SpecialiseObject retypes a Thing general object to an installed concrete type
+// (POST /api/graph/objects/:id/specialise). Returns the new versioned object.
+func (m *MemoryClient) SpecialiseObject(ctx context.Context, id, targetType string) (*GraphObject, error) {
+	var out GraphObject
+	body := map[string]string{"type": targetType}
+	if err := m.doH(ctx, http.MethodPost, "/api/graph/objects/"+url.PathEscape(id)+"/specialise", body, m.documentHeaders(ctx), &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // CreateObject creates a graph object (POST /api/graph/objects).
 func (m *MemoryClient) CreateObject(ctx context.Context, req *CreateObjectRequest) (*GraphObject, error) {
 	var out GraphObject

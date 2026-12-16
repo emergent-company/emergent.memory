@@ -18,8 +18,9 @@ import (
 )
 
 // reclassifySchemaProvider installs exactly the target type the reclassify
-// tests expect to be available. The reserved root is deliberately absent: the
-// `thing` fallback writes unvalidated root objects, which is its contract.
+// tests expect to be available. The reserved root is deliberately absent from
+// the installed map: explicit Thing writes validate against the catalogue root
+// definition, and the `thing` fallback validates leniently against it.
 type reclassifySchemaProvider struct {
 	schemas *graph.ExtractionSchemas
 }
@@ -306,4 +307,134 @@ func TestResolveMergeTargetRejectsCycle(t *testing.T) {
 	_, err = repo.ResolveMergeTarget(ctx, db, projectID, first.CanonicalID)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "cycle")
+}
+
+// TestSpecialiseThingObjectTopLevelProperties pins general specialisation: a
+// Thing object with no `_unclassified` marker but with arbitrary top-level
+// free properties can become any installed concrete type, carrying all content
+// and validating against the target schema.
+func TestSpecialiseThingObjectTopLevelProperties(t *testing.T) {
+	ctx, svc, _, db, projectID := setupReclassifyTest(t)
+
+	key := "Ada"
+	name := "Ada"
+	obj, err := svc.Create(ctx, projectID, &graph.CreateGraphObjectRequest{
+		Type: catalog.RootTypeName,
+		Key:  &key,
+		Name: &name,
+		Properties: map[string]any{
+			"name":        "Ada",
+			"role":        "analyst",
+			"description": "a free description",
+			"employer":    "Babbage & Co",
+		},
+	}, nil)
+	require.NoError(t, err)
+
+	got, err := svc.SpecialiseObject(ctx, projectID, obj.ID, "Personage", nil)
+	require.NoError(t, err)
+	require.Equal(t, "Personage", got.Type)
+	require.Equal(t, "Ada", *got.Key, "a natural key is kept")
+	require.Equal(t, "analyst", got.Properties["role"])
+	require.Equal(t, "a free description", got.Properties["description"])
+	require.Equal(t, "Babbage & Co", got.Properties["employer"], "arbitrary free properties survive")
+	require.NotContains(t, got.Properties, graph.UnclassifiedMarkerKey)
+
+	typ, _, props := headType(t, db, projectID, obj.CanonicalID)
+	require.Equal(t, "Personage", typ)
+	require.Equal(t, "analyst", props["role"])
+	require.Equal(t, 2, patchVersionCount(t, db, projectID, obj.CanonicalID))
+}
+
+// TestSpecialiseThingObjectMergesLegacyMarker pins compatibility with objects
+// written by the old fallback: proposed_properties in the `_unclassified`
+// marker are folded back into content, with top-level keys winning.
+func TestSpecialiseThingObjectMergesLegacyMarker(t *testing.T) {
+	ctx, svc, _, db, projectID := setupReclassifyTest(t)
+
+	obj := createUnclassified(t, ctx, svc, projectID, nil, "Ada", "Personage")
+	// A reviewed top-level property wins over the older marker proposal.
+	got, err := svc.SpecialiseObject(ctx, projectID, obj.ID, "Personage", nil)
+	require.NoError(t, err)
+	require.Equal(t, "Personage", got.Type)
+	require.Equal(t, "Ada", *got.Key, "the fallback's proposed-type suffix is rebased away")
+	require.Equal(t, "analyst", got.Properties["role"])
+	require.NotContains(t, got.Properties, graph.UnclassifiedMarkerKey)
+
+	typ, _, props := headType(t, db, projectID, obj.CanonicalID)
+	require.Equal(t, "Personage", typ)
+	require.NotContains(t, props, graph.UnclassifiedMarkerKey)
+	require.NotContains(t, props, graph.SchemaViolationsProperty, "internal validation metadata is dropped on specialisation")
+}
+
+// TestSpecialiseRefusesNonThingObject keeps specialisation to the general
+// object: an already concrete type is not retyped by this action.
+func TestSpecialiseRefusesNonThingObject(t *testing.T) {
+	ctx, svc, _, db, projectID := setupReclassifyTest(t)
+
+	key := "Ada"
+	name := "Ada"
+	obj, err := svc.Create(ctx, projectID, &graph.CreateGraphObjectRequest{
+		Type:       "Personage",
+		Key:        &key,
+		Name:       &name,
+		Properties: map[string]any{"name": "Ada"},
+	}, nil)
+	require.NoError(t, err)
+
+	_, err = svc.SpecialiseObject(ctx, projectID, obj.ID, "Personage", nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "only Thing objects can be specialised")
+
+	typ, _, _ := headType(t, db, projectID, obj.CanonicalID)
+	require.Equal(t, "Personage", typ)
+	require.Equal(t, 1, patchVersionCount(t, db, projectID, obj.CanonicalID))
+}
+
+// TestSpecialiseRefusesUninstalledAndRootTargets covers the precondition
+// checks shared with reclassify.
+func TestSpecialiseRefusesUninstalledAndRootTargets(t *testing.T) {
+	ctx, svc, _, db, projectID := setupReclassifyTest(t)
+
+	obj := createUnclassified(t, ctx, svc, projectID, nil, "Ada", "Personage")
+
+	_, err := svc.SpecialiseObject(ctx, projectID, obj.ID, "Ghost", nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "is not installed")
+
+	_, err = svc.SpecialiseObject(ctx, projectID, obj.ID, catalog.RootTypeName, nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "reserved root")
+
+	_, err = svc.SpecialiseObject(ctx, projectID, obj.ID, "  ", nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "target type is required")
+
+	typ, _, _ := headType(t, db, projectID, obj.CanonicalID)
+	require.Equal(t, catalog.RootTypeName, typ)
+	require.Equal(t, 1, patchVersionCount(t, db, projectID, obj.CanonicalID))
+}
+
+// TestSpecialiseRefusesExistingIdentity refuses the duplicate identity the
+// reclassify path also refuses.
+func TestSpecialiseRefusesExistingIdentity(t *testing.T) {
+	ctx, svc, _, db, projectID := setupReclassifyTest(t)
+
+	existingKey := "Grace"
+	existingName := "Grace Hopper"
+	_, err := svc.Create(ctx, projectID, &graph.CreateGraphObjectRequest{
+		Type:       "Personage",
+		Key:        &existingKey,
+		Name:       &existingName,
+		Properties: map[string]any{"name": existingName},
+	}, nil)
+	require.NoError(t, err)
+
+	obj := createUnclassified(t, ctx, svc, projectID, nil, "Grace", "Personage")
+	_, err = svc.SpecialiseObject(ctx, projectID, obj.ID, "Personage", nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "already exists")
+
+	typ, _, _ := headType(t, db, projectID, obj.CanonicalID)
+	require.Equal(t, catalog.RootTypeName, typ)
 }

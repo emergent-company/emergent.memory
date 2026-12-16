@@ -110,10 +110,11 @@ func TestHandler_GetCatalogType_MidLevelHierarchy(t *testing.T) {
 		assert.Equal(t, "CreativeWork", detail.Type.Parent)
 	})
 
-	t.Run("ancestors are nearest-first up to the root", func(t *testing.T) {
-		// Fails if the walk is reversed ([Thing, CreativeWork]) or if it skips
-		// the immediate parent by starting at t.Parent's parent.
-		assert.Equal(t, []string{"CreativeWork", catalog.RootTypeName}, detail.Ancestors)
+	t.Run("ancestors are nearest-first and omit the implicit root", func(t *testing.T) {
+		// Fails if the walk is reversed ([CreativeWork, Thing]) or if it skips
+		// the immediate parent by starting at t.Parent's parent. The reserved
+		// root is implicit top-level, so it is omitted from browse hierarchy.
+		assert.Equal(t, []string{"CreativeWork"}, detail.Ancestors)
 	})
 
 	t.Run("children are the immediate subtypes only", func(t *testing.T) {
@@ -129,26 +130,26 @@ func TestHandler_GetCatalogType_MidLevelHierarchy(t *testing.T) {
 	})
 }
 
-// TestHandler_GetCatalogType_RootHasNoAncestors pins the other end of the walk:
-// the reserved root's Ancestors must be empty, not a phantom entry, and its
-// Children must still be populated.
-func TestHandler_GetCatalogType_RootHasNoAncestors(t *testing.T) {
+// TestHandler_GetCatalogType_RootIsNotBrowsable pins the browse-side omission:
+// the reserved root is implicit top-level, so it has no catalog detail or card;
+// asking for it is the same 404 as an unknown type, while a direct child's
+// detail reports no parent and no root ancestor.
+func TestHandler_GetCatalogType_RootIsNotBrowsable(t *testing.T) {
 	h := newCatalogHandler(t)
-	types := loadedTypes(t)
 
 	c, rec := newCatalogCtx(t, "/api/blueprints/catalog/type?name="+catalog.RootTypeName)
+	err := h.GetCatalogType(c)
+	assertAppErrorCode(t, err, apperror.ErrNotFound.Code)
+	assert.Empty(t, rec.Body.Bytes())
+
+	c, rec = newCatalogCtx(t, "/api/blueprints/catalog/type?name=CreativeWork")
 	require.NoError(t, h.GetCatalogType(c))
 	require.Equal(t, http.StatusOK, rec.Code)
-
 	var detail catalog.TypeDetail
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &detail))
-
-	assert.Equal(t, catalog.RootTypeName, detail.Type.Name)
-	assert.Empty(t, detail.Type.Parent)
+	assert.Equal(t, "CreativeWork", detail.Type.Name)
+	assert.Empty(t, detail.Type.Parent, "a direct child's parent is implicit top-level")
 	assert.Empty(t, detail.Ancestors)
-	require.NotEmpty(t, detail.Children)
-	assert.ElementsMatch(t, childNamesOf(types, catalog.RootTypeName), detail.Children)
-	assert.Contains(t, detail.Children, "CreativeWork")
 }
 
 // TestHandler_ListCatalog_RootFilter drives GET /api/blueprints/catalog?parent=
@@ -179,7 +180,7 @@ func TestHandler_ListCatalog_RootFilter(t *testing.T) {
 		require.NotEmpty(t, res.Types)
 		assert.Equal(t, len(res.Types), res.Total, "unpaginated Total must equal the returned page")
 		for _, s := range res.Types {
-			assert.Equal(t, catalog.RootTypeName, s.Parent, "%s is not a direct child of the root", s.Name)
+			assert.Empty(t, s.Parent, "%s is not reported as a direct child of the implicit root", s.Name)
 		}
 		assert.ElementsMatch(t, childNamesOf(types, catalog.RootTypeName), summaryNames(res.Types))
 		assert.Contains(t, summaryNames(res.Types), "CreativeWork")
@@ -261,17 +262,22 @@ func TestHandler_ListCatalog_NoLimitReturnsWholeCatalogue(t *testing.T) {
 	var res catalog.ListResult
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &res))
 
-	require.Equal(t, len(types), res.Total)
-	require.Len(t, res.Types, len(types), "the unfiltered browse page must carry the whole catalogue")
+	browsable := summaryNamesOfTypes(types)
+	require.Equal(t, len(browsable), res.Total)
+	require.Len(t, res.Types, len(browsable), "the unfiltered browse page must carry the whole catalogue")
 	require.Equal(t, res.Total, res.Limit)
 	require.ElementsMatch(t, summaryNamesOfTypes(types), summaryNames(res.Types))
 }
 
-// summaryNamesOfTypes lists the names of the shipped types, so the whole-page
+// summaryNamesOfTypes lists the browsable shipped type names (the reserved root
+// is implicit top-level and omitted from browse cards), so the whole-page
 // assertion above compares names and not just a count.
 func summaryNamesOfTypes(types []catalog.Type) []string {
 	out := make([]string, 0, len(types))
 	for _, ty := range types {
+		if catalog.IsRootTypeName(ty.Name) {
+			continue
+		}
 		out = append(out, ty.Name)
 	}
 	return out

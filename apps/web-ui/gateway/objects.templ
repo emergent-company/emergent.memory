@@ -649,6 +649,9 @@ templ ObjectCreatePage(objectTypes []CompiledType, propDefs []objectPropertyDef,
 							for _, p := range propDefs {
 								@objectPropertyField(p, p.Label(), p.KeyHint(), form.Props[p.Name], nil, form.JSONProps[p.Name])
 							}
+							if form.FreeProps {
+								@objectFreePropertyFields("Additional property")
+							}
 						</div>
 					}
 				</div>
@@ -918,6 +921,16 @@ type objectDetailShellData struct {
 	// like "the view shows nothing here". objectViewRenderable is its single
 	// derivation; every surface sets this field from it.
 	HasView bool
+	// IsRoot marks a general Thing object: its page offers specialisation into an
+	// installed concrete type and surfaces the extraction fallback's review
+	// metadata.
+	IsRoot bool
+	// SpecialisableTypes are the installed concrete types offered in the
+	// specialise picker (empty for a non-root object).
+	SpecialisableTypes []CompiledType
+	// FreeProps enables the add-property pair: arbitrary additional top-level
+	// properties are allowed on a general object.
+	FreeProps bool
 }
 
 // workControlTarget builds the POST destination/context for the header's
@@ -1006,6 +1019,11 @@ templ ObjectDetailPage(data objectDetailShellData, labelSuggestions []string, pr
 			<div class="grid grid-cols-1 gap-10 xl:grid-cols-[minmax(0,1fr)_17rem]" data-testid="object-detail-page">
 				<div class="order-2 flex min-w-0 flex-col gap-6 xl:order-1">
 					@objectWorkBlockPanel(data.Obj, data.WorkItem, data.workControlTarget())
+					@objectSchemaViolationPanel(*data.Obj)
+					@objectLegacyReviewPanel(*data.Obj, data.SpecialisableTypes)
+					if data.IsRoot {
+						@objectSpecialisePanel(data.Obj, data.SpecialisableTypes)
+					}
 					if len(data.ViewSections) > 0 {
 						@objectViewSectionList(data.Obj.ID, data.ViewSections, data.TypeUIByType, objectViewSurfaceOverview)
 					} else if data.HasView {
@@ -1024,6 +1042,9 @@ templ ObjectDetailPage(data objectDetailShellData, labelSuggestions []string, pr
 					<form class="flex flex-col gap-6" method="post" action={ templ.URL("/objects/" + url.PathEscape(data.Obj.ID)) } hx-disable="find button.memory-save-btn">
 						@objectBuiltinPropertiesCard(data.Obj, labelSuggestions, propDefs)
 						@objectTypePropertiesCard(data.Obj, propDefs, data.TypeLabel)
+						if data.FreeProps {
+							@objectFreePropertyFields("Add a property")
+						}
 						@components.StickyFormActions(components.StickyFormActionsProps{Rail: true, Full: true}) {
 							@components.SaveChangesButton()
 						}
@@ -1374,6 +1395,118 @@ templ objectTypePropertiesCard(obj *GraphObject, propDefs []objectPropertyDef, t
 			</div>
 		}
 	}
+}
+
+// objectFreePropertyFields renders the add-a-property pair: a free-form key and
+// value. It is rendered for a general Thing (any extra top-level property is
+// allowed) and on the detail form so an object's undeclared properties are not
+// just editable but extensible.
+templ objectFreePropertyFields(label string) {
+	<div class="rounded-box border border-base-content/10 bg-base-100/50 p-3" data-testid="object-free-property-fields">
+		<p class="text-sm font-medium">{ label }</p>
+		@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS, Class: "mt-0.5"}) {
+			Optional. Free-form properties are stored as top-level values alongside the validated core properties.
+		}
+		<div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+			<div>
+				<label class="text-muted-faint text-xs font-medium" for="new_prop_key">Property name</label>
+				<input id="new_prop_key" name="new_prop_key" type="text" class="input input-sm w-full font-mono" placeholder="e.g. role" spellcheck="false" autocapitalize="off" autocomplete="off"/>
+			</div>
+			<div>
+				<label class="text-muted-faint text-xs font-medium" for="new_prop_value">Value</label>
+				<input id="new_prop_value" name="new_prop_value" type="text" class="input input-sm w-full" placeholder="Value (JSON literals stay typed)"/>
+			</div>
+		</div>
+	</div>
+}
+
+// objectSchemaViolationPanel shows the lenient-validation violations recorded on
+// a general object whose extraction fallback preserved a malformed core value.
+templ objectSchemaViolationPanel(obj GraphObject) {
+	{{ violations := objectSchemaViolationsOf(obj) }}
+	if len(violations) > 0 {
+		<div data-testid="object-schema-violations">
+			@ui.Alert(ui.AlertProps{
+				Type:    ui.AlertWarning,
+				Style:   ui.AlertStyleSoft,
+				Icon:    "lucide--alert-triangle",
+				Message: "Some core properties do not match their expected shape. The extracted values were preserved; correct them before specialising.",
+			})
+			<ul class="mt-1 ml-5 list-disc text-xs">
+				for _, msg := range violations {
+					<li>{ msg }</li>
+				}
+			</ul>
+		</div>
+	}
+}
+
+// objectLegacyReviewPanel shows the read-only provenance/review metadata a
+// Thing created by the extraction fallback keeps under `_unclassified`. It is
+// deliberately separate from the editable property card so the bookkeeping is
+// visible without being editable.
+templ objectLegacyReviewPanel(obj GraphObject, specialisable []CompiledType) {
+	{{ review := objectLegacyReviewOf(obj) }}
+	if review.Present {
+		<div data-testid="object-legacy-review">
+			@ui.Section("Review metadata", ui.SectionProps{BodyClass: "memory-density-comfortable"}) {
+				<dl class="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
+					if review.ProposedType != "" {
+						@objectRecordFact("Proposed type", review.ProposedType, true)
+					}
+					if review.Reason != "" {
+						@objectRecordFact("Reason", review.Reason, false)
+					}
+					if review.JobID != "" {
+						@objectRecordFact("Extraction job", review.JobID, true)
+					}
+					if review.DocumentID != "" {
+						@objectRecordFact("Document", review.DocumentID, true)
+					}
+					if review.LegacyPropertyKeys > 0 {
+						@objectRecordFact("Legacy proposed properties", strconv.Itoa(review.LegacyPropertyKeys), false)
+					}
+				</dl>
+				if review.LegacyPropertyKeys > 0 {
+					@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS, Class: "mt-2"}) {
+						Older extraction fallbacks stored proposed properties inside this marker; specialising this object folds them back into its top-level properties.
+					}
+				}
+			}
+		</div>
+	}
+}
+
+// objectSpecialisePanel offers specialisation of a general Thing object into
+// an installed concrete type.
+templ objectSpecialisePanel(obj *GraphObject, types []CompiledType) {
+	<div data-testid="object-specialise-panel">
+		@ui.Section("Specialise", ui.SectionProps{BodyClass: "memory-density-comfortable"}) {
+			@ui.EmptyNote() {
+				This is a general Thing object. Choosing an installed type makes it concrete: all properties are carried over and validated against that type's schema. A new version is written; history is preserved.
+			}
+			if len(types) == 0 {
+				@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS, Class: "mt-2"}) {
+					No concrete object types are installed in this project yet. Install a schema pack to specialise this object.
+				}
+			} else {
+				<form class="mt-3 flex flex-wrap items-end gap-2" method="post" action={ templ.URL("/objects/" + url.PathEscape(obj.ID) + "/specialise") }>
+					<div class="min-w-48 flex-1">
+						<label class="text-muted-faint text-xs font-medium" for="specialise-type">Target type</label>
+						<select id="specialise-type" name="type" class="select select-sm w-full" required>
+							<option value="" disabled selected>Pick a concrete type…</option>
+							for _, t := range types {
+								<option value={ t.Name }>{ objectTypeDisplayName(t) }</option>
+							}
+						</select>
+					</div>
+					@ui.Button(ui.ButtonProps{Type: ui.ButtonTypeSubmit, Variant: ui.ButtonPrimary, Size: ui.ButtonSM, Icon: "lucide--git-branch"}) {
+						Specialise
+					}
+				</form>
+			}
+		}
+	</div>
 }
 
 // objectTypePropertyField renders one schema field: the declared widget when the

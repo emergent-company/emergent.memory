@@ -158,7 +158,7 @@ func (r *Repository) CatalogueTypes(ctx context.Context, projectID string, query
 	for _, node := range r.catalogueNodes {
 		folded := strings.ToLower(strings.TrimSpace(node.Name))
 		if folded == "" || folded == strings.ToLower(catalog.RootTypeName) {
-			// The reserved root is implicit: it declares nothing and is never
+			// The reserved root is implicit: it is not installable and is never
 			// installed, so it is not a convergence target.
 			continue
 		}

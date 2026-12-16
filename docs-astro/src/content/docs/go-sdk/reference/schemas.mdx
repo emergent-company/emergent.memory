@@ -21,7 +21,7 @@ These methods operate on the project set via `SetContext`.
 func (c *Client) GetCompiledTypes(ctx context.Context) (*CompiledTypesResponse, error)
 ```
 
-Returns the merged set of object and relationship type definitions for the current project (across all installed schemas).
+Returns the merged set of object and relationship type definitions for the current project (across all installed schemas). It also carries `Root`, the implicit reserved root `Thing`'s catalogue declaration (validated core properties and required list, with open free properties); `Thing` itself stays out of `ObjectTypes`.
 
 `GET /api/schemas/projects/:projectId/compiled-types`
 
@@ -169,17 +169,37 @@ type MemorySchema struct {
 
 ```go
 type CompiledTypesResponse struct {
+    Root              *RootTypeSchema          `json:"root,omitempty"`
     ObjectTypes       []ObjectTypeSchema       `json:"objectTypes"`
     RelationshipTypes []RelationshipTypeSchema `json:"relationshipTypes"`
 }
 
-type ObjectTypeSchema struct {
+// RootTypeSchema is the implicit reserved root Thing's catalogue declaration.
+type RootTypeSchema struct {
     Name        string          `json:"name"`
     Label       string          `json:"label,omitempty"`
     Description string          `json:"description,omitempty"`
     Properties  json.RawMessage `json:"properties,omitempty"`
-    SchemaID    string          `json:"schemaId,omitempty"`
-    SchemaName  string          `json:"schemaName,omitempty"`
+    Required    []string        `json:"required,omitempty"`
+    UI          json.RawMessage `json:"ui,omitempty"`
+}
+
+type ObjectTypeSchema struct {
+    Name               string          `json:"name"`
+    Label              string          `json:"label,omitempty"`
+    Description        string          `json:"description,omitempty"`
+    Properties         json.RawMessage `json:"properties,omitempty"`
+    UI                 json.RawMessage `json:"ui,omitempty"`
+    SchemaID           string          `json:"schemaId,omitempty"`
+    SchemaName         string          `json:"schemaName,omitempty"`
+    SchemaVersion      string          `json:"schemaVersion,omitempty"`
+    Shadowed           bool            `json:"shadowed,omitempty"`
+    Parent             string          `json:"parent,omitempty"`
+    Required           []string        `json:"required,omitempty"`
+    Projected          bool            `json:"projected,omitempty"`
+    Ancestors          []string        `json:"ancestors,omitempty"`
+    ResolvedProperties json.RawMessage `json:"resolvedProperties,omitempty"`
+    ResolvedRequired   []string        `json:"resolvedRequired,omitempty"`
 }
 
 type RelationshipTypeSchema struct {

@@ -50,8 +50,22 @@ func (c *Client) SetContext(orgID, projectID string) {
 
 // CompiledTypesResponse contains compiled object and relationship type definitions for a project.
 type CompiledTypesResponse struct {
+	// Root is the implicit reserved root's catalogue declaration (validated core
+	// properties). The root is never listed in ObjectTypes.
+	Root              *RootTypeSchema          `json:"root,omitempty"`
 	ObjectTypes       []ObjectTypeSchema       `json:"objectTypes"`
 	RelationshipTypes []RelationshipTypeSchema `json:"relationshipTypes"`
+}
+
+// RootTypeSchema is the implicit reserved root's catalogue definition: its
+// validated core properties and required list, plus open free properties.
+type RootTypeSchema struct {
+	Name        string          `json:"name"`
+	Label       string          `json:"label,omitempty"`
+	Description string          `json:"description,omitempty"`
+	Properties  json.RawMessage `json:"properties,omitempty"`
+	Required    []string        `json:"required,omitempty"`
+	UI          json.RawMessage `json:"ui,omitempty"`
 }
 
 // ObjectTypeSchema represents an object type definition from a memory schema.

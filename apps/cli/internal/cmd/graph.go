@@ -107,26 +107,27 @@ var graphRelationshipsCmd = &cobra.Command{
 // ─────────────────────────────────────────────
 
 var (
-	graphProjectFlag  string
-	graphOutputFlag   string
-	graphLimitFlag    int
-	graphCursorFlag   string
-	graphTypeFlag     string
-	graphNameFlag     string
-	graphDescFlag     string
-	graphPropsFlag    string
-	graphKeyFlag      string
-	graphStatusFlag   string
-	graphBranchFlag   string
-	graphUpsertFlag   bool
-	graphFromFlag     string
-	graphToFlag       string
-	graphRelTypeFlag  string
-	graphBatchFile    string
-	graphFilterFlag   []string
-	graphFilterOpFlag string
-	graphIDsFlag      string
-	graphForceFlag    bool
+	graphProjectFlag        string
+	graphOutputFlag         string
+	graphLimitFlag          int
+	graphCursorFlag         string
+	graphTypeFlag           string
+	graphNameFlag           string
+	graphDescFlag           string
+	graphPropsFlag          string
+	graphKeyFlag            string
+	graphStatusFlag         string
+	graphBranchFlag         string
+	graphUpsertFlag         bool
+	graphFromFlag           string
+	graphToFlag             string
+	graphSpecialiseTypeFlag string
+	graphRelTypeFlag        string
+	graphBatchFile          string
+	graphFilterFlag         []string
+	graphFilterOpFlag       string
+	graphIDsFlag            string
+	graphForceFlag          bool
 
 	// actor provenance filter flags (graph objects list)
 	graphActorTypeFlag  string
@@ -734,7 +735,12 @@ var graphObjectsCreateCmd = &cobra.Command{
 
 The object must carry a name: it is the title the app shows. The internal
 identity/key is assigned by the server, so --key and --upsert are not accepted
-here. To import many objects with stable keys, use 'graph objects create-batch'.`,
+here. To import many objects with stable keys, use 'graph objects create-batch'.
+
+Pass --type Thing to create a general object: its core properties (name,
+description, url, same_as, identifier) are validated, and arbitrary extra
+top-level properties are allowed. A Thing can later be specialised into a
+concrete installed type with 'graph objects specialise <id> --type <type>'.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if graphTypeFlag == "" {
 			return fmt.Errorf("--type is required")
@@ -810,6 +816,86 @@ here. To import many objects with stable keys, use 'graph objects create-batch'.
 		_, _ = fmt.Fprintf(out, "%s\t%s\t%s\n", obj.EntityID, obj.Type, objectName(obj.Name))
 		return nil
 	},
+}
+
+// ─────────────────────────────────────────────
+// graph objects specialise / reclassify
+// ─────────────────────────────────────────────
+
+var graphObjectsSpecialiseCmd = &cobra.Command{
+	Use:   "specialise <id>",
+	Short: "Move a Thing general object to a concrete installed type",
+	Long: `Specialise a Thing general object into a concrete object type installed in the
+project. The object's top-level content (including arbitrary free properties)
+carries over, legacy _unclassified proposed properties are merged, and the
+result is validated strictly against the target type's schema.
+
+A new object version is written; use the returned entity ID for later updates.
+
+Examples:
+  memory graph objects specialise <entity-id> --type Person
+  memory graph objects specialise <entity-id> --type Organization --output json`,
+	Args: cobra.MaximumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		targetType := strings.TrimSpace(graphSpecialiseTypeFlag)
+		if targetType == "" {
+			return fmt.Errorf("--type is required (the concrete installed type to specialise into)")
+		}
+		g, err := getGraphClient(cmd)
+		if err != nil {
+			return err
+		}
+		objectID, _, err := resolveGraphObjectArgOrPick(cmd, g, args)
+		if err != nil {
+			return err
+		}
+		obj, err := g.SpecialiseObject(context.Background(), objectID, targetType)
+		if err != nil {
+			return fmt.Errorf("failed to specialise object: %w", err)
+		}
+		return writeRetypedObjectOutput(cmd, obj, "Object specialised.")
+	},
+}
+
+var graphObjectsReclassifyCmd = &cobra.Command{
+	Use:   "reclassify <id>",
+	Short: "Reclassify a Thing object using its _unclassified marker",
+	Long: `Move a Thing general object to the type recorded in its legacy _unclassified
+marker (written by the unknown-type extraction fallback). The marker's proposed
+properties are merged, internal metadata is dropped, and the result is
+validated against the target type's schema.
+
+Prefer 'graph objects specialise <id> --type <type>' when you know the target
+type; reclassify is the marker-driven shortcut.`,
+	Args: cobra.MaximumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		g, err := getGraphClient(cmd)
+		if err != nil {
+			return err
+		}
+		objectID, _, err := resolveGraphObjectArgOrPick(cmd, g, args)
+		if err != nil {
+			return err
+		}
+		obj, err := g.ReclassifyObject(context.Background(), objectID)
+		if err != nil {
+			return fmt.Errorf("failed to reclassify object: %w", err)
+		}
+		return writeRetypedObjectOutput(cmd, obj, "Object reclassified.")
+	},
+}
+
+func writeRetypedObjectOutput(cmd *cobra.Command, obj *sdkgraph.GraphObject, verb string) error {
+	out := cmd.OutOrStdout()
+	if graphOutputFlag == "json" {
+		return json.NewEncoder(out).Encode(obj)
+	}
+	fmt.Fprintf(out, "%s\n", verb)
+	fmt.Fprintf(out, "  Entity ID:  %s\n", obj.EntityID)
+	fmt.Fprintf(out, "  Version ID: %s\n", obj.VersionID)
+	fmt.Fprintf(out, "  Type:       %s\n", obj.Type)
+	fmt.Fprintf(out, "  Version:    %d\n", obj.Version)
+	return nil
 }
 
 // ─────────────────────────────────────────────
@@ -2630,7 +2716,7 @@ func init() {
 	graphObjectsGetCmd.Flags().StringVar(&graphOutputFlag, "output", "table", "Output format: table or json")
 	graphObjectsGetCmd.Flags().StringVar(&graphBranchFlag, "branch", "", "Branch ID or name to resolve the key against (omit for main branch)")
 
-	graphObjectsCreateCmd.Flags().StringVar(&graphTypeFlag, "type", "", "Object type (required)")
+	graphObjectsCreateCmd.Flags().StringVar(&graphTypeFlag, "type", "", "Object type (required); use Thing — general object for a schemaless general object\nwith validated core properties and arbitrary free properties")
 	graphObjectsCreateCmd.Flags().StringVar(&graphNameFlag, "name", "", "The object's title (also mirrored into properties.name, subject to schema validation)")
 	graphObjectsCreateCmd.Flags().StringVar(&graphDescFlag, "description", "", "Shorthand for --properties '{\"description\": \"...\"}' (subject to schema validation)")
 	graphObjectsCreateCmd.Flags().StringVar(&graphPropsFlag, "properties", "", "JSON properties object")
@@ -2686,6 +2772,10 @@ func init() {
 	graphObjectsMoveCmd.Flags().StringVar(&graphMoveTargetBranchFlag, "target-branch", "", "Target branch UUID (use 'main' or omit for main branch)")
 	graphObjectsMoveCmd.Flags().StringVar(&graphOutputFlag, "output", "table", "Output format: table or json")
 
+	graphObjectsSpecialiseCmd.Flags().StringVar(&graphSpecialiseTypeFlag, "type", "", "Target concrete object type installed in the project (required)")
+	graphObjectsSpecialiseCmd.Flags().StringVar(&graphOutputFlag, "output", "table", "Output format: table or json")
+	graphObjectsReclassifyCmd.Flags().StringVar(&graphOutputFlag, "output", "table", "Output format: table or json")
+
 	graphObjectsUpdateBatchCmd.Flags().StringVar(&graphBatchFile, "file", "", "Path to JSON file containing array of object updates (required)")
 	graphObjectsUpdateBatchCmd.Flags().StringVar(&graphOutputFlag, "output", "table", "Output format: table or json")
 
@@ -2714,6 +2804,8 @@ func init() {
 	graphObjectsCmd.AddCommand(graphObjectsCreateBatchCmd)
 	graphObjectsCmd.AddCommand(graphObjectsUpdateCmd)
 	graphObjectsCmd.AddCommand(graphObjectsUpdateBatchCmd)
+	graphObjectsCmd.AddCommand(graphObjectsSpecialiseCmd)
+	graphObjectsCmd.AddCommand(graphObjectsReclassifyCmd)
 	graphObjectsCmd.AddCommand(graphObjectsDeleteCmd)
 	graphObjectsCmd.AddCommand(graphObjectsEdgesCmd)
 	graphObjectsCmd.AddCommand(graphObjectsSimilarCmd)

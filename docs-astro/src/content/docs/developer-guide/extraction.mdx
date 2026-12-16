@@ -29,6 +29,28 @@ Each stage is an independent job queue. Failures in one stage don't block others
 
 ---
 
+## Unknown type fallback
+
+When strict typing is on and the model proposes an object type that is not in the project's effective schema, the project's `extract.unknown_type_fallback` policy decides what happens:
+
+| Value | Behaviour |
+|---|---|
+| `quarantine` | Default. No graph object is written; the payload is retained in the extraction quarantine for review. |
+| `thing` | The payload is persisted as the reserved root type `Thing` (a general object), and a quarantine row is still recorded pointing at it with the proposed type. |
+| `drop` | Neither a graph object nor a quarantine row is written. |
+
+Under `thing`:
+
+- All proposed content — core fields and arbitrary free properties alike — stays **top-level** on the `Thing` object. Nothing is moved into a side payload.
+- `_unclassified` carries only review/provenance metadata: `proposed_type`, `reason`, `job_id`, and `document_id`. It is internal (underscore-prefixed) and hidden from the property editor.
+- The root's core definition is applied leniently. A core value that cannot be coerced is preserved verbatim at its top-level key rather than withheld, and the violation is recorded under `_schema_violations`; a missing required core field is recorded the same way. One malformed core property never discards the entity.
+- The fallback fails closed to quarantine only on a hard failure (for example, the catalogue root definition is unavailable or the graph write itself fails). Relationship types have no root fallback, so an unknown relationship type is quarantined under `quarantine` and `thing`, and dropped under `drop`.
+- The reserved root is not added to the project's schema set, so it is not injected into the extraction prompt as a type to produce.
+
+The object can later be specialised into any concrete type installed in the project (`POST /api/graph/objects/{id}/specialise`) or, for older objects whose `_unclassified` marker carries the proposed type, reclassified (`POST /api/graph/objects/{id}/reclassify`). Both carry all top-level properties over to the target type. New fallback writes no longer store `proposed_properties` inside `_unclassified`; objects written by the earlier fallback are still readable, and specialisation/reclassify merge those legacy proposed properties back into the object's content with top-level keys winning. See [Knowledge Graph → Specialising a Thing](/user-guide/knowledge-graph/#specialising-a-thing).
+
+---
+
 ## Job types
 
 | Job type | `jobType` value | Description |

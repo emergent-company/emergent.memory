@@ -3600,6 +3600,11 @@ The object must carry a name: it is the title the app shows. The internal
 identity/key is assigned by the server, so --key and --upsert are not accepted
 here. To import many objects with stable keys, use 'graph objects create-batch'.
 
+Pass --type Thing to create a general object: its core properties (name,
+description, url, same_as, identifier) are validated, and arbitrary extra
+top-level properties are allowed. A Thing can later be specialised into a
+concrete installed type with 'graph objects specialise <id> --type <type>'.
+
 ```
 memory graph objects create [flags]
 ```
@@ -3614,7 +3619,8 @@ memory graph objects create [flags]
       --name string          The object's title (also mirrored into properties.name, subject to schema validation)
       --properties string    JSON properties object
       --status string        Object status (e.g. active, planned, deprecated)
-      --type string          Object type (required)
+      --type string          Object type (required); use Thing — general object for a schemaless general object
+                             with validated core properties and arbitrary free properties
       --upsert               Not accepted on create: use 'graph objects update <id>'
 ```
 
@@ -3799,6 +3805,31 @@ memory graph objects move <id> [flags]
       --target-branch string   Target branch UUID (use 'main' or omit for main branch)
 ```
 
+## memory graph objects reclassify
+
+Reclassify a Thing object using its _unclassified marker
+
+### Synopsis
+
+Move a Thing general object to the type recorded in its legacy _unclassified
+marker (written by the unknown-type extraction fallback). The marker's proposed
+properties are merged, internal metadata is dropped, and the result is
+validated against the target type's schema.
+
+Prefer 'graph objects specialise <id> --type <type>' when you know the target
+type; reclassify is the marker-driven shortcut.
+
+```
+memory graph objects reclassify <id> [flags]
+```
+
+### Options
+
+```
+  -h, --help            help for reclassify
+      --output string   Output format: table or json (default "table")
+```
+
 ## memory graph objects similar
 
 Find objects similar to a given object by embedding
@@ -3828,6 +3859,35 @@ memory graph objects similar <id> [flags]
       --min-score float   Minimum similarity score (0–1); 0 means no threshold
       --output string     Output format: table or json (default "table")
       --type string       Filter results by object type
+```
+
+## memory graph objects specialise
+
+Move a Thing general object to a concrete installed type
+
+### Synopsis
+
+Specialise a Thing general object into a concrete object type installed in the
+project. The object's top-level content (including arbitrary free properties)
+carries over, legacy _unclassified proposed properties are merged, and the
+result is validated strictly against the target type's schema.
+
+A new object version is written; use the returned entity ID for later updates.
+
+Examples:
+  memory graph objects specialise <entity-id> --type Person
+  memory graph objects specialise <entity-id> --type Organization --output json
+
+```
+memory graph objects specialise <id> [flags]
+```
+
+### Options
+
+```
+  -h, --help            help for specialise
+      --output string   Output format: table or json (default "table")
+      --type string     Target concrete object type installed in the project (required)
 ```
 
 ## memory graph objects update-batch

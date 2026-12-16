@@ -1,7 +1,7 @@
 package schemas
 
-// The reserved root is implicit in every project and declares nothing (design
-// D3). It resolves as a parent and as a terminal ancestor whether or not a
+// The reserved root is implicit in every project and its general-object core is
+// built in rather than project-installed (design D3). It resolves as a parent and as a terminal ancestor whether or not a
 // registry row exists, so a pack that declares it would materialise a root row
 // that the compiled types, the extraction allowlist, the Schema page and
 // discovery's existing-type list would present as an installed type — the state
@@ -47,7 +47,7 @@ func reservedRootDeclarationProblems(objectTypeSchemas json.RawMessage) []string
 		}
 		seen[strings.ToLower(trimmed)] = true
 		problems = append(problems, fmt.Sprintf(
-			"objectTypeSchemas declare the reserved root %q; the root is implicit and declares nothing — it resolves as a parent and as a terminal ancestor without a registry row, so a pack must not install it. Remove %q from the pack's object types",
+			"objectTypeSchemas declare the reserved root %q; the root is implicit and cannot be installed — it resolves as a parent and as a terminal ancestor without a registry row, and its general-object core is built in, so a pack must not install it. Remove %q from the pack's object types",
 			trimmed, trimmed))
 	}
 	return problems
@@ -85,6 +85,6 @@ func refuseReservedRootInstall(declarations map[string]json.RawMessage, state Ty
 		return nil
 	}
 	return apperror.NewBadRequest(fmt.Sprintf(
-		"the pack declares the reserved root %q; the root is implicit and declares nothing — it resolves as a parent and as a terminal ancestor without a registry row, so installing a declaration of it would write a root row the compiled types, the extraction allowlist and the Schema page would present as an installed type. Remove %q from the pack's object types",
+		"the pack declares the reserved root %q; the root is implicit and cannot be installed — it resolves as a parent and as a terminal ancestor without a registry row, so installing a declaration of it would write a root row the compiled types, the extraction allowlist and the Schema page would present as an installed type. Remove %q from the pack's object types",
 		RootTypeName, declared))
 }

@@ -144,7 +144,7 @@ func TestInstallCatalogRefusesTheReservedRootWhereverItAppears(t *testing.T) {
 			"requested types name the reserved root",
 			`"Thing"`,
 			"implicit",
-			"declares nothing",
+			"cannot be installed",
 			"refused as a whole",
 		} {
 			require.Contains(t, msg, want, "refusal for %v", requested)

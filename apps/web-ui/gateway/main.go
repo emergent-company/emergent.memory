@@ -547,6 +547,7 @@ func main() {
 	e.GET("/objects/:id/chat", s.uiObjectChat)
 	e.POST("/objects", s.uiObjectCreate)
 	e.POST("/objects/:id", s.uiObjectUpdate)
+	e.POST("/objects/:id/specialise", s.uiObjectSpecialise)
 	e.POST("/objects/:id/status", s.uiObjectStatus)
 	e.POST("/objects/:id/assignee", s.uiObjectAssignee)
 	e.POST("/objects/:id/relationships", s.uiObjectRelationshipCreate)

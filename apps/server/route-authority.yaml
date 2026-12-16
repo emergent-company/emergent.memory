@@ -944,6 +944,10 @@ routes:
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
     - method: POST
+      path: /api/graph/objects/:id/specialise
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
+    - method: POST
       path: /api/graph/objects/:id/restore
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember

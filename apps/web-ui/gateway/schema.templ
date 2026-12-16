@@ -56,7 +56,7 @@ templ SchemaPage(view *SchemaListView, loadErr error) {
 					})
 				} else {
 					@sectionCount(compiledTypeCountLabel(compiled))
-					@objectTypeTreeSection(compiled.ObjectTypes, provenance, shadowed)
+					@objectTypeTreeSection(compiled.Root, compiled.ObjectTypes, provenance, shadowed)
 					@compiledTypeCards("Relationship types", compiled.RelationshipTypes, true, "", provenance)
 				}
 			}
@@ -372,8 +372,8 @@ templ compiledTypeCards(title string, types []CompiledType, endpoints bool, link
 // heading to a per-row badge — the owning blueprint for a derived type, the
 // owning pack for a project-authored one — so the origin still reads without
 // implying a hierarchy.
-templ objectTypeTreeSection(types []CompiledType, provenance map[string]*ProvenanceInfo, shadowed int) {
-	{{ tree := buildObjectTypeTree(types) }}
+templ objectTypeTreeSection(root *CompiledType, types []CompiledType, provenance map[string]*ProvenanceInfo, shadowed int) {
+	{{ tree := buildObjectTypeTreeWithRoot(root, types) }}
 	@ui.Section("Object types", ui.SectionProps{
 		// The empty state replaces the children, which would swallow the
 		// shadowed note. A tree with no roots but shadowed rows still has
@@ -410,20 +410,54 @@ templ objectTypeTreeSection(types []CompiledType, provenance map[string]*Provena
 // It is a header, never an installed type: no type row links to it and none of
 // the page's actions target it.
 templ objectTypeTreeHeader(tree objectTypeTree) {
-	<div class="flex items-center gap-2.5" data-testid="schema-type-tree-root" data-schema-root-type={ tree.RootName }>
-		@ui.IconTile("lucide--layers", ui.IconTileProps{Tone: "primary"})
-		<div class="min-w-0">
-			<p class="truncate text-sm font-semibold">{ tree.headerLabel() }</p>
-			if tree.RootName != "" {
-				@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS}) {
-					Reserved root type — a header, not an installed type. Every top-level type below inherits from it.
+	<div class="flex flex-col gap-2" data-testid="schema-type-tree-root" data-schema-root-type={ tree.RootName }>
+		<div class="flex items-center gap-2.5">
+			@ui.IconTile("lucide--layers", ui.IconTileProps{Tone: "primary"})
+			<div class="min-w-0">
+				<p class="truncate text-sm font-semibold">{ tree.headerLabel() }</p>
+				if tree.Root != nil {
+					@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS}) {
+						General object — the implicit root type. Every top-level type below inherits from it. It is not installable and cannot be edited as a type.
+					}
+					if tree.Root.Description != "" {
+						@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS}) {
+							{ tree.Root.Description }
+						}
+					}
+				} else if tree.RootName != "" {
+					@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS}) {
+						Reserved root type — a header, not an installed type. Every top-level type below inherits from it.
+					}
+				} else {
+					@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS}) {
+						Every type with no declared parent hangs here. No reserved root is named: the compiled data does not prove one.
+					}
 				}
-			} else {
-				@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS}) {
-					Every type with no declared parent hangs here. No reserved root is named: the compiled data does not prove one.
-				}
-			}
+			</div>
 		</div>
+		if tree.Root != nil {
+			{{ rootProps := compiledProperties(tree.Root.Properties)
+			if len(rootProps) == 0 {
+				rootProps = compiledProperties(tree.Root.ResolvedProperties)
+			} }}
+			<div class="ml-1 rounded-box border border-base-content/10 bg-base-100/60 px-3 py-2" data-testid="schema-root-properties">
+				<p class="text-base-content/70 text-[11px] font-medium">Validated core properties</p>
+				if len(rootProps) > 0 {
+					<div class="mt-1 flex flex-wrap gap-1.5">
+						for _, p := range rootProps {
+							@ui.Badge(ui.BadgeProps{Label: p.Name, Variant: ui.BadgeGhost, Size: ui.BadgeSizeXS})
+						}
+					</div>
+				} else {
+					@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS}) {
+						Core properties are validated on every write.
+					}
+				}
+				@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS, Class: "mt-1"}) {
+					Any additional top-level property is allowed on a general object.
+				}
+			</div>
+		}
 	</div>
 }
 

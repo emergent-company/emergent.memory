@@ -106,6 +106,33 @@ func TestGraphObjectsCreateCmd_UpsertFlagRegistered(t *testing.T) {
 	assert.Equal(t, "false", f.DefValue, "--upsert should default to false")
 }
 
+// TestGraphObjectsSpecialiseAndReclassifyCmds verifies the Thing specialisation
+// commands are registered with their flags and that specialise enforces --type
+// before any client call.
+func TestGraphObjectsSpecialiseAndReclassifyCmds(t *testing.T) {
+	require.NotNil(t, graphObjectsCmd.Commands())
+	foundSpecialise, foundReclassify := false, false
+	for _, cmd := range graphObjectsCmd.Commands() {
+		switch cmd.Name() {
+		case "specialise":
+			foundSpecialise = true
+			assert.NotNil(t, cmd.Flags().Lookup("type"))
+			assert.NotNil(t, cmd.Flags().Lookup("output"))
+		case "reclassify":
+			foundReclassify = true
+			assert.NotNil(t, cmd.Flags().Lookup("output"))
+		}
+	}
+	require.True(t, foundSpecialise, "graph objects must expose specialise")
+	require.True(t, foundReclassify, "graph objects must expose reclassify")
+
+	graphSpecialiseTypeFlag = "  "
+	t.Cleanup(func() { graphSpecialiseTypeFlag = "" })
+	err := graphObjectsSpecialiseCmd.RunE(graphObjectsSpecialiseCmd, []string{"11111111-1111-1111-1111-111111111111"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--type is required")
+}
+
 // TestParsePropertyFilters covers all operator / format combinations.
 func TestParsePropertyFilters(t *testing.T) {
 	t.Run("single eq", func(t *testing.T) {

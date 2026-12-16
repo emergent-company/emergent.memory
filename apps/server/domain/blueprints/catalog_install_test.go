@@ -298,7 +298,7 @@ func TestCatalogRequestedReservedRoot(t *testing.T) {
 func TestCatalogReservedRootMessageIsOneExplanation(t *testing.T) {
 	alone := catalogReservedRootMessage([]string{catalog.RootTypeName})
 	require.Contains(t, alone, `"Thing"`)
-	require.Contains(t, alone, "implicit and declares nothing")
+	require.Contains(t, alone, "implicit and cannot be installed")
 	require.Contains(t, alone, "refused as a whole")
 	require.Contains(t, alone, "no other requested name is silently dropped")
 

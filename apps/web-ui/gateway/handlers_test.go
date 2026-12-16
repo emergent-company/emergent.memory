@@ -374,6 +374,10 @@ type fakeMemory struct {
 	objectHistory            []GraphObject                   // returned by GetObjectHistory
 	objectHistoryErr         error                           // GetObjectHistory failure
 	updateResult             *GraphObject                    // returned by UpdateObject
+	specialiseResult         *GraphObject                    // returned by SpecialiseObject
+	specialiseErr            error                           // SpecialiseObject failure
+	lastSpecialiseID         string                          // last id passed to SpecialiseObject
+	lastSpecialiseType       string                          // last type passed to SpecialiseObject
 	updateObjectErr          error                           // UpdateObject failure
 	lastUpdateID             string                          // last id passed to UpdateObject
 	lastUpdateReq            *UpdateObjectRequest            // last request passed to UpdateObject
@@ -1969,6 +1973,18 @@ func (f *fakeMemory) UpdateObject(ctx context.Context, id string, req *UpdateObj
 		return f.updateResult, nil
 	}
 	return &GraphObject{ID: id}, nil
+}
+
+func (f *fakeMemory) SpecialiseObject(ctx context.Context, id, targetType string) (*GraphObject, error) {
+	if f.specialiseErr != nil {
+		return nil, f.specialiseErr
+	}
+	f.lastSpecialiseID = id
+	f.lastSpecialiseType = targetType
+	if f.specialiseResult != nil {
+		return f.specialiseResult, nil
+	}
+	return &GraphObject{ID: "specialised-obj", Type: targetType}, nil
 }
 
 func (f *fakeMemory) CreateObject(ctx context.Context, req *CreateObjectRequest) (*GraphObject, error) {

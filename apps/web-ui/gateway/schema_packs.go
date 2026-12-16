@@ -738,7 +738,7 @@ func reviewExtensionSummary(ext packReviewExtension) string {
 // the reserved root when the install stores no parent.
 func reviewParentLabel(parent string) string {
 	if parent == "" {
-		return "Thing (root)"
+		return "top level (implicit root)"
 	}
 	return parent
 }

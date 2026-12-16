@@ -9,7 +9,7 @@ import (
 // TestValidatePackDefinitionsRefusesTheReservedRootDeclaration covers the
 // pack-write half of #1528: a pack that names the reserved root is refused where
 // it is written, so it cannot install a root registry row later. The root is
-// implicit and declares nothing (design D3).
+// implicit and cannot be installed (design D3).
 func TestValidatePackDefinitionsRefusesTheReservedRootDeclaration(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -26,7 +26,7 @@ func TestValidatePackDefinitionsRefusesTheReservedRootDeclaration(t *testing.T) 
 			if err == nil {
 				t.Fatal("ValidatePackDefinitions accepted a declaration of the reserved root")
 			}
-			for _, want := range []string{"reserved root", "implicit", "declares nothing", tc.spelled} {
+			for _, want := range []string{"reserved root", "implicit", "cannot be installed", tc.spelled} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("refusal %q does not contain %q", err, want)
 				}
@@ -67,7 +67,7 @@ func TestRefuseReservedRootInstallExemptsAProjectThatHoldsTheRoot(t *testing.T) 
 	if err == nil {
 		t.Fatal("the install gate accepted a root declaration on a project with no root row")
 	}
-	for _, want := range []string{"reserved root", "implicit", "declares nothing"} {
+	for _, want := range []string{"reserved root", "implicit", "cannot be installed"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("refusal %q does not contain %q", err, want)
 		}

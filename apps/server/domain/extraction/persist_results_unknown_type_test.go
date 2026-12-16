@@ -385,9 +385,11 @@ func TestPersistResultsUnknownTypeDrop(t *testing.T) {
 }
 
 // TestPersistResultsUnknownTypeThing pins the fallback branch end to end: the
-// object is written as the reserved root, it carries the `_unclassified` marker,
-// the quarantine row keeps the proposed type and points at the persisted object,
-// and the type list the extractor is asked to produce is unchanged.
+// object is written as the reserved root, every proposed property — core and
+// free alike — stays top-level, the `_unclassified` marker carries only
+// review/provenance metadata, the quarantine row keeps the proposed type and
+// points at the persisted object, and the type list the extractor is asked to
+// produce is unchanged.
 func TestPersistResultsUnknownTypeThing(t *testing.T) {
 	h := newFallbackHarness(t, pipeline.UnknownTypeThing)
 	job := h.job()
@@ -413,7 +415,7 @@ func TestPersistResultsUnknownTypeThing(t *testing.T) {
 	require.Equal(t, "Ada", props["name"])
 	require.Equal(t, "an invented type", props["description"])
 	require.Equal(t, "https://example.com/ada", props["url"], "a root-declared property the entity proposed stays top level")
-	require.NotContains(t, props, "role", "a property the root does not declare is not stored as a user property")
+	require.Equal(t, "CEO", props["role"], "an arbitrary free property stays top level on the Thing object")
 
 	marker, ok := props[unclassifiedMarkerKey].(map[string]any)
 	require.True(t, ok, "_unclassified marker must be present")
@@ -421,9 +423,8 @@ func TestPersistResultsUnknownTypeThing(t *testing.T) {
 	require.Equal(t, QuarantineReasonUnknownType, marker["reason"])
 	require.Equal(t, job.ID, marker["job_id"])
 	require.Equal(t, docID, marker["document_id"], "the marker names the document that proposed the type")
-	proposed, ok := marker["proposed_properties"].(map[string]any)
-	require.True(t, ok, "proposed_properties must carry the proposed map")
-	require.Equal(t, "CEO", proposed["role"])
+	require.NotContains(t, marker, "proposed_properties",
+		"new fallback writes keep proposed content top-level; the marker is metadata only")
 
 	rows := h.quarantineRows(t)
 	require.Len(t, rows, 1, "the proposed type is still recorded once per object")
@@ -479,13 +480,11 @@ func TestPersistResultsUnknownTypeThingKeepsSameNameProposalsApart(t *testing.T)
 		require.True(t, ok, "each proposal carries its own marker")
 		proposedType, ok := marker["proposed_type"].(string)
 		require.True(t, ok)
-		proposedProps, ok := marker["proposed_properties"].(map[string]any)
-		require.True(t, ok)
-		role, _ := proposedProps["role"].(string)
+		role, _ := obj.Properties["role"].(string)
 		proposed[proposedType] = role
 	}
 	require.Equal(t, map[string]string{"Vendor": "supplier", "Customer": "buyer"}, proposed,
-		"each object's marker must keep its own proposal, not the last write's")
+		"each object keeps its own top-level proposal content, not the last write's")
 
 	rows := h.quarantineRows(t)
 	require.Len(t, rows, 2, "each proposal keeps its own quarantine row")
@@ -518,11 +517,12 @@ func TestPersistResultsUnknownTypeThingStillCollapsesRepeatedMention(t *testing.
 	require.Equal(t, 1, result.ObjectsMerged)
 }
 
-// TestPersistResultsUnknownTypeThingRefusesInvalidRootProperty pins the half of
-// 8.3 that graph validation would not catch: a root write whose property does not
-// satisfy the catalogue's root definition is not written, and its payload is
-// retained in quarantine instead of being lost.
-func TestPersistResultsUnknownTypeThingRefusesInvalidRootProperty(t *testing.T) {
+// TestPersistResultsUnknownTypeThingPreservesMalformedRootProperty pins the
+// lenient fallback contract: a Thing object whose declared core property does
+// not satisfy the catalogue root definition is still written, the raw malformed
+// value stays top-level, and the violation is recorded under
+// `_schema_violations` instead of quarantining or losing the payload.
+func TestPersistResultsUnknownTypeThingPreservesMalformedRootProperty(t *testing.T) {
 	h := newFallbackHarness(t, pipeline.UnknownTypeThing)
 	output := &agents.ExtractionPipelineOutput{Entities: []agents.InternalEntity{{
 		TempID: "p1", Name: "Ada", Type: fallbackFixtureType,
@@ -532,12 +532,20 @@ func TestPersistResultsUnknownTypeThingRefusesInvalidRootProperty(t *testing.T) 
 	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas, h.policy)
 	require.NoError(t, err)
 
-	require.Empty(t, h.objects(t), "a root write that fails the root definition must not be persisted")
-	rows := h.quarantineRows(t)
-	require.Len(t, rows, 1, "the refused payload is retained for review")
-	require.Equal(t, fallbackFixtureType, rows[0].TypeName)
-	require.Nil(t, rows[0].ObjectID)
-	require.Equal(t, 1, result.DroppedObjects)
+	objects := h.objects(t)
+	require.Len(t, objects, 1, "a malformed core value must not drop the fallback payload")
+	require.Equal(t, catalog.RootTypeName, objects[0].Type)
+	require.Equal(t, "Ada", objects[0].Properties["name"])
+	require.Equal(t, "not a url", objects[0].Properties["url"],
+		"the malformed core value is preserved verbatim at its top-level key")
+	require.Equal(t, 1, graph.SchemaViolationCount(objects[0].Properties),
+		"the violation must be recorded under _schema_violations")
+	violations, ok := objects[0].Properties[graph.SchemaViolationsProperty].([]any)
+	require.True(t, ok, "the violation list survives the JSON round-trip")
+	require.Contains(t, violations[0], "url")
+	require.Equal(t, 1, result.ObjectsCreated)
+	require.Equal(t, 0, result.DroppedObjects)
+	require.Equal(t, 1, result.Quarantined, "the row points at the persisted object")
 }
 
 // TestPersistResultsUnknownTypeThingLeavesRelationshipsQuarantined pins the

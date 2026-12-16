@@ -41,7 +41,7 @@ func TestPrepareTypeBatchRefusesReservedRoot(t *testing.T) {
 			appErr, ok := errors.AsType[*apperror.Error](err)
 			require.True(t, ok, "expected *apperror.Error, got %T: %v", err, err)
 			require.Equal(t, http.StatusBadRequest, appErr.HTTPStatus)
-			for _, want := range []string{"reserved root", "implicit", "declares nothing"} {
+			for _, want := range []string{"reserved root", "implicit", "cannot be created"} {
 				require.Contains(t, appErr.Message, want)
 			}
 		})

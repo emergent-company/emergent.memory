@@ -16,6 +16,7 @@ import (
 
 	"github.com/uptrace/bun"
 
+	"github.com/emergent-company/emergent.memory/domain/catalog"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
 	"github.com/emergent-company/emergent.memory/pkg/schemanorm"
@@ -45,6 +46,7 @@ func NewRepository(db bun.IDB, log *slog.Logger) *Repository {
 // install of the same type name shadows an earlier one.
 func (r *Repository) GetCompiledTypesByProject(ctx context.Context, projectID string) (*CompiledTypesResponse, error) {
 	response := &CompiledTypesResponse{
+		Root:              compiledRootType(),
 		ObjectTypes:       []ObjectTypeSchema{},
 		RelationshipTypes: []RelationshipTypeSchema{},
 	}
@@ -118,7 +120,8 @@ func (r *Repository) GetCompiledTypesByProject(ctx context.Context, projectID st
 	// A pack installed before #1515 still declares the reserved root, because a
 	// stored pack is not rewritten and the write-time guard (reserved_root_
 	// declaration.go) only refuses new declarations. The root is implicit and
-	// declares nothing, so it is not a compiled type: every compiled read below
+	// its catalogue definition is carried separately as Root, so it is not an
+	// installed compiled type: every compiled read below
 	// (the Schema page, the agent/board type pickers, the object preview) would
 	// otherwise offer the reserved root as an ordinary selectable type, and a
 	// picker that writes an allowlist then sends it back to a write that refuses
@@ -130,9 +133,44 @@ func (r *Repository) GetCompiledTypesByProject(ctx context.Context, projectID st
 	return response, nil
 }
 
+// compiledRootType builds the compiled view's implicit-root descriptor from the
+// shipped catalogue. The root has no registry row, so it does not come from the
+// project's packs; it is always the catalogue's own Thing declaration. A
+// catalogue load failure omits the descriptor rather than failing every
+// compiled-types read — readers then fall back to their previous behaviour.
+func compiledRootType() *RootTypeSchema {
+	cat, err := catalog.Load()
+	if err != nil {
+		return nil
+	}
+	for _, t := range cat.Types {
+		if t.Name != RootTypeName {
+			continue
+		}
+		root := &RootTypeSchema{
+			Name:        t.Name,
+			Label:       t.Label,
+			Description: t.Description,
+			Required:    append([]string(nil), t.Required...),
+		}
+		if len(t.Properties) > 0 {
+			if raw, err := json.Marshal(t.Properties); err == nil {
+				root.Properties = raw
+			}
+		}
+		if len(t.UI) > 0 {
+			if raw, err := json.Marshal(t.UI); err == nil {
+				root.UI = raw
+			}
+		}
+		return root
+	}
+	return nil
+}
+
 // dropReservedRootObjectType removes the reserved root from the compiled object
 // types. It is the read-side half of the rule the write paths enforce: the root
-// is implicit in every project, declares nothing and cannot be created
+// is implicit in every project, is not installable and cannot be created
 // (ValidateCreateTypeName) or named in an object-type allowlist
 // (agents.ValidateObjectTypesAllowlist), so a compiled view must not offer it.
 //

@@ -772,6 +772,46 @@ func validatePropertiesLenient(
 	return validated, violations
 }
 
+// validatePropertiesLenientPreserving is validatePropertiesLenient for the
+// reserved root's extraction fallback: a declared core property whose value
+// cannot be coerced is kept verbatim at its top-level key rather than withheld,
+// and the violation is recorded. Nothing the model proposed is dropped, and a
+// missing required core field is advisory too.
+func validatePropertiesLenientPreserving(
+	props map[string]any,
+	schema agents.ObjectSchema,
+) (map[string]any, []string) {
+	validated := make(map[string]any, len(props))
+	violations := make([]string, 0)
+
+	for key, value := range props {
+		propDef, hasDef := schema.Properties[key]
+		if !hasDef {
+			validated[key] = value
+			continue
+		}
+		if value == nil {
+			validated[key] = nil
+			continue
+		}
+		coerced, err := coercePropertyValue(value, propDef)
+		if err != nil {
+			validated[key] = value
+			violations = append(violations, fmt.Sprintf("%s: %v", key, err))
+			continue
+		}
+		validated[key] = coerced
+	}
+
+	for _, required := range schema.Required {
+		if v, ok := validated[required]; !ok || v == nil {
+			violations = append(violations, fmt.Sprintf("missing required field: %s", required))
+		}
+	}
+
+	return validated, violations
+}
+
 // applySchemaDefaults fills schema-declared default values for properties
 // absent from the supplied map, then derives a confidence value from the
 // "source" property when the schema declares both "confidence" and "source"

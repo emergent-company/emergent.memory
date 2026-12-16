@@ -27,6 +27,11 @@ type objectTypeNode struct {
 // a type's resolved ancestor chain. It is empty when no compiled type carries a
 // chain, in which case the header falls back to a generic label.
 type objectTypeTree struct {
+	// Root is the implicit reserved root descriptor from the compiled-types
+	// response when the server sends one. Nil for an older server or a test
+	// fixture that only carries ancestor chains, in which case RootName is
+	// derived from the data.
+	Root     *CompiledType
 	RootName string
 	Roots    []*objectTypeNode
 }
@@ -133,7 +138,20 @@ func commonTerminal(types []CompiledType) (string, bool) {
 // a type to one: any node the attach pass cannot place is promoted to the root
 // with its declared parent recorded, rather than dropped.
 func buildObjectTypeTree(types []CompiledType) objectTypeTree {
-	tree := objectTypeTree{RootName: rootTypeName(types)}
+	return buildObjectTypeTreeWithRoot(nil, types)
+}
+
+// buildObjectTypeTreeWithRoot assembles the tree preferring the compiled
+// root descriptor: when the server sends one, its name is the root whether or
+// not ancestor chains are populated, so Thing is always visible as the root.
+func buildObjectTypeTreeWithRoot(root *CompiledType, types []CompiledType) objectTypeTree {
+	rootName := ""
+	if root != nil && root.Name != "" {
+		rootName = root.Name
+	} else {
+		rootName = rootTypeName(types)
+	}
+	tree := objectTypeTree{Root: root, RootName: rootName}
 	nodes := make(map[string]*objectTypeNode, len(types))
 	order := make([]string, 0, len(types))
 	for _, t := range types {

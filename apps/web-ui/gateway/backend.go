@@ -282,6 +282,8 @@ type MemoryBackend interface {
 	// ListBoardRuns lists the project's object-driven (board/work) runs.
 	ListBoardRuns(ctx context.Context, limit int) ([]BoardRun, error)
 	UpdateObject(ctx context.Context, id string, req *UpdateObjectRequest) (*GraphObject, error)
+	// SpecialiseObject retypes a Thing general object to an installed concrete type.
+	SpecialiseObject(ctx context.Context, id, targetType string) (*GraphObject, error)
 	// DeleteGraphObject soft-deletes one object on the given branch (empty = main
 	// branch; branch history keeps the versions). BulkUpdateStatus sets one status
 	// across up to 100 objects in a single call; both sit behind the objects

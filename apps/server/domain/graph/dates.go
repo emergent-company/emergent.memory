@@ -158,12 +158,25 @@ func (s *Service) NormaliseDatePropertyValues(ctx context.Context, projectID uui
 	if s == nil || len(props) == 0 || s.schemaProvider == nil || objType == "" {
 		return props
 	}
-	schemas, err := s.schemaProvider.GetProjectSchemas(ctx, projectID.String())
-	if err != nil || schemas == nil || schemas.ObjectSchemas == nil {
-		return props
+	var schema agents.ObjectSchema
+	if IsRootType(objType) {
+		resolved, err := RootObjectSchema()
+		if err != nil {
+			return props
+		}
+		schema = resolved
+	} else {
+		schemas, err := s.schemaProvider.GetProjectSchemas(ctx, projectID.String())
+		if err != nil || schemas == nil || schemas.ObjectSchemas == nil {
+			return props
+		}
+		var ok bool
+		schema, ok = schemas.ObjectSchemas[objType]
+		if !ok {
+			return props
+		}
 	}
-	schema, ok := schemas.ObjectSchemas[objType]
-	if !ok || !schemaHasDateProperties(schema) {
+	if !schemaHasDateProperties(schema) {
 		return props
 	}
 	return normaliseDateProperties(copyProperties(props), schema)

@@ -11,6 +11,8 @@ import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
 The schema registry holds the complete set of object type definitions for a project. Types can originate from schemas (`source: "schema"`), be created manually (`source: "custom"`), or be produced by Discovery Jobs (`source: "discovered"`). The registry drives extraction prompts, UI rendering, and graph validation.
 
+The reserved root type `Thing` is **implicit**: it has no registry row, is never returned by `GetProjectTypes`, cannot be declared by a pack, and cannot be created or merged as a registry type. Types with no parent sit directly under it, and registry/catalog outputs omit it (only the Schema page's tree shows it as a visible root). A `Thing` object is a general object with validated core properties (`name` required, plus `description`, `url`, `same_as`, `identifier`) and arbitrary free top-level properties; it can be specialised into an installed concrete type with `client.Graph.SpecialiseObject` or the marker-driven `client.Graph.ReclassifyObject`.
+
 ## Methods
 
 ### GetProjectTypes
@@ -60,9 +62,11 @@ Registers a new custom object type.
 `POST /api/schema-registry/projects/:projectId/types`
 
 Set `Parent` to place the type under another type. An omitted or empty parent
-puts it at the root. If the named parent is a catalogue type the project has not
-installed, the server projects it and its ancestors; `SchemaRegistryEntry.ProjectedAncestors`
-reports them, and `ParentType` reports the stored edge.
+puts it at the top level under the implicit root `Thing` (passing the root name
+is folded to the same implicit top level, and never creates a root row). If the
+named parent is a catalogue type the project has not installed, the server
+projects it and its ancestors; `SchemaRegistryEntry.ProjectedAncestors` reports
+them, and `ParentType` reports the stored edge.
 
 ---
 
@@ -147,8 +151,9 @@ type SchemaRegistryEntry struct {
     DiscoveryConfidence   *float64               `json:"discovery_confidence,omitempty"`
     Description           *string                `json:"description,omitempty"`
     ObjectCount           int                    `json:"object_count,omitempty"`
-    // ParentType is the immediate parent in the object-type tree; nil for the
-    // reserved root and for a row the hierarchy has not parented yet.
+    // ParentType is the immediate parent in the object-type tree. The
+    // reserved root Thing has no registry row and is not returned as a type;
+    // this is the implicit root name for a top-level type once parented.
     ParentType            *string                `json:"parentType,omitempty"`
     // Projected marks a row created only to make a descendant's ancestor chain
     // resolvable; projected rows are not offered to extraction.
@@ -224,8 +229,9 @@ type CreateTypeRequest struct {
     ExtractionConfig json.RawMessage `json:"extraction_config,omitempty"`
     Enabled          *bool           `json:"enabled,omitempty"` // defaults true
     // Parent is the immediate parent in the object-type tree. Omitted or empty
-    // means the reserved root. Naming a type the project has not installed
-    // projects its catalogue ancestor chain (reported as ProjectedAncestors).
+    // puts the type at the top level under the implicit reserved root Thing.
+    // Naming a type the project has not installed projects its catalogue
+    // ancestor chain (reported as ProjectedAncestors).
     Parent           *string         `json:"parent,omitempty"`
 }
 

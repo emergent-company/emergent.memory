@@ -115,7 +115,7 @@ func TestRefuseInvalidTypeDeclarationsRefusesPaddedNames(t *testing.T) {
 
 // TestValidateCreateTypeNameRefusesReservedRoot is #1555: the create-time rule is
 // the shared spelling rule plus a refusal of the reserved root. The root is
-// implicit and declares nothing (design D3), so a create naming it would write a
+// implicit and cannot be created (design D3), so a create naming it would write a
 // root row the compiled types, the extraction allowlist and the Schema page would
 // present as an installed type — the state #1510/#1515 removed from the catalogue
 // path and #1528 refused on the pack path. Keep ValidateTypeName permissive:
@@ -135,7 +135,7 @@ func TestValidateCreateTypeNameRefusesReservedRoot(t *testing.T) {
 			t.Errorf("ValidateCreateTypeName(%q) = nil, want the reserved-root refusal", name)
 			continue
 		}
-		for _, want := range []string{"reserved root", "implicit", "declares nothing", name} {
+		for _, want := range []string{"reserved root", "implicit", "cannot be created", name} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("ValidateCreateTypeName(%q) refusal %q does not mention %q", name, err, want)
 			}

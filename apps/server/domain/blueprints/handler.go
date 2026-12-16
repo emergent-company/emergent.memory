@@ -433,7 +433,7 @@ func (h *Handler) ApplyBlueprint(c *echo.Context) error {
 
 // InstallCatalog handles POST /api/blueprints/catalog/install.
 // @Summary      Install catalog types into the project
-// @Description  Projects the bundled schema.org taxonomy catalog onto the caller's project: materializes only the requested types plus relationships whose BOTH endpoints are installed. Re-running with more types reconciles and activates previously deferred relationships. A requested type whose name another pack already provides is refused (400) unless it is listed in "extend", because a project resolves one type per name from the newest install: installing it replaces that pack's definition with the catalog's and moves the type to the catalog pack. A requested name that is the reserved root Thing is refused wherever it appears in the list, alone or beside other types, because the root is implicit and declares nothing. The response's "projectedTypes" names the ancestors the ancestor closure newly wrote a row for so a requested type's declared parent resolves — types the caller did not ask for; "types" reports only what the install holds by request.
+// @Description  Projects the bundled schema.org taxonomy catalog onto the caller's project: materializes only the requested types plus relationships whose BOTH endpoints are installed. Re-running with more types reconciles and activates previously deferred relationships. A requested type whose name another pack already provides is refused (400) unless it is listed in "extend", because a project resolves one type per name from the newest install: installing it replaces that pack's definition with the catalog's and moves the type to the catalog pack. A requested name that is the reserved root Thing is refused wherever it appears in the list, alone or beside other types, because the root is implicit and cannot be installed. The response's "projectedTypes" names the ancestors the ancestor closure newly wrote a row for so a requested type's declared parent resolves — types the caller did not ask for; "types" reports only what the install holds by request.
 // @Tags         blueprints
 // @Accept       json
 // @Produce      json
@@ -504,7 +504,17 @@ func (h *Handler) ListCatalog(c *echo.Context) error {
 			filter.Offset = n
 		}
 	}
-	return c.JSON(http.StatusOK, catalog.List(cat, filter))
+	browse := browsableCatalog(cat)
+	if catalog.IsRootTypeName(filter.Parent) {
+		// Filtering by the implicit root selects its direct children (the
+		// top-level types); the response still blanks that parent.
+		browse = browsableCatalogWithRawParents(cat)
+	}
+	res := catalog.List(browse, filter)
+	for i := range res.Types {
+		res.Types[i].Parent = browseParent(res.Types[i].Parent)
+	}
+	return c.JSON(http.StatusOK, res)
 }
 
 // ResolveCatalog handles GET /api/blueprints/catalog/resolve.

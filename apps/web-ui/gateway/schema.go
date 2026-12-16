@@ -95,6 +95,7 @@ func (s *Server) uiSchema(c echo.Context) error {
 		return s.page(c, pageTitle("Schema"), SchemaPage(nil, userFacingError(err)))
 	}
 	visible := &CompiledSchemaTypes{
+		Root:              compiled.Root,
 		ObjectTypes:       visibleCompiledTypes(compiled.ObjectTypes),
 		RelationshipTypes: visibleCompiledTypes(compiled.RelationshipTypes),
 	}
@@ -584,7 +585,7 @@ func (s *Server) uiSchemaObjectTypeEdit(c echo.Context) error {
 	// A declared parent that names the reserved root is rendered as top level:
 	// the root is the tree header, not a pickable parent.
 	view.Parent = found.Parent
-	if view.Parent == rootTypeName(compiled.ObjectTypes) {
+	if view.Parent == compiledRootTypeName(compiled) {
 		view.Parent = ""
 	}
 	if view.Parent != "" && !parentOptionValues(view.ParentOptions, view.Parent) {
@@ -697,6 +698,19 @@ func normalizedDeclaredParent(parent string, types []CompiledType) string {
 		return ""
 	}
 	return parent
+}
+
+// compiledRootTypeName resolves the reserved root's name from the compiled
+// payload: the implicit root descriptor when present, else the data-derived
+// ancestor terminal.
+func compiledRootTypeName(compiled *CompiledSchemaTypes) string {
+	if compiled == nil {
+		return ""
+	}
+	if compiled.Root != nil && compiled.Root.Name != "" {
+		return compiled.Root.Name
+	}
+	return rootTypeName(compiled.ObjectTypes)
 }
 
 // reparentWarningMessage is the non-blocking notice shown after a type is

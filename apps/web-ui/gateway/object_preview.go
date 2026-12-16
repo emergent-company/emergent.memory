@@ -72,8 +72,8 @@ func (s *Server) renderObjectPreview(c echo.Context, id, relID string, boardSurf
 		typeUIByType = objectTypeUIMap(compiled.ObjectTypes)
 		statusControl = objectStatusControlFor(compiled.ObjectTypes, obj.Type)
 		schema = objectPreviewSchema{
-			TypeLabel:   objectPreviewTypeLabel(compiled.ObjectTypes, obj.Type),
-			Properties:  compiledTypePropertyDefs(compiled.ObjectTypes, obj.Type),
+			TypeLabel:   compiledObjectTypeLabel(compiled, obj.Type),
+			Properties:  objectPropertyDefsForCompiled(compiled, obj.Type),
 			HasWorkflow: statusControl.Show,
 		}
 	}

@@ -420,24 +420,36 @@ func sameOptionalString(a, b *string) bool {
 // recorded rather than enforced, so one malformed property cannot delete the
 // entity. Strict writes (API, patch, reclassify) keep rejecting.
 func (s *Service) validateObjectProperties(ctx context.Context, projectID uuid.UUID, objType string, props map[string]any, lenient bool) (map[string]any, error) {
-	if s.schemaProvider == nil {
-		return props, nil
-	}
-	schemas, err := s.schemaProvider.GetProjectSchemas(ctx, projectID.String())
-	if err != nil {
-		s.log.Warn("failed to load schemas, skipping validation",
-			slog.String("project_id", projectID.String()),
-			slog.String("error", err.Error()))
-		return props, nil
-	}
-	if schemas.ObjectSchemas == nil {
-		return props, nil
-	}
-	schema, ok := schemas.ObjectSchemas[objType]
-	if !ok {
-		// Unknown object types are allowed — the schema defines constraints for known
-		// types but does not act as an allowlist.
-		return props, nil
+	var (
+		schema agents.ObjectSchema
+		ok     bool
+	)
+	if IsRootType(objType) {
+		resolved, err := rootObjectSchemaOrError()
+		if err != nil {
+			return nil, err
+		}
+		schema, ok = resolved, true
+	} else {
+		if s.schemaProvider == nil {
+			return props, nil
+		}
+		schemas, err := s.schemaProvider.GetProjectSchemas(ctx, projectID.String())
+		if err != nil {
+			s.log.Warn("failed to load schemas, skipping validation",
+				slog.String("project_id", projectID.String()),
+				slog.String("error", err.Error()))
+			return props, nil
+		}
+		if schemas.ObjectSchemas == nil {
+			return props, nil
+		}
+		schema, ok = schemas.ObjectSchemas[objType]
+		if !ok {
+			// Unknown object types are allowed — the schema defines constraints for known
+			// types but does not act as an allowlist.
+			return props, nil
+		}
 	}
 	start := time.Now()
 	if lenient {
@@ -449,7 +461,17 @@ func (s *Service) validateObjectProperties(ctx context.Context, projectID uuid.U
 			seeded[k] = v
 		}
 		applySchemaDefaults(seeded, schema)
-		validated, violations := validatePropertiesLenient(seeded, schema)
+		var (
+			validated  map[string]any
+			violations []string
+		)
+		if IsRootType(objType) {
+			// The root's extraction fallback must not lose a malformed core
+			// value: keep it top-level and record the violation.
+			validated, violations = validatePropertiesLenientPreserving(seeded, schema)
+		} else {
+			validated, violations = validatePropertiesLenient(seeded, schema)
+		}
 		if len(violations) > 0 {
 			validated[SchemaViolationsProperty] = violations
 			s.log.Warn("property schema violations recorded, object kept",
@@ -1365,6 +1387,12 @@ func (s *Service) GetByIDIncludingDeleted(ctx context.Context, projectID, id uui
 }
 
 // Create creates a new graph object.
+// SpecialiseObjectRequest is the request body for the specialise endpoint: the
+// installed concrete type a Thing object should become.
+type SpecialiseObjectRequest struct {
+	Type string `json:"type"`
+}
+
 // ValidateObjectRequest is the request body for the validate endpoint.
 type ValidateObjectRequest struct {
 	Type       string         `json:"type"`
@@ -1381,25 +1409,37 @@ type ValidateObjectResponse struct {
 // ValidateObject checks whether the given type and properties would pass schema
 // validation without creating any object. Returns coerced properties on success.
 func (s *Service) ValidateObject(ctx context.Context, projectID uuid.UUID, req *ValidateObjectRequest) (*ValidateObjectResponse, error) {
-	if s.schemaProvider == nil {
-		return &ValidateObjectResponse{Valid: true, CoercedProperties: req.Properties}, nil
-	}
+	var (
+		schema agents.ObjectSchema
+		ok     bool
+	)
+	if IsRootType(req.Type) {
+		resolved, err := rootObjectSchemaOrError()
+		if err != nil {
+			return nil, err
+		}
+		schema, ok = resolved, true
+	} else {
+		if s.schemaProvider == nil {
+			return &ValidateObjectResponse{Valid: true, CoercedProperties: req.Properties}, nil
+		}
 
-	schemas, err := s.schemaProvider.GetProjectSchemas(ctx, projectID.String())
-	if err != nil {
-		return nil, apperror.ErrInternal.WithMessage("failed to load schemas")
-	}
+		schemas, err := s.schemaProvider.GetProjectSchemas(ctx, projectID.String())
+		if err != nil {
+			return nil, apperror.ErrInternal.WithMessage("failed to load schemas")
+		}
 
-	// No schemas installed — everything is valid
-	if schemas == nil || schemas.ObjectSchemas == nil {
-		return &ValidateObjectResponse{Valid: true, CoercedProperties: req.Properties}, nil
-	}
+		// No schemas installed — everything is valid
+		if schemas == nil || schemas.ObjectSchemas == nil {
+			return &ValidateObjectResponse{Valid: true, CoercedProperties: req.Properties}, nil
+		}
 
-	schema, ok := schemas.ObjectSchemas[req.Type]
-	if !ok {
-		// Unknown object types are allowed — the schema defines constraints
-		// for known types but does not act as an allowlist.
-		return &ValidateObjectResponse{Valid: true, CoercedProperties: req.Properties}, nil
+		schema, ok = schemas.ObjectSchemas[req.Type]
+		if !ok {
+			// Unknown object types are allowed — the schema defines constraints
+			// for known types but does not act as an allowlist.
+			return &ValidateObjectResponse{Valid: true, CoercedProperties: req.Properties}, nil
+		}
 	}
 
 	coerced, err := validateProperties(req.Properties, schema)
@@ -1443,6 +1483,7 @@ func (s *Service) Create(ctx context.Context, projectID uuid.UUID, req *CreateGr
 	stamp := writeStampFromContext(ctx, actorID)
 	actorType, actorID := stamp.ActorType, stamp.ActorID
 
+	req.Type = canonicalTypeName(req.Type)
 	workCfg, err := s.objectTypeWorkConfig(ctx, projectID, req.Type)
 	if err != nil {
 		return nil, apperror.ErrInternal.WithMessage("failed to load schemas")
@@ -1612,6 +1653,7 @@ type upsertIdentity struct {
 // upsertObject is the shared body of the upserts. The identity decides which
 // existing HEAD is updated and which advisory lock serializes the write.
 func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *CreateGraphObjectRequest, actorID *uuid.UUID, ident upsertIdentity) (*GraphObjectResponse, bool, error) {
+	req.Type = canonicalTypeName(req.Type)
 	// Validate properties against schema
 	validatedProps, err := s.validateObjectProperties(ctx, projectID, req.Type, req.Properties, req.LenientProperties)
 	if err != nil {
@@ -2035,35 +2077,55 @@ func (s *Service) Patch(ctx context.Context, projectID, id uuid.UUID, req *Patch
 	// We only check the keys being added/changed by this patch — not the full merged set —
 	// so that objects created under an older schema version (with now-removed properties) can
 	// still be patched on unrelated fields. Required-field enforcement is intentionally skipped
-	// here; it applies at Create time, not on subsequent patches.
-	if schemas != nil {
-		if schema, ok := schemas.ObjectSchemas[current.Type]; ok {
-			start := time.Now()
-			// Build a delta of only the keys actually being set (non-nil patch entries).
-			// Nil-valued entries mean "delete this property" and need no validation.
-			patchDelta := make(map[string]any)
-			for k, v := range req.Properties {
-				if v != nil {
-					patchDelta[k] = v
-				}
-			}
-			validatedDelta, err := validatePatchProperties(patchDelta, schema)
-			duration := time.Since(start)
-
-			if err != nil {
-				s.incrementValidationError(duration)
-				return nil, apperror.ErrBadRequest.WithMessage("property validation failed: " + err.Error())
-			}
-			s.incrementValidationSuccess(duration)
-			// Merge coerced delta values back into newProps.
-			for k, v := range validatedDelta {
-				newProps[k] = v
-			}
-			// Normalise the merged map, not just the delta: a patch that touches
-			// an unrelated field must still converge inherited legacy date
-			// values to YYYY-MM-DD (issue #402).
-			newProps = normaliseDateProperties(newProps, schema)
+	// here; it applies at Create time, not on subsequent patches. The reserved root is the
+	// exception for its required name: a patch may not clear it.
+	var (
+		patchSchema agents.ObjectSchema
+		hasSchema   bool
+	)
+	if IsRootType(current.Type) {
+		resolved, err := rootObjectSchemaOrError()
+		if err != nil {
+			return nil, err
 		}
+		patchSchema, hasSchema = resolved, true
+		if raw, touched := req.Properties["name"]; touched {
+			if raw == nil {
+				return nil, badRequest("property validation failed: missing required field: name")
+			}
+			if str, ok := raw.(string); ok && strings.TrimSpace(str) == "" {
+				return nil, badRequest("property validation failed: missing required field: name")
+			}
+		}
+	} else if schemas != nil {
+		patchSchema, hasSchema = schemas.ObjectSchemas[current.Type]
+	}
+	if hasSchema {
+		start := time.Now()
+		// Build a delta of only the keys actually being set (non-nil patch entries).
+		// Nil-valued entries mean "delete this property" and need no validation.
+		patchDelta := make(map[string]any)
+		for k, v := range req.Properties {
+			if v != nil {
+				patchDelta[k] = v
+			}
+		}
+		validatedDelta, err := validatePatchProperties(patchDelta, patchSchema)
+		duration := time.Since(start)
+
+		if err != nil {
+			s.incrementValidationError(duration)
+			return nil, apperror.ErrBadRequest.WithMessage("property validation failed: " + err.Error())
+		}
+		s.incrementValidationSuccess(duration)
+		// Merge coerced delta values back into newProps.
+		for k, v := range validatedDelta {
+			newProps[k] = v
+		}
+		// Normalise the merged map, not just the delta: a patch that touches
+		// an unrelated field must still converge inherited legacy date
+		// values to YYYY-MM-DD (issue #402).
+		newProps = normaliseDateProperties(newProps, patchSchema)
 	}
 
 	// Handle labels
@@ -7810,24 +7872,25 @@ func (s *Service) CreateSubgraph(ctx context.Context, projectID uuid.UUID, req *
 		}
 
 		// Validate properties against schema
+		typeName := canonicalTypeName(objReq.Type)
 		validatedProps := objReq.Properties
 		schemaVersion := ""
 		var workCfg *agents.ObjectTypeWorkConfig
-		if schemas != nil {
-			if schema, ok := schemas.ObjectSchemas[objReq.Type]; ok {
-				schemaVersion = schema.Version
+		if schema, ok := objectSchema(schemas, typeName); ok {
+			schemaVersion = schema.Version
+			if !IsRootType(typeName) {
 				workCfg = &schema.ObjectTypeWorkConfig
-				start := time.Now()
-				validated, err := validateProperties(objReq.Properties, schema)
-				duration := time.Since(start)
-
-				if err != nil {
-					s.incrementValidationError(duration)
-					return nil, apperror.ErrBadRequest.WithMessage(fmt.Sprintf("objects[%d] (%s): property validation failed: %s", i, objReq.Ref, err.Error()))
-				}
-				s.incrementValidationSuccess(duration)
-				validatedProps = validated
 			}
+			start := time.Now()
+			validated, err := validateProperties(objReq.Properties, schema)
+			duration := time.Since(start)
+
+			if err != nil {
+				s.incrementValidationError(duration)
+				return nil, apperror.ErrBadRequest.WithMessage(fmt.Sprintf("objects[%d] (%s): property validation failed: %s", i, objReq.Ref, err.Error()))
+			}
+			s.incrementValidationSuccess(duration)
+			validatedProps = validated
 		}
 
 		// A board-enabled type gets its resolved entry status when the batch
@@ -7836,7 +7899,7 @@ func (s *Service) CreateSubgraph(ctx context.Context, projectID uuid.UUID, req *
 		obj := &GraphObject{
 			ProjectID:  projectID,
 			BranchID:   objReq.BranchID,
-			Type:       objReq.Type,
+			Type:       typeName,
 			Name:       resolveObjectName(objReq.Name),
 			Key:        objReq.Key,
 			Status:     statusForWrite(validatedProps, createStatus),

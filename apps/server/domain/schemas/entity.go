@@ -270,8 +270,29 @@ type ProjectMemorySchema struct {
 
 // CompiledTypesResponse contains the compiled object and relationship types for a project
 type CompiledTypesResponse struct {
+	// Root is the implicit reserved root's catalogue definition. Thing is not a
+	// project-installed type and is never listed in ObjectTypes, but its
+	// schemaless core (required "name", optional description/url/same_as/
+	// identifier) is what an explicit or fallback Thing object validates against
+	// and what the Schema page renders as the visible tree root. It is carried
+	// separately so every reader can show and validate the root without treating
+	// it as an installed type.
+	Root              *RootTypeSchema          `json:"root,omitempty"`
 	ObjectTypes       []ObjectTypeSchema       `json:"objectTypes"`
 	RelationshipTypes []RelationshipTypeSchema `json:"relationshipTypes"`
+}
+
+// RootTypeSchema is the reserved root's catalogue definition as the compiled
+// view exposes it: the validated core properties every Thing (and every type
+// descending from it) declares, while arbitrary extra top-level properties
+// remain allowed.
+type RootTypeSchema struct {
+	Name        string          `json:"name"`
+	Label       string          `json:"label,omitempty"`
+	Description string          `json:"description,omitempty"`
+	Properties  json.RawMessage `json:"properties,omitempty"`
+	Required    []string        `json:"required,omitempty"`
+	UI          json.RawMessage `json:"ui,omitempty"`
 }
 
 // ObjectTypeSchema represents an object type definition

@@ -777,7 +777,7 @@ func (s *Server) loadObjectDetailShell(ctx context.Context, id, from string, sur
 	if compiled != nil {
 		typeUIByType = objectTypeUIMap(compiled.ObjectTypes)
 		statusControl = objectStatusControlFor(compiled.ObjectTypes, obj.Type)
-		typeLabel = objectPreviewTypeLabel(compiled.ObjectTypes, obj.Type)
+		typeLabel = compiledObjectTypeLabel(compiled, obj.Type)
 	} else {
 		// The schema could not be loaded, so we cannot tell whether the type
 		// declares a workflow; keep the stored status visible as the header
@@ -884,7 +884,14 @@ func (s *Server) uiObject(c echo.Context) error {
 
 	var propDefs []objectPropertyDef
 	if data.Compiled != nil {
-		propDefs = compiledTypePropertyDefs(data.Compiled.ObjectTypes, obj.Type)
+		propDefs = objectPropertyDefsForCompiled(data.Compiled, obj.Type)
+	}
+	if isRootObjectType(data.Compiled, obj.Type) {
+		data.IsRoot = true
+		data.FreeProps = true
+		if data.Compiled != nil {
+			data.SpecialisableTypes = specialisableObjectTypes(data.Compiled)
+		}
 	}
 
 	// A type that declares a ui.view renders its relationship groups on the
@@ -1569,6 +1576,18 @@ func (s *Server) uiObjectUpdate(c echo.Context) error {
 		}
 		props[name] = parsed
 	}
+	if key := strings.TrimSpace(c.FormValue("new_prop_key")); key != "" {
+		if strings.HasPrefix(key, "_") {
+			return redirectWithError(c, "/objects/"+url.PathEscape(id), fmt.Errorf("property names cannot start with an underscore"))
+		}
+		if raw := c.FormValue("new_prop_value"); raw != "" {
+			parsed := parseFormJSON(raw)
+			if parsed == nil {
+				return redirectWithError(c, "/objects/"+url.PathEscape(id), fmt.Errorf("%s: null is not a value — enter a value or leave the field empty", key))
+			}
+			props[key] = parsed
+		}
+	}
 	if len(props) > 0 {
 		req.Properties = props
 	}
@@ -1583,6 +1602,45 @@ func (s *Server) uiObjectUpdate(c echo.Context) error {
 	// canonical id, so stale links still land on the head version) and carry
 	// ?updated=1 so the detail page flashes a success toast.
 	return c.Redirect(http.StatusSeeOther, "/objects/"+url.PathEscape(updated.ID)+"?updated=1")
+}
+
+// uiObjectSpecialise retypes a general Thing object into an installed concrete
+// type, carrying its properties over and redirecting to the new version.
+func (s *Server) uiObjectSpecialise(c echo.Context) error {
+	ctx := c.Request().Context()
+	id := c.Param("id")
+	path := "/objects/" + url.PathEscape(id)
+	target := strings.TrimSpace(c.FormValue("type"))
+	if target == "" {
+		return redirectWithError(c, path, fmt.Errorf("choose a type to specialise into"))
+	}
+	updated, err := s.memory.SpecialiseObject(ctx, id, target)
+	if err != nil {
+		captureError(err)
+		return redirectWithError(c, path, err)
+	}
+	targetID := updated.ID
+	if targetID == "" {
+		targetID = id
+	}
+	return c.Redirect(http.StatusSeeOther, "/objects/"+url.PathEscape(targetID)+"?updated=1")
+}
+
+// specialisableObjectTypes lists the installed concrete types a Thing can be
+// specialised into: visible object types minus projected (ancestor-only, not
+// installed) rows and the root itself.
+func specialisableObjectTypes(compiled *CompiledSchemaTypes) []CompiledType {
+	if compiled == nil {
+		return nil
+	}
+	var out []CompiledType
+	for _, t := range visibleCompiledTypes(compiled.ObjectTypes) {
+		if t.Name == "" || t.Projected || isRootObjectType(compiled, t.Name) {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 // uiObjectRelationshipCreate creates a relationship from the Relationships
@@ -1638,7 +1696,10 @@ type objectCreateForm struct {
 	Name   string
 	Status string
 	Labels []string
-	Props  map[string][]string // prop name -> raw submitted values (indexed for multi-value TagLists)
+	// FreeProps renders the add-property pair for a root (general) object: any
+	// additional top-level property is accepted alongside the validated core.
+	FreeProps bool
+	Props     map[string][]string // prop name -> raw submitted values (indexed for multi-value TagLists)
 	// JSONProps marks the properties the form submitted as one JSON document
 	// (the jsonTextarea widget) rather than as chips or a scalar, so a rejected
 	// save re-renders the same editor with the same text.
@@ -1654,6 +1715,69 @@ func knownObjectType(objectTypes []CompiledType, name string) bool {
 		}
 	}
 	return false
+}
+
+// objectPickerTypes builds the create-form type choices: the visible compiled
+// object types plus the implicit root descriptor as "Thing — general object".
+// The root is never in compiled.ObjectTypes (it is not an installed type), so
+// the synthetic row is what lets a user explicitly create a Thing.
+func objectPickerTypes(compiled *CompiledSchemaTypes) []CompiledType {
+	if compiled == nil {
+		return nil
+	}
+	out := visibleCompiledTypes(compiled.ObjectTypes)
+	if compiled.Root == nil || compiled.Root.Name == "" {
+		return out
+	}
+	for _, t := range out {
+		if t.Name == compiled.Root.Name {
+			return out
+		}
+	}
+	root := *compiled.Root
+	label := root.Name
+	if root.Label != "" && root.Label != root.Name {
+		label = root.Label + " (" + root.Name + ")"
+	}
+	root.Label = label + " — general object"
+	return append([]CompiledType{root}, out...)
+}
+
+// isRootObjectType reports whether typeName names the implicit reserved root in
+// the compiled payload.
+func isRootObjectType(compiled *CompiledSchemaTypes, typeName string) bool {
+	return compiled != nil && compiled.Root != nil && compiled.Root.Name != "" && typeName == compiled.Root.Name
+}
+
+// compiledObjectTypeLabel resolves a type display label including the implicit
+// root descriptor, which is absent from compiled.ObjectTypes.
+func compiledObjectTypeLabel(compiled *CompiledSchemaTypes, typeName string) string {
+	if compiled != nil && compiled.Root != nil && typeName == compiled.Root.Name {
+		if compiled.Root.Label != "" {
+			return compiled.Root.Label
+		}
+		return compiled.Root.Name
+	}
+	if compiled == nil {
+		return typeName
+	}
+	return objectPreviewTypeLabel(compiled.ObjectTypes, typeName)
+}
+
+// objectPropertyDefsForCompiled is compiledTypePropertyDefs extended to the
+// implicit root: a Thing's core properties come from the root descriptor, not
+// from compiled.ObjectTypes (which never contains the root).
+func objectPropertyDefsForCompiled(compiled *CompiledSchemaTypes, typeName string) []objectPropertyDef {
+	if compiled == nil {
+		return nil
+	}
+	if compiled.Root != nil && typeName == compiled.Root.Name {
+		if len(compiled.Root.ResolvedProperties) > 0 {
+			return propertyDefsFromSchema(compiled.Root.ResolvedProperties)
+		}
+		return propertyDefsFromSchema(compiled.Root.Properties)
+	}
+	return compiledTypePropertyDefs(compiled.ObjectTypes, typeName)
 }
 
 // objectTypeDisplayName renders a compiled object type's option label,
@@ -2067,13 +2191,11 @@ func (s *Server) uiObjectNew(c echo.Context) error {
 	if err != nil {
 		return s.page(c, pageTitle("New object"), ObjectCreatePage(nil, nil, objectCreateForm{}, nil, userFacingError(err), nil))
 	}
-	var objectTypes []CompiledType
-	if compiled != nil {
-		objectTypes = visibleCompiledTypes(compiled.ObjectTypes)
-	}
+	objectTypes := objectPickerTypes(compiled)
 	selectedType := c.QueryParam("type")
 	propDefs := effectiveTypePropertyDefs(objectTypes, selectedType)
-	return s.page(c, pageTitle("New object"), ObjectCreatePage(objectTypes, propDefs, objectCreateForm{Type: selectedType}, s.objectLabelSuggestions(ctx), nil, objectStatusControlFor(objectTypes, selectedType)))
+	form := objectCreateForm{Type: selectedType, FreeProps: isRootObjectType(compiled, selectedType)}
+	return s.page(c, pageTitle("New object"), ObjectCreatePage(objectTypes, propDefs, form, s.objectLabelSuggestions(ctx), nil, objectStatusControlFor(objectTypes, selectedType)))
 }
 
 // uiObjectCreate creates an object from the create form and redirects to the
@@ -2130,14 +2252,13 @@ func (s *Server) uiObjectCreate(c echo.Context) error {
 	if cerr != nil {
 		captureError(cerr)
 	}
-	var objectTypes []CompiledType
-	if compiled != nil {
-		objectTypes = visibleCompiledTypes(compiled.ObjectTypes)
-	}
+	objectTypes := objectPickerTypes(compiled)
 	suggestions := s.objectLabelSuggestions(ctx)
+	form.FreeProps = isRootObjectType(compiled, form.Type)
 
 	render := func(errMsg string) error {
 		form.Error = errMsg
+		form.FreeProps = isRootObjectType(compiled, form.Type)
 		return s.page(c, pageTitle("New object"), ObjectCreatePage(objectTypes, effectiveTypePropertyDefs(objectTypes, form.Type), form, suggestions, nil, objectStatusControlFor(objectTypes, form.Type)))
 	}
 
@@ -2146,6 +2267,20 @@ func (s *Server) uiObjectCreate(c echo.Context) error {
 	}
 	if !knownObjectType(objectTypes, form.Type) {
 		return render("Unknown object type.")
+	}
+	// A general object may carry arbitrary additional top-level properties.
+	// The create form offers one key/value pair for adding one beyond the core.
+	if key := strings.TrimSpace(c.FormValue("new_prop_key")); key != "" {
+		if strings.HasPrefix(key, "_") {
+			return render("Property names cannot start with an underscore.")
+		}
+		if raw := c.FormValue("new_prop_value"); raw != "" {
+			parsed := parseFormJSON(raw)
+			if parsed == nil {
+				return render(key + ": null is not a value — enter a value or leave the field empty")
+			}
+			form.Props[key] = []string{raw}
+		}
 	}
 
 	req := &CreateObjectRequest{Type: form.Type}
@@ -3030,6 +3165,77 @@ func objectSourceDocumentLabel(src objectSource) string {
 		return src.DocumentName
 	}
 	return shortID(src.DocumentID)
+}
+
+// objectLegacyReview reads the provenance/review metadata a Thing created by
+// the extraction fallback stores under `_unclassified`. Only metadata is
+// surfaced (proposed type, reason, job/document ids); legacy proposed
+// properties are folded into the object on specialisation, so they are counted
+// rather than shown as editable fields.
+type objectLegacyReview struct {
+	Present            bool
+	ProposedType       string
+	Reason             string
+	JobID              string
+	DocumentID         string
+	LegacyPropertyKeys int
+}
+
+func objectLegacyReviewOf(o GraphObject) objectLegacyReview {
+	raw, ok := o.Properties["_unclassified"].(map[string]any)
+	if !ok {
+		return objectLegacyReview{}
+	}
+	out := objectLegacyReview{Present: true}
+	out.ProposedType = strAny(raw["proposed_type"])
+	out.Reason = strAny(raw["reason"])
+	out.JobID = strAny(raw["job_id"])
+	out.DocumentID = strAny(raw["document_id"])
+	if props, ok := raw["proposed_properties"].(map[string]any); ok {
+		out.LegacyPropertyKeys = len(props)
+	}
+	return out
+}
+
+// objectSchemaViolationsOf reads the lenient-validation violations recorded on
+// a Thing created by the extraction fallback, as human-readable lines.
+func objectSchemaViolationsOf(o GraphObject) []string {
+	raw, ok := o.Properties["_schema_violations"]
+	if !ok || raw == nil {
+		return nil
+	}
+	var out []string
+	appendString := func(v any) {
+		if s := strings.TrimSpace(strAny(v)); s != "" {
+			out = append(out, s)
+		}
+	}
+	switch vals := raw.(type) {
+	case []any:
+		for _, v := range vals {
+			switch item := v.(type) {
+			case string:
+				appendString(item)
+			case map[string]any:
+				if msg := strAny(item["message"]); msg != "" {
+					appendString(msg)
+				} else if field := strAny(item["field"]); field != "" {
+					appendString(field + " is invalid")
+				} else if raw, ok := item["violation"]; ok {
+					appendString(raw)
+				}
+			default:
+				appendString(v)
+			}
+		}
+	case []string:
+		for _, v := range vals {
+			appendString(v)
+		}
+	default:
+		appendString(raw)
+	}
+	return out
 }
 
 // propertyKV is one key/value pair of an object's properties for display.

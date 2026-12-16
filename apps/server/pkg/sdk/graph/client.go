@@ -227,6 +227,12 @@ type CreateObjectRequest struct {
 	BranchID   *string        `json:"branch_id,omitempty"`
 }
 
+// SpecialiseObjectRequest is the request body for specialising a Thing
+// general object into an installed concrete object type.
+type SpecialiseObjectRequest struct {
+	Type string `json:"type"`
+}
+
 // UpdateObjectRequest is the request body for patching a graph object.
 type UpdateObjectRequest struct {
 	Name          *string        `json:"name,omitempty"`
@@ -1217,6 +1223,33 @@ func (c *Client) DeleteObject(ctx context.Context, id string, branchID *string) 
 func (c *Client) RestoreObject(ctx context.Context, id string) (*GraphObject, error) {
 	var result GraphObject
 	req, err := c.prepareRequest(ctx, "POST", c.base+"/api/graph/objects/"+url.PathEscape(id)+"/restore", nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.doJSON(req, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// SpecialiseObject moves a Thing general object to an installed concrete
+// object type. It writes a new object version (the returned ID replaces the old
+// one; CanonicalID remains stable) and validates the carried properties against
+// the target type's effective schema.
+func (c *Client) SpecialiseObject(ctx context.Context, id, targetType string) (*GraphObject, error) {
+	var result GraphObject
+	req := &SpecialiseObjectRequest{Type: targetType}
+	if err := c.postJSON(ctx, c.base+"/api/graph/objects/"+url.PathEscape(id)+"/specialise", req, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// ReclassifyObject moves a Thing general object to the type recorded in its
+// legacy `_unclassified` marker. Writes a new object version.
+func (c *Client) ReclassifyObject(ctx context.Context, id string) (*GraphObject, error) {
+	var result GraphObject
+	req, err := c.prepareRequest(ctx, "POST", c.base+"/api/graph/objects/"+url.PathEscape(id)+"/reclassify", nil)
 	if err != nil {
 		return nil, err
 	}
