@@ -28,7 +28,7 @@ struct StreamingReplyTests {
     /// Half a reply is not copyable: the action row and Sources are drawn once
     /// the text has finished. The caret is inside the renderer, which stays.
     @Test func aStreamingReplyOffersNoCopyOrSources() {
-        let live = ChatMessageBubble(message: reply, isStreaming: true).composition()
+        let live = MessageBubbleView(message: reply, isStreaming: true).composition()
 
         #expect(!live.contains("CopyButton"), "copy offered mid-reply: \(live.leaves)")
         #expect(!live.contains("SourcesFooter"), "sources offered mid-reply: \(live.leaves)")
@@ -39,7 +39,7 @@ struct StreamingReplyTests {
     /// opt-in and an ended turn is unchanged (`TurnStructureTests` pins the
     /// one-copy guarantee on top of this).
     @Test func aFinishedReplyKeepsItsChrome() {
-        let ended = ChatMessageBubble(message: reply).composition()
+        let ended = MessageBubbleView(message: reply).composition()
 
         #expect(ended.contains("CopyButton"))
         #expect(ended.contains("SourcesFooter"))

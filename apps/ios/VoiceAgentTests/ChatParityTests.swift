@@ -380,8 +380,8 @@ struct ToolCallComponentTests {
         let ok = ToolCallInfo(id: "t1", name: "web_search", arguments: #"{"q":"x"}"#, result: "3 hits", isError: false)
         let failed = ToolCallInfo(id: "t2", name: "delete_file", arguments: #"{"p":"/x"}"#, result: "permission denied", isError: true)
 
-        _ = ToolCallRow(tool: ok)
-        _ = ToolCallRow(tool: failed)
+        _ = ToolCallView(tool: ok)
+        _ = ToolCallView(tool: failed)
         _ = LiveToolChip(tool: ToolCallInfo(id: "t3", name: "running_tool", arguments: "{}", result: nil, isError: false, isRunning: true))
         _ = ToolCallsCard(tools: [ok, failed], isError: true)
 

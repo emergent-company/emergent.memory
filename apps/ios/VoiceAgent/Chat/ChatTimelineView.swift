@@ -121,13 +121,13 @@ struct ChatTimelineView: View {
     ) -> some View {
         switch item.kind {
         case let .userMessage(text):
-            ChatMessageBubble(message: ChatMessage(
+            MessageBubbleView(message: ChatMessage(
                 id: item.id,
                 role: .user,
                 text: text
             ))
         case let .assistantText(markdown, citations):
-            ChatMessageBubble(message: ChatMessage(
+            MessageBubbleView(message: ChatMessage(
                 id: item.id,
                 role: .assistant,
                 text: markdown,
@@ -174,7 +174,7 @@ struct ChatTimelineView: View {
 
     private func surfaceCards(_ surface: ChatUISurface) -> some View {
         ForEach(surface.components) { component in
-            A2UIComponentCard(
+            A2UICardView(
                 component: component,
                 submittedResponse: surface.submittedActions[component.id]
             ) { action in

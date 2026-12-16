@@ -6,7 +6,7 @@ import Testing
 /// Once SwiftUI has resolved `@Environment(\.accessibilityReduceMotion)`, a
 /// hosted view exposes neither the animation nor the transition it applied, so
 /// the decision lives in `ConnectMotion` where it can be asserted directly.
-/// What these tests cannot prove is that the call sites in `StartView` /
+/// What these tests cannot prove is that the call sites in `StartPaneView` /
 /// `ConnectCTA` keep consulting it — that stays code review.
 struct ConnectMotionTests {
     @Test(arguments: [true, false])

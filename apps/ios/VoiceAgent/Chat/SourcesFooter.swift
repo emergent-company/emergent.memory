@@ -89,7 +89,7 @@ enum SourcesCountLabel {
 /// button opening its card; one that does not is shown, inert.
 ///
 /// Shared by the reply footer and the A2UI `sources` card
-/// (``A2UIComponentCard``), so the two "sources" a screen can carry read the
+/// (``A2UICardView``), so the two "sources" a screen can carry read the
 /// same whichever host drew them.
 struct SourceRow: View {
     let citation: ChatCitation

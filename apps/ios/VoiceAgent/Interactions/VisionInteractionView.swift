@@ -36,7 +36,7 @@ import SwiftUI
                         keyboardFocus = true
                     })
                     SubagentTrackView()
-                    ChatInputView(keyboardFocus: _keyboardFocus, text: $messageText)
+                    ComposerView(keyboardFocus: _keyboardFocus, text: $messageText)
                 }
             }
             .frame(width: 125 * .grid)

@@ -34,7 +34,7 @@ struct AllAgentsChatsView: View {
     // MARK: - Header + filter
 
     private var header: some View {
-        ScreenHeader(
+        ScreenHeaderView(
             title: Text("chats.title"),
             subtitle: Text("chats.allAgents.subtitle \(sessionCount)")
         ) {

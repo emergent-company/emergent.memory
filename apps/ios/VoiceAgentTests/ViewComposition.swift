@@ -84,7 +84,7 @@ extension ViewComposition {
         var nodes = 0
 
         // A container (`VStack`, `ForEach`) carries its children directly; a
-        // leaf view (`ChatMessageBubble`) carries only its inputs, and its
+        // leaf view (`MessageBubbleView`) carries only its inputs, and its
         // composition is `body`. Try the value first, then the body.
         walk(view, into: &names, nodes: &nodes, depth: 0)
         if names.isEmpty, !isErased(type(of: view)) {

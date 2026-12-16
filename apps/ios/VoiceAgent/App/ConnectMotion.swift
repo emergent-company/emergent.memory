@@ -6,7 +6,7 @@ import SwiftUI
 /// SwiftUI has resolved `@Environment(\.accessibilityReduceMotion)`, the
 /// animation/transition a view ends up with cannot be read back from outside,
 /// so a hosted layout test has nothing to inspect. `AccessibilityLayoutTests`
-/// covers these functions; the call sites in `StartView`/`ConnectCTA` are still
+/// covers these functions; the call sites in `StartPaneView`/`ConnectCTA` are still
 /// review-only.
 enum ConnectMotion {
     /// Implicit animation for the connect-flow content swap. `nil` means no
@@ -15,7 +15,7 @@ enum ConnectMotion {
         reduceMotion ? nil : Animation.default
     }
 
-    /// Spinner entrance while connecting: scale + fade normally, fade only when
+    /// SpinnerView entrance while connecting: scale + fade normally, fade only when
     /// Reduce Motion is on.
     static func busySpinnerTransition(reduceMotion: Bool) -> AnyTransition {
         busySpinnerScales(reduceMotion: reduceMotion)

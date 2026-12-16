@@ -6,7 +6,7 @@ import SwiftUI
 /// User turns render as right-aligned bubbles, assistant turns left-aligned,
 /// and `tools_executed` records as expandable tool-call cards (name,
 /// arguments, result, error flag). When the room resolves to a conversation its
-/// plan renders above the timeline as the same ``ChatPlanCard`` the live chat
+/// plan renders above the timeline as the same ``PlanCardView`` the live chat
 /// shows above its composer (`emergent.memory#1739`); a run-backed room has no
 /// conversation, so it draws no plan. A session the API cannot find renders as
 /// an empty timeline rather than an error, and there is no create, edit, or
@@ -16,7 +16,7 @@ struct SessionDetailView: View {
 
     @Environment(\.dismiss) private var dismiss
     @StateObject private var store = SessionDetailStore()
-    /// The recorded session's plan. ``ChatPlanCard`` loads it from the
+    /// The recorded session's plan. ``PlanCardView`` loads it from the
     /// conversation the server reports, and renders nothing while it is empty.
     @State private var plan = ChatPlanStore()
 
@@ -28,18 +28,18 @@ struct SessionDetailView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScreenHeader(
+            ScreenHeaderView(
                 title: Text("sessions.detail.title"),
                 subtitle: Text(room),
                 subtitleFont: MemoryFont.metaMono
             ) {
                 dismiss()
             }
-            ChatPlanCard(store: plan, conversationID: store.conversationID)
+            PlanCardView(store: plan, conversationID: store.conversationID)
             content
         }
         .background(.bg1)
-        // Exactly one back affordance: the ScreenHeader chevron. The system
+        // Exactly one back affordance: the ScreenHeaderView chevron. The system
         // navigation bar and its back button are hidden so a pushed session
         // cannot show two of them.
         #if os(iOS)

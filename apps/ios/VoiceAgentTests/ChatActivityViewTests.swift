@@ -31,7 +31,7 @@ struct ChatActivityViewTests {
     @MainActor
     @Test func planCardConstructs() {
         let store = ChatPlanStore(client: FakeSessionTodoFetcher([.success([])]))
-        _ = ChatPlanCard(store: store, conversationID: "conv-1")
-        _ = ChatPlanCard(store: store, conversationID: nil)
+        _ = PlanCardView(store: store, conversationID: "conv-1")
+        _ = PlanCardView(store: store, conversationID: nil)
     }
 }

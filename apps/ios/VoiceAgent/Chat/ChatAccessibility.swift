@@ -4,7 +4,7 @@
 /// so its selectors must not depend on localized copy or view hierarchy. Each
 /// identifier here is mirrored in `ChatUIIdentifier` on the test side.
 enum ChatAccessibility {
-    /// The composer text field (`ChatInputView`).
+    /// The composer text field (`ComposerView`).
     static let composer = "chat.composer"
     /// The composer's send button.
     static let send = "chat.send"

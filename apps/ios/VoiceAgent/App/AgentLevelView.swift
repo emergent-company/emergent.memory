@@ -39,7 +39,7 @@ struct AgentLevelView: View {
             .toolbarBackground(.bg1, for: .tabBar)
         }
         .toolbar(.hidden, for: .tabBar)
-        // The custom ScreenHeader chevron is this screen's only back
+        // The custom ScreenHeaderView chevron is this screen's only back
         // affordance. Hiding the system navigation bar (and with it the system
         // back button) prevents the push from showing two back buttons.
         #if os(iOS)
@@ -59,7 +59,7 @@ struct AgentLevelView: View {
     /// its own title and actions without stacking a second header under this
     /// one.
     private var header: some View {
-        ScreenHeader(
+        ScreenHeaderView(
             title: Text(agent?.name ?? agentName),
             subtitle: Text(subtitle)
         ) {

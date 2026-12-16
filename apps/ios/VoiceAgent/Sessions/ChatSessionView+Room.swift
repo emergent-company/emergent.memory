@@ -13,7 +13,7 @@ extension ChatSessionView {
                     .background(.bg1)
             }
             VStack(spacing: 0) {
-                VoiceConnectionBar(state: controller.voiceConnection) {
+                VoiceBarView(state: controller.voiceConnection) {
                     await controller.retry()
                 }
                 .padding(.horizontal, 4 * .grid)

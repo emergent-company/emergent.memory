@@ -19,7 +19,7 @@ struct SessionRoute: Hashable {
 /// A row nested under its parent (`subChatIndex`) is the mockup's `.childrow`:
 /// the same mark at the compact 28pt size, the child's numeral in its corner,
 /// and the title a step down from the parent's.
-struct ChatRow: View {
+struct ChatRowView: View {
     let summary: SessionSummary
     /// The agent the conversation belongs to, when the caller could resolve it
     /// from the store. Its identity tile leads the row, as the mockup's `av`

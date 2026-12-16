@@ -39,7 +39,7 @@ struct TurnStructureTests {
     /// An ended assistant turn: the reply, then its footer.
     private var endedTurn: some View {
         VStack(alignment: .leading, spacing: 2 * .grid) {
-            ChatMessageBubble(message: assistantMessage)
+            MessageBubbleView(message: assistantMessage)
             TurnFooterView(run: run)
         }
     }
@@ -66,7 +66,7 @@ struct TurnStructureTests {
     /// The reply's action row is between the reply text and its Sources — the
     /// order #697 gave the web transcript.
     @Test func theReplysActionRowSitsAboveItsSources() {
-        let reply = ChatMessageBubble(message: assistantMessage).composition()
+        let reply = MessageBubbleView(message: assistantMessage).composition()
 
         #expect(reply.contains("CopyButton"))
         #expect(reply.precedes("CopyButton", "SourcesFooter"), "action row must sit above Sources: \(reply.leaves)")
@@ -76,7 +76,7 @@ struct TurnStructureTests {
     /// A person's own bubble has no reply chrome: no action row, no Sources.
     /// Its copy lives on the standard iOS context menu.
     @Test func aUserTurnAddsNoReplyChrome() {
-        let turn = ChatMessageBubble(message: ChatMessage(id: "u1", role: .user, text: "Who owns Acme Ltd?"))
+        let turn = MessageBubbleView(message: ChatMessage(id: "u1", role: .user, text: "Who owns Acme Ltd?"))
             .composition()
 
         #expect(!turn.contains("CopyButton"))

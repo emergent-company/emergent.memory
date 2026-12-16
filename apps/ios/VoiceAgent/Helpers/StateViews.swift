@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Shared centered spinner + caption loading state. Replaces the four
-/// hand-rolled `Spinner`/`Text` loading views across the app.
+/// hand-rolled `SpinnerView`/`Text` loading views across the app.
 struct LoadingStateView: View {
     let title: LocalizedStringKey
     /// Caption font. The picker and session detail use `.footnote`; the object
@@ -19,7 +19,7 @@ struct LoadingStateView: View {
             if !fillsHeight {
                 Spacer()
             }
-            Spinner()
+            SpinnerView()
             Text(title)
                 .font(font)
                 .foregroundStyle(.fg3)

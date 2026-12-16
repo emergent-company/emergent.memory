@@ -6,7 +6,7 @@ import SwiftUI
 /// a hardcoded white, so it stays visible on both light and dark backgrounds.
 /// When the user has Reduce Motion enabled the continuous rotation is replaced
 /// by a static three-quarter arc.
-struct Spinner: View {
+struct SpinnerView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var rotation: Double = 0
@@ -46,5 +46,5 @@ struct Spinner: View {
 }
 
 #Preview {
-    Spinner()
+    SpinnerView()
 }

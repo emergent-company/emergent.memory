@@ -107,8 +107,9 @@ surfaced as a "token fetch" failure with a Retry button.
 - `VoiceAgent/Memory/MemorySessionController.swift` — session lifecycle, failure
   classification, signal handling (ready chime / away / exit keywords /
   agent-left).
-- `VoiceAgent/Memory/MemoryFailureView.swift` — minimal failure + retry UI
-  (a design pass will restyle it; state is a plain enum).
+- `VoiceAgent/App/FailureBannerView.swift` — the app-wide failure presentation
+  (media-error snackbar, connection-failure card, failed-turn card, history
+  error banner; state is a plain `MemoryFailure` enum).
 - `Shared/` — compiled into **both** the app and the share extension: the App
   Group connection mirror, the capture model, the on-disk queue, and the
   remember client. Foundation/ImageIO only, no app types, so it can build in a

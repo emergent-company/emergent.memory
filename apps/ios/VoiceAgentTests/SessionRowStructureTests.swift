@@ -11,7 +11,7 @@ import Testing
 @MainActor
 struct SessionRowStructureTests {
     @Test func rowLeadsWithTheAgentTile() throws {
-        let composition = try ChatRow(
+        let composition = try ChatRowView(
             summary: runningSession(),
             agent: memoryAgent(),
             agentName: "Memory"
@@ -23,19 +23,19 @@ struct SessionRowStructureTests {
     /// A row whose agent record is not in the store falls back to the name
     /// monogram: the leading mark is never lost, it only loses its glyph.
     @Test func rowWithAnUnresolvedAgentDrawsTheMonogram() {
-        let composition = ChatRow(summary: runningSession(), agentName: "Memory").composition()
+        let composition = ChatRowView(summary: runningSession(), agentName: "Memory").composition()
         #expect(composition.contains("AgentAvatar"))
         #expect(!composition.contains("AgentIconTile"))
     }
 
     @Test func rowWithoutAnAgentDrawsNoTile() {
-        let composition = ChatRow(summary: runningSession()).composition()
+        let composition = ChatRowView(summary: runningSession()).composition()
         #expect(!composition.contains("AgentIconTile"))
         #expect(!composition.contains("AgentAvatar"))
     }
 
     @Test func runningSessionDrawsTheBadgeAfterTheTile() throws {
-        let composition = try ChatRow(
+        let composition = try ChatRowView(
             summary: runningSession(),
             agent: memoryAgent(),
             agentName: "Memory"
@@ -47,7 +47,7 @@ struct SessionRowStructureTests {
     /// A done session has no run state, so the row must not leave an empty
     /// badge slot under the preview.
     @Test func doneSessionDrawsNoRunBadge() throws {
-        let composition = try ChatRow(
+        let composition = try ChatRowView(
             summary: doneSession(),
             agent: memoryAgent(),
             agentName: "Memory"
@@ -59,7 +59,7 @@ struct SessionRowStructureTests {
     /// the child's numeral in its corner. Without the badge the child reads as
     /// an unrelated chat.
     @Test func aSubChatRowDrawsTheNumeralBadgeAfterTheTile() throws {
-        let composition = try ChatRow(
+        let composition = try ChatRowView(
             summary: childSession(),
             agent: memoryAgent(),
             agentName: "Memory",
@@ -72,7 +72,7 @@ struct SessionRowStructureTests {
     /// The parent row has no position to draw: its badge slot must stay empty
     /// rather than show a stray "0" or "1".
     @Test func aParentRowDrawsNoNumeralBadge() throws {
-        let composition = try ChatRow(
+        let composition = try ChatRowView(
             summary: runningSession(),
             agent: memoryAgent(),
             agentName: "Memory"
@@ -83,7 +83,7 @@ struct SessionRowStructureTests {
     /// The monogram fallback is the same mark for an unresolved agent, so a
     /// child row that cannot resolve its agent still gets the numeral.
     @Test func aSubChatRowWithAnUnresolvedAgentKeepsTheNumeral() {
-        let composition = ChatRow(
+        let composition = ChatRowView(
             summary: childSession(),
             agentName: "Memory",
             subChatIndex: 1

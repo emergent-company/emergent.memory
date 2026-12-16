@@ -14,7 +14,7 @@ private struct CardDecision {
 ///
 /// The server's `BasicCatalog` (`apps/server/pkg/a2ui/a2ui.go`) is the source of
 /// truth for what a `memory-basic` surface may carry; an id outside this set
-/// falls back to the summary card. The switch in ``A2UIComponentCard/card(for:)``
+/// falls back to the summary card. The switch in ``A2UICardView/card(for:)``
 /// is exhaustive over this enum, so adding a case cannot compile without a card,
 /// and the parity test pins the cases to a checked-in copy of the catalog so a
 /// new server component cannot be silently unrendered (#1706).
@@ -32,7 +32,7 @@ enum A2UICardKind: String, CaseIterable {
 /// Native SwiftUI renderer for a validated A2UI surface: resolves catalog ids
 /// to card views and falls back to a summary card for unknown components.
 /// Renders only the pre-approved catalog — never raw markup or a web view.
-struct A2UIComponentCard: View {
+struct A2UICardView: View {
     let component: ChatUIComponent
     let submittedResponse: ChatUIPropValue?
     let onAction: (ChatUIAction) -> Void
@@ -160,7 +160,7 @@ struct A2UIComponentCard: View {
 
 // MARK: - Cards
 
-extension A2UIComponentCard {
+extension A2UICardView {
     private var proposalCard: some View {
         VStack(alignment: .leading, spacing: 2 * .grid) {
             header(Text("chat.card.proposal"), badge: component.text("kind"))
@@ -306,7 +306,7 @@ extension A2UIComponentCard {
 
 // MARK: - Prop helpers
 
-extension A2UIComponentCard {
+extension A2UICardView {
     private func sectionLabel(_ text: LocalizedStringKey) -> some View {
         Text(text)
             .font(.caption2.weight(.semibold))

@@ -23,7 +23,7 @@ struct ObjectBrowserView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScreenHeader(
+            ScreenHeaderView(
                 title: Text("objects.title"),
                 subtitle: Text(agentName)
             ) {
@@ -35,7 +35,7 @@ struct ObjectBrowserView: View {
         .background(.bg1)
         // The shell hides the navigation bar for its custom chrome; reveal it
         // here so the native search field has a bar to live in. The back
-        // affordance stays the ScreenHeader chevron, so hide the system one.
+        // affordance stays the ScreenHeaderView chevron, so hide the system one.
         #if os(iOS)
             .toolbar(.visible, for: .navigationBar)
             .navigationBarBackButtonHidden(true)
@@ -93,7 +93,7 @@ struct ObjectBrowserView: View {
                     // the same wherever it is reached from.
                     ObjectCardScreen(reference: ObjectReference(ref: object.id))
                 } label: {
-                    ObjectRow(object: object)
+                    ObjectRowView(object: object)
                 }
                 .listRowBackground(Color.clear)
             }
@@ -110,7 +110,7 @@ struct ObjectBrowserView: View {
         HStack {
             Spacer()
             if store.isLoadingMore {
-                Spinner()
+                SpinnerView()
             } else {
                 Button {
                     Task { await store.loadMore(agentID: agentID) }
@@ -151,7 +151,7 @@ struct ObjectBrowserView: View {
 }
 
 /// One object row: title, type/status, and labels.
-private struct ObjectRow: View {
+private struct ObjectRowView: View {
     let object: GraphObject
 
     var body: some View {

@@ -62,7 +62,7 @@ private func chatFailureSnapshot() -> SnapshotEntry {
         colorScheme: .dark,
         build: {
             page {
-                ChatTurnFailureCard(
+                FailureBannerView(
                     failed: HTTPChatTransport.FailedTurn(
                         messageText: "Who owns Acme Ltd?",
                         errorMessage: "The agent stopped before replying — a tool call returned an error."
@@ -137,7 +137,7 @@ private func chatStreamingSnapshot() -> SnapshotEntry {
         build: {
             page {
                 VStack(alignment: .leading, spacing: 3 * .grid) {
-                    ChatMessageBubble(message: ChatMessage(
+                    MessageBubbleView(message: ChatMessage(
                         id: "u1",
                         role: .user,
                         text: "Who owns Acme Ltd?"
@@ -147,7 +147,7 @@ private func chatStreamingSnapshot() -> SnapshotEntry {
                         text: "Looking up the company record and its ownership chain.",
                         isLive: true
                     )
-                    ChatMessageBubble(message: ChatMessage(
+                    MessageBubbleView(message: ChatMessage(
                         id: "a1",
                         role: .assistant,
                         text: "**Acme Ltd** is owned by Dana Reid, who has held it since"
@@ -169,12 +169,12 @@ private func chatInterruptedSnapshot() -> SnapshotEntry {
         build: {
             page {
                 VStack(alignment: .leading, spacing: 3 * .grid) {
-                    ChatMessageBubble(message: ChatMessage(
+                    MessageBubbleView(message: ChatMessage(
                         id: "u1",
                         role: .user,
                         text: "Summarise the board pack."
                     ))
-                    ChatMessageBubble(message: ChatMessage(
+                    MessageBubbleView(message: ChatMessage(
                         id: "a1",
                         role: .assistant,
                         text: "The pack covers three approvals, two of which"
@@ -198,11 +198,11 @@ private func sessionRowsSnapshot() -> SnapshotEntry {
         build: {
             page {
                 VStack(alignment: .leading, spacing: 0) {
-                    ChatRow(summary: liveSessionRow(), agent: memoryAgentFixture(), agentName: "Memory")
+                    ChatRowView(summary: liveSessionRow(), agent: memoryAgentFixture(), agentName: "Memory")
                     Divider().overlay(.separator1)
-                    ChatRow(summary: waitingSessionRow(), agent: memoryAgentFixture(), agentName: "Memory")
+                    ChatRowView(summary: waitingSessionRow(), agent: memoryAgentFixture(), agentName: "Memory")
                     Divider().overlay(.separator1)
-                    ChatRow(summary: doneSessionRow(), agent: memoryAgentFixture(), agentName: "Memory")
+                    ChatRowView(summary: doneSessionRow(), agent: memoryAgentFixture(), agentName: "Memory")
                 }
             }
         }
@@ -221,16 +221,16 @@ private func sessionSubChatRowsSnapshot() -> SnapshotEntry {
         build: {
             page {
                 VStack(alignment: .leading, spacing: 0) {
-                    ChatRow(summary: doneSessionRow(), agent: memoryAgentFixture(), agentName: "Memory")
+                    ChatRowView(summary: doneSessionRow(), agent: memoryAgentFixture(), agentName: "Memory")
                     DisclosureGroup(isExpanded: .constant(true)) {
-                        ChatRow(
+                        ChatRowView(
                             summary: subChatRow(room: "room-child-1", title: "Pull the composer metrics"),
                             agent: memoryAgentFixture(),
                             agentName: "Memory",
                             subChatIndex: 1
                         )
                         .padding(.leading, 3 * .grid)
-                        ChatRow(
+                        ChatRowView(
                             summary: subChatRow(room: "room-child-2", title: "Recheck the schedule"),
                             agent: memoryAgentFixture(),
                             agentName: "Memory",

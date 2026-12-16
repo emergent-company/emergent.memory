@@ -259,7 +259,7 @@ struct ChatActivityStoreTests {
             return
         }
         _ = LiveToolChip(tool: tool)
-        _ = ToolCallRow(tool: tool)
+        _ = ToolCallView(tool: tool)
         #expect(tool.name == "web_search")
         #expect(tool.arguments == #"{"q":"x"}"#)
     }

@@ -7,7 +7,7 @@ import SwiftUI
 /// second level, so the old in-screen picker and the settings/QR top-bar
 /// buttons live in `AppShellView` instead. This screen keeps the connect
 /// affordance, the audio options, and the selected agent's objects entry.
-struct StartView: View {
+struct StartPaneView: View {
     @EnvironmentObject private var controller: MemorySessionController
     @Environment(AgentStore.self) private var agentStore
     /// False when the active project has voice disabled: no call, no audio
@@ -145,13 +145,13 @@ struct StartView: View {
 }
 
 #Preview("Voice on") {
-    StartView()
+    StartPaneView()
         .environmentObject(MemorySessionController(config: MemoryConfig()))
         .environment(AgentStore())
 }
 
 #Preview("Voice off for the project") {
-    StartView()
+    StartPaneView()
         .environmentObject(MemorySessionController(config: MemoryConfig()))
         .environment(AgentStore())
         .environment(\.voiceEnabled, false)

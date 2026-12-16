@@ -71,7 +71,7 @@ struct ChatSessionView: View {
             bottomBar
         }
         .background(.bg1)
-        // The ScreenHeader chevron is the only back affordance; hide the system
+        // The ScreenHeaderView chevron is the only back affordance; hide the system
         // bar so a pushed chat cannot show two.
         #if os(iOS)
             .toolbar(.hidden, for: .navigationBar)
@@ -113,7 +113,7 @@ struct ChatSessionView: View {
     // MARK: - Header
 
     private var header: some View {
-        ScreenHeader(
+        ScreenHeaderView(
             title: headerTitle,
             subtitle: headerSubtitle,
             subtitleFont: headerRunStatus == nil && route.conversationID != nil ? MemoryFont.metaMono : MemoryFont.meta,
@@ -255,7 +255,7 @@ extension ChatSessionView {
                 )
             }
             if activeSession.mode == .voice, case let .failed(failure) = controller.phase {
-                MemoryFailureView(failure: failure) {
+                FailureBannerView(failure: failure) {
                     Task { await controller.retry() }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -270,7 +270,7 @@ extension ChatSessionView {
     private var bottomBar: some View {
         VStack(spacing: 0) {
             // The plan and live subagent runs stay visible across both modes.
-            ChatPlanCard(store: plan, conversationID: openConversationID)
+            PlanCardView(store: plan, conversationID: openConversationID)
             SubagentTrackView()
             // Hang-up belongs to a call: a text session has no room to leave.
             if activeSession.mode == .voice, session.isConnected {
@@ -286,7 +286,7 @@ extension ChatSessionView {
                         .padding(.bottom, 1 * .grid)
                 }
                 if let failed = transport.failedTurn {
-                    ChatTurnFailureCard(failed: failed, onRetry: retryFailedTurn)
+                    FailureBannerView(failed: failed, onRetry: retryFailedTurn)
                         .padding(.horizontal, 4 * .grid)
                         .padding(.bottom, 1 * .grid)
                 } else if let error = transport.errorMessage {
@@ -299,7 +299,7 @@ extension ChatSessionView {
                         .accessibilityIdentifier(ChatAccessibility.interruptedBanner)
                 }
                 if !queue.items.isEmpty {
-                    ChatQueueRowsView(
+                    QueuedMessageView(
                         items: queue.items,
                         isRunning: transport.isStreaming || transport.isRunning,
                         onEdit: editQueuedText,
@@ -307,7 +307,7 @@ extension ChatSessionView {
                         onRemove: removeQueued
                     )
                 }
-                ChatInputView(
+                ComposerView(
                     keyboardFocus: $keyboardFocus,
                     text: $messageText,
                     onSend: { text in
@@ -318,7 +318,7 @@ extension ChatSessionView {
                     // refresh gives the run id and the transport cancels it.
                     // While a run is in flight (own or attached), Return and
                     // Send stage the next message instead of dropping it.
-                    mode: isTextRunActive ? .running : .idle,
+                    mode: isTextRunActive ? .working : .idle,
                     onStop: stopTextTurn
                 )
             }

@@ -6,11 +6,11 @@ import SwiftUI
 
 /// What Return and the send button mean right now.
 ///
-/// `idle`: a send starts a turn. `running`: a turn is in flight, so a send
+/// `idle`: a send starts a turn. `working`: a turn is in flight, so a send
 /// stages the text in the composer queue and the stop button is live.
 enum ChatComposerMode: Equatable {
     case idle
-    case running
+    case working
 }
 
 /// A multiplatform view that shows the chat input text field, the send button
@@ -21,9 +21,9 @@ enum ChatComposerMode: Equatable {
 /// (`session.send`) and the HTTP text transport, which has no room at all.
 /// `onStop` says whether this surface can stop a reply: voice leaves it nil and
 /// the room is interrupted, text passes the transport's run cancel.
-/// `mode` says whether a turn is running, which decides what Return and Send do
-/// — while running they stage the message in the queue instead of dropping it.
-struct ChatInputView: View {
+/// `mode` says whether a turn is working, which decides what Return and Send
+/// do — while working they stage the message in the queue instead of dropping it.
+struct ComposerView: View {
     @EnvironmentObject private var session: Session
     @EnvironmentObject private var controller: MemorySessionController
     @Environment(ChatActivityStore.self) private var store
@@ -90,7 +90,7 @@ struct ChatInputView: View {
                 if showsStopButton {
                     stopButton()
                 }
-                if mode == .running || !showsStopButton {
+                if mode == .working || !showsStopButton {
                     sendButton()
                 }
                 queueShortcut
@@ -270,7 +270,7 @@ struct ChatInputView: View {
     /// Text mode takes the transport's flag; a voice surface has no transport,
     /// so the activity store's reply window is its stop signal.
     private var showsStopButton: Bool {
-        if mode == .running {
+        if mode == .working {
             return true
         }
         return onStop == nil && store.isGeneratingReply
@@ -283,7 +283,7 @@ struct ChatInputView: View {
         let message = text
         text = ""
         sendFeedback += 1
-        if mode == .running {
+        if mode == .working {
             TraceLog.log("text_queued", ["text": message])
             await enqueue(message)
             return
@@ -336,9 +336,9 @@ struct ChatInputView: View {
 }
 
 /// State helpers and dictation wiring live outside the composer's body so the
-/// `ChatInputView` declaration stays under the `type_body_length` budget; they
+/// `ComposerView` declaration stays under the `type_body_length` budget; they
 /// read the composer's private members, which a same-file extension may.
-extension ChatInputView {
+extension ComposerView {
     private var isSendDisabled: Bool {
         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }

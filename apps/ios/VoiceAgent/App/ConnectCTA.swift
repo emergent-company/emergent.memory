@@ -1,9 +1,9 @@
 import LiveKitComponents
 import SwiftUI
 
-/// The connect call-to-action on `StartView`.
+/// The connect call-to-action on `StartPaneView`.
 ///
-/// Extracted from `StartView` so the accessibility sizing added for #1948 can be
+/// Extracted from `StartPaneView` so the accessibility sizing added for #1948 can be
 /// measured by a hosted layout test (`AccessibilityLayoutTests`): the pill keeps
 /// its 58×11-grid footprint at default text sizes, but at accessibility sizes
 /// the width goes flexible and the height becomes a minimum, so a long label
@@ -31,7 +31,7 @@ struct ConnectCTA: View {
             labelSizing {
                 HStack(spacing: 4 * .grid) {
                     Spacer()
-                    Spinner(tint: .fgOnPrimary)
+                    SpinnerView(tint: .fgOnPrimary)
                         .transition(ConnectMotion.busySpinnerTransition(reduceMotion: reduceMotion))
                     Text("connect.connecting")
                         .matchedGeometryEffect(id: "connect", in: button)

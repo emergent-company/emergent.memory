@@ -16,7 +16,7 @@ import SwiftUI
 /// change as a geometry change: a reader who was pinned at the bottom stays
 /// pinned, and a reader who had scrolled back is left where they are
 /// (`emergent.memory#434`).
-struct ChatPlanCard: View {
+struct PlanCardView: View {
     /// The plan for the open conversation. Owned by ``ChatSessionView`` so a
     /// refresh frame and a turn's end can update the same card.
     let store: ChatPlanStore
