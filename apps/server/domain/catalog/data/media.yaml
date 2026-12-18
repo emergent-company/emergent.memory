@@ -262,7 +262,6 @@ objectTypeSchemas:
   labels:
   - art
   - artwork
-  - painting
   ui:
     icon: tabler--palette
     color: '#F97316'

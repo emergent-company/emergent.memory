@@ -349,13 +349,13 @@ func TestBatch22AliasOwnership(t *testing.T) {
 		"bridge":             "Bridge",
 		"house":              "House",
 		"home":               "House",
-		"residence":          "House",
+		"residence":          "Residence",
 		"dwelling":           "House",
 		"villa":              "House",
 		"room":               "Room",
-		"meeting room":       "Room",
+		"meeting room":       "MeetingRoom",
 		"conference room":    "Room",
-		"hotel room":         "Room",
+		"hotel room":         "HotelRoom",
 		"office":             "Room",
 	} {
 		got := ResolveTypes(cat, query, 3)

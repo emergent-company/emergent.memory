@@ -83,7 +83,6 @@ objectTypeSchemas:
   parent: CreativeWork
   labels:
   - how_to
-  - guide
   - tutorial
   ui:
     icon: tabler--list-check
@@ -375,7 +374,6 @@ objectTypeSchemas:
   labels:
   - journal
   - magazine
-  - newspaper
   - periodical
   ui:
     icon: tabler--article
@@ -855,7 +853,6 @@ objectTypeSchemas:
   category: creative
   parent: CreativeWork
   labels:
-  - email message
   - chat message
   ui:
     icon: lucide--mail
@@ -1025,7 +1022,6 @@ objectTypeSchemas:
   category: creative
   parent: CreativeWork
   labels:
-  - atlas
   - cartographic map
   ui:
     icon: tabler--map
@@ -2338,5 +2334,177 @@ objectTypeSchemas:
     url:
       type: url
       description: Where the article is published.
+  required:
+  - name
+- name: Atlas
+  label: Atlas
+  description: A collection or bound volume of maps, charts or tables.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - atlas
+  - book of maps
+  - map collection
+  ui:
+    icon: tabler--map
+    color: '#059669'
+  properties:
+    name:
+      type: string
+      description: Title of the atlas.
+    publisher_name:
+      type: string
+      description: Publishing organization.
+    date_created:
+      type: date
+      description: Creation date (YYYY-MM-DD).
+    url:
+      type: url
+      description: Where the atlas can be viewed.
+  required:
+  - name
+- name: EmailMessage
+  label: Email Message
+  description: An email message from a sender to one or more recipients.
+  category: creative
+  parent: Message
+  labels:
+  - email message
+  - email
+  - e-mail
+  - electronic mail
+  ui:
+    icon: lucide--mail
+    color: '#0EA5E9'
+  properties:
+    name:
+      type: string
+      description: Subject line of the email.
+    text:
+      type: string
+      description: The email body.
+    sender_name:
+      type: string
+      description: Name of the sender.
+    recipient_name:
+      type: string
+      description: Name of the recipient.
+    date_published:
+      type: date
+      description: Date the email was sent (YYYY-MM-DD).
+  required:
+  - name
+- name: Game
+  label: Game
+  description: A rule-governed recreational activity or game.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - game
+  - board game
+  - tabletop game
+  - role-playing game
+  ui:
+    icon: tabler--device-gamepad
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: Title of the game.
+    genre:
+      type: string
+      description: Genre of the game.
+    platform:
+      type: string
+      description: Platform or setting where the game is played.
+    content_rating:
+      type: string
+      description: Content rating.
+  required:
+  - name
+- name: Guide
+  label: Guide
+  description: A page or article that recommends products, services or aspects of a thing.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - guide
+  - buying guide
+  - product guide
+  ui:
+    icon: tabler--list-check
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: Title of the guide.
+    description:
+      type: string
+      description: A short description.
+    author_name:
+      type: string
+      description: Name of the author.
+    url:
+      type: url
+      description: Where the guide can be read.
+  required:
+  - name
+- name: Painting
+  label: Painting
+  description: A painting as a two-dimensional artwork.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - painting
+  - oil painting
+  - watercolour
+  - canvas painting
+  ui:
+    icon: tabler--palette
+    color: '#F97316'
+  properties:
+    name:
+      type: string
+      description: Title of the painting.
+    artist_name:
+      type: string
+      description: Name of the artist.
+    medium:
+      type: string
+      description: Medium used for the painting.
+    date_created:
+      type: date
+      description: Creation date (YYYY-MM-DD).
+  required:
+  - name
+- name: Newspaper
+  label: Newspaper
+  description: A newspaper or news publication.
+  category: creative
+  parent: Periodical
+  labels:
+  - newspaper
+  - daily newspaper
+  - print newspaper
+  - news publication
+  ui:
+    icon: tabler--article
+    color: '#B91C1C'
+  properties:
+    name:
+      type: string
+      description: The newspaper's name.
+    issn:
+      type: string
+      description: ISSN, if assigned.
+    publisher_name:
+      type: string
+      description: Publishing organization.
+    frequency:
+      type: string
+      description: Publication frequency.
+    url:
+      type: url
+      description: Reference URL.
   required:
   - name

@@ -426,10 +426,6 @@ objectTypeSchemas:
   parent: CivicStructure
   labels:
   - government building
-  - city hall
-  - town hall
-  - courthouse
-  - embassy
   - parliament
   - capitol
   ui:
@@ -465,9 +461,7 @@ objectTypeSchemas:
   parent: Accommodation
   labels:
   - room
-  - meeting room
   - conference room
-  - hotel room
   - office
   ui:
     icon: tabler--bed
@@ -539,7 +533,6 @@ objectTypeSchemas:
   labels:
   - house
   - home
-  - residence
   - dwelling
   - villa
   ui:
@@ -707,7 +700,6 @@ objectTypeSchemas:
   - campground
   - campsite
   - camping ground
-  - rv park
   ui:
     icon: tabler--map-2
     color: '#D97706'
@@ -2081,5 +2073,470 @@ objectTypeSchemas:
     url:
       type: url
       description: Official tourism website.
+  required:
+  - name
+- name: Library
+  label: Library
+  description: A library that lends books and other materials to the public.
+  category: place
+  parent: CivicStructure
+  labels:
+  - library
+  - public library
+  - lending library
+  ui:
+    icon: tabler--book
+    color: '#475569'
+  properties:
+    name:
+      type: string
+      description: The library's name.
+    address:
+      type: string
+      description: Street address.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: PostOffice
+  label: Post Office
+  description: A post office that handles mail and postal services.
+  category: government
+  parent: GovernmentOffice
+  labels:
+  - post office
+  - mail office
+  - postal office
+  ui:
+    icon: tabler--building-bank
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The post office's name.
+    address:
+      type: string
+      description: Street address.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: PoliceStation
+  label: Police Station
+  description: A police station or precinct.
+  category: government
+  parent: CivicStructure
+  labels:
+  - police station
+  - police precinct
+  - precinct
+  ui:
+    icon: tabler--shield
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: The station's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+  required:
+  - name
+- name: FireStation
+  label: Fire Station
+  description: A fire station that houses firefighting services.
+  category: government
+  parent: CivicStructure
+  labels:
+  - fire station
+  - firehouse
+  - fire hall
+  ui:
+    icon: tabler--first-aid-kit
+    color: '#B91C1C'
+  properties:
+    name:
+      type: string
+      description: The station's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+  required:
+  - name
+- name: EmergencyService
+  label: Emergency Service
+  description: An emergency service such as a fire station or emergency room.
+  category: government
+  parent: LocalBusiness
+  labels:
+  - emergency service
+  - emergency services
+  - emergency responder
+  ui:
+    icon: tabler--shield
+    color: '#B91C1C'
+  properties:
+    name:
+      type: string
+      description: The service's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Emergency contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+  required:
+  - name
+- name: Courthouse
+  label: Courthouse
+  description: A courthouse where legal proceedings are held.
+  category: government
+  parent: GovernmentBuilding
+  labels:
+  - courthouse
+  - court house
+  - court building
+  ui:
+    icon: tabler--building-bank
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The courthouse's name.
+    address:
+      type: string
+      description: Street address.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: CityHall
+  label: City Hall
+  description: A city hall or town hall housing a local government.
+  category: government
+  parent: GovernmentBuilding
+  labels:
+  - city hall
+  - town hall
+  - municipal hall
+  ui:
+    icon: tabler--building-bank
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The hall's name.
+    address:
+      type: string
+      description: Street address.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: Embassy
+  label: Embassy
+  description: An embassy or diplomatic mission of a foreign government.
+  category: government
+  parent: GovernmentBuilding
+  labels:
+  - embassy
+  - consulate
+  - diplomatic mission
+  ui:
+    icon: tabler--building-bank
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: The embassy's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: GovernmentOffice
+  label: Government Office
+  description: A government office such as a tax or licensing office.
+  category: government
+  parent: LocalBusiness
+  labels:
+  - government office
+  - public office
+  - government department
+  ui:
+    icon: tabler--building-bank
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The office's name.
+    address:
+      type: string
+      description: Street address.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: LodgingBusiness
+  label: Lodging Business
+  description: A business that provides lodging such as a hotel or inn.
+  category: travel
+  parent: LocalBusiness
+  labels:
+  - lodging business
+  - lodging company
+  - lodging operator
+  ui:
+    icon: tabler--bed
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The business's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    price_range:
+      type: string
+      description: Relative price range.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: VacationRental
+  label: Vacation Rental
+  description: A lodging business that rents single properties for limited periods.
+  category: travel
+  parent: LodgingBusiness
+  labels:
+  - vacation rental
+  - holiday rental
+  - short term rental
+  - vacation home
+  ui:
+    icon: tabler--bed
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The rental's name.
+    address:
+      type: string
+      description: Street address.
+    price_per_night:
+      type: number
+      description: Nightly rate.
+      minimum: 0
+    number_of_rooms:
+      type: integer
+      description: Number of rooms.
+      minimum: 0
+    amenities:
+      type: array
+      description: Amenities offered.
+      items:
+        type: string
+  required:
+  - name
+- name: HotelRoom
+  label: Hotel Room
+  description: A single guest room in a hotel.
+  category: travel
+  parent: Room
+  labels:
+  - hotel room
+  - guest room
+  - hotel accommodation
+  ui:
+    icon: tabler--bed
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: The room's name or number.
+    capacity:
+      type: integer
+      description: How many people the room holds.
+      minimum: 0
+    floor:
+      type: string
+      description: Floor or level.
+    price_per_night:
+      type: number
+      description: Nightly rate.
+      minimum: 0
+    amenities:
+      type: array
+      description: Amenities offered in the room.
+      items:
+        type: string
+  required:
+  - name
+- name: MeetingRoom
+  label: Meeting Room
+  description: A room provided for meetings, conferences and events.
+  category: travel
+  parent: Room
+  labels:
+  - meeting room
+  - boardroom
+  - meeting space
+  ui:
+    icon: tabler--bed
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: The room's name.
+    capacity:
+      type: integer
+      description: How many people the room holds.
+      minimum: 0
+    floor:
+      type: string
+      description: Floor or level.
+    equipment:
+      type: array
+      description: Equipment available in the room.
+      items:
+        type: string
+  required:
+  - name
+- name: RVPark
+  label: RV Park
+  description: A place offering space for recreational vehicles, caravans and mobile homes.
+  category: travel
+  parent: CivicStructure
+  labels:
+  - rv park
+  - caravan park
+  - recreational vehicle park
+  - trailer park
+  ui:
+    icon: tabler--map-2
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The park's name.
+    address:
+      type: string
+      description: Street address.
+    price_per_night:
+      type: number
+      description: Nightly rate per pitch.
+      minimum: 0
+    hookups:
+      type: array
+      description: Utility hookups available.
+      items:
+        type: string
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+  required:
+  - name
+- name: Residence
+  label: Residence
+  description: The place where a person lives.
+  category: place
+  parent: Place
+  labels:
+  - residence
+  - residential place
+  - place of residence
+  ui:
+    icon: lucide--home
+    color: '#78716C'
+  properties:
+    name:
+      type: string
+      description: The residence's name or address label.
+    address:
+      type: string
+      description: Street address.
+    number_of_rooms:
+      type: integer
+      description: Number of rooms.
+      minimum: 0
+    area_m2:
+      type: number
+      description: Living area in square metres.
+      minimum: 0
+  required:
+  - name
+- name: DefinedRegion
+  label: Defined Region
+  description: A geographic area defined by criteria rather than political or natural boundaries.
+  category: place
+  parent: Place
+  labels:
+  - defined region
+  - geographical region
+  - geographic area
+  ui:
+    icon: tabler--map-2
+    color: '#059669'
+  properties:
+    name:
+      type: string
+      description: The region's name.
+    description:
+      type: string
+      description: A short description.
+    geo_boundary:
+      type: string
+      description: Boundary or definition of the region.
+    latitude:
+      type: number
+      description: Latitude of the region centre.
+    longitude:
+      type: number
+      description: Longitude of the region centre.
   required:
   - name

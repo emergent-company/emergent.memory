@@ -373,12 +373,11 @@ func TestBatch17AliasOwnership(t *testing.T) {
 		require.Equal(t, want, got[0].Name, "query %q resolved to %s, want %s", query, got[0].Name, want)
 	}
 
-	// The words the existing owners already had are still theirs. "email message"
-	// is the reason EmailMessage is not in this batch at all: that word is
-	// Message's alias, and a type whose name normalises to it shadows the owner.
+	// The words the existing owners already had are still theirs, except
+	// "email message" which batch 32 migrated to EmailMessage.
 	for query, want := range map[string]string{
 		"message":       "Message",
-		"email message": "Message",
+		"email message": "EmailMessage",
 		"dataset":       "Dataset",
 		"article":       "Article",
 		"review":        "Review",

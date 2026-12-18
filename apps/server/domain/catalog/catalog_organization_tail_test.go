@@ -15,12 +15,13 @@ const (
 	// has left (#1849). #1849 measured 103 at pack 1.16.0; the fixture models the
 	// classes that still remain so that it cannot be appended to a base that has
 	// itself grown by installing part of that tail. Batch 24 (the 25 local service
-	// trades) and batch 26 (the 15 retail Store leaves) have since installed 40
-	// of them, leaving 63 (the gap analyzer's own 104 baseline reports 64 — the
-	// documented one-class instrument difference). A later batch that installs
-	// more Organization descendants must lower this together with the base it
-	// grows.
-	organizationTailSize = 63
+	// trades) and batch 26 (the 15 retail Store leaves) installed 40 of them;
+	// batches 27-31 then installed the remaining Organization descendants the gap
+	// analyzer reported missing at pack 1.19.0, closing the tail. No synthetic
+	// tail rows are appended now: the shipped catalog already exceeds the
+	// pre-#1849 50,000-pair budget, and the fixture keeps proving the current
+	// 150,000-pair cap still admits it.
+	organizationTailSize = 0
 	// organizationTailProjectedPairs is #1849's projection for the original
 	// 103-class tail: ~72,700 pairs, taking the pre-dedup tip from 47,686 to
 	// ~120,400. It is the historical figure the cap was sized against, not the

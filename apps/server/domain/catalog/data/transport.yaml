@@ -7,8 +7,6 @@ objectTypeSchemas:
   parent: Product
   labels:
   - vehicle
-  - car
-  - automobile
   ui:
     icon: tabler--car
     color: '#EA580C'
@@ -155,5 +153,40 @@ objectTypeSchemas:
       - electric
       - petrol
       title: Fuel Type
+  required:
+  - name
+- name: Car
+  label: Car
+  description: A car, a wheeled self-powered motor vehicle used for transportation.
+  category: transport
+  parent: Vehicle
+  labels:
+  - car
+  - automobile
+  - passenger car
+  - motor car
+  ui:
+    icon: tabler--car
+    color: '#EA580C'
+  properties:
+    name:
+      type: string
+      description: The car's name or model name.
+    model:
+      type: string
+      description: Model name.
+    model_year:
+      type: integer
+      description: Model year.
+      minimum: 1886
+      maximum: 2100
+    fuel_type:
+      type: string
+      description: Fuel type.
+      enum:
+      - petrol
+      - diesel
+      - electric
+      - hybrid
   required:
   - name

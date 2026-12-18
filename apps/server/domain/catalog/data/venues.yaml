@@ -1236,3 +1236,366 @@ objectTypeSchemas:
       description: Human-readable admission price.
   required:
   - name
+- name: SportsActivityLocation
+  label: Sports Activity Location
+  description: A sports location such as a playing field or sports venue.
+  category: place
+  parent: LocalBusiness
+  labels:
+  - sports activity location
+  - sports venue
+  - sports facility
+  - athletic facility
+  ui:
+    icon: tabler--users
+    color: '#EA580C'
+  properties:
+    name:
+      type: string
+      description: The venue's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: BowlingAlley
+  label: Bowling Alley
+  description: A bowling alley offering lanes and equipment.
+  category: place
+  parent: SportsActivityLocation
+  labels:
+  - bowling alley
+  - bowling center
+  - bowling lane
+  ui:
+    icon: tabler--device-gamepad
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: The bowling alley's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: GolfCourse
+  label: Golf Course
+  description: A golf course or golf club with grounds for playing golf.
+  category: place
+  parent: SportsActivityLocation
+  labels:
+  - golf course
+  - golf club
+  - links
+  ui:
+    icon: tabler--map
+    color: '#15803D'
+  properties:
+    name:
+      type: string
+      description: The course's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: PublicSwimmingPool
+  label: Public Swimming Pool
+  description: A public swimming pool available to the community.
+  category: place
+  parent: SportsActivityLocation
+  labels:
+  - public swimming pool
+  - public pool
+  - swimming pool
+  - aquatic center
+  ui:
+    icon: tabler--map-2
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: The pool's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: SkiResort
+  label: Ski Resort
+  description: A resort with ski slopes and mountain lodging.
+  category: travel
+  parent: Resort
+  labels:
+  - ski resort
+  - ski slope
+  - ski area
+  - ski centre
+  ui:
+    icon: tabler--map
+    color: '#0369A1'
+  properties:
+    name:
+      type: string
+      description: The resort's name.
+    address:
+      type: string
+      description: Street address.
+    price_per_night:
+      type: number
+      description: Nightly rate.
+      minimum: 0
+    star_rating:
+      type: integer
+      description: Star rating.
+      minimum: 1
+      maximum: 5
+  required:
+  - name
+- name: SportsClub
+  label: Sports Club
+  description: A club that organises sporting activities for its members.
+  category: organization
+  parent: SportsActivityLocation
+  labels:
+  - sports club
+  - athletic club
+  - sports society
+  ui:
+    icon: tabler--users
+    color: '#16A34A'
+  properties:
+    name:
+      type: string
+      description: The club's name.
+    sport:
+      type: string
+      description: Sport practised by the club.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+  required:
+  - name
+- name: TennisComplex
+  label: Tennis Complex
+  description: A tennis complex with courts for playing tennis.
+  category: place
+  parent: SportsActivityLocation
+  labels:
+  - tennis complex
+  - tennis club
+  - tennis courts
+  - tennis center
+  ui:
+    icon: tabler--users
+    color: '#CA8A04'
+  properties:
+    name:
+      type: string
+      description: The complex's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: ExerciseGym
+  label: Exercise Gym
+  description: A gym or exercise facility for fitness training.
+  category: health
+  parent: SportsActivityLocation
+  labels:
+  - exercise gym
+  - exercise studio
+  - workout gym
+  - fitness gym
+  ui:
+    icon: tabler--user-heart
+    color: '#E11D48'
+  properties:
+    name:
+      type: string
+      description: The gym's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: MovieTheater
+  label: Movie Theater
+  description: A movie theater or cinema that shows films.
+  category: commerce
+  parent: EntertainmentBusiness
+  labels:
+  - movie theater
+  - cinema
+  - movie theatre
+  - picture house
+  ui:
+    icon: tabler--movie
+    color: '#6D28D9'
+  properties:
+    name:
+      type: string
+      description: The theater's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: InternetCafe
+  label: Internet Cafe
+  description: An internet cafe that provides internet access and refreshments.
+  category: commerce
+  parent: LocalBusiness
+  labels:
+  - internet cafe
+  - internet café
+  - cybercafe
+  - cyber cafe
+  ui:
+    icon: tabler--world-www
+    color: '#0E7490'
+  properties:
+    name:
+      type: string
+      description: The cafe's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: AdultEntertainment
+  label: Adult Entertainment
+  description: An adult entertainment establishment.
+  category: commerce
+  parent: EntertainmentBusiness
+  labels:
+  - adult entertainment
+  - adult club
+  - strip club
+  - adult venue
+  ui:
+    icon: tabler--movie
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The venue's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+  required:
+  - name
+- name: TouristInformationCenter
+  label: Tourist Information Center
+  description: A center that provides information and assistance to visitors.
+  category: travel
+  parent: LocalBusiness
+  labels:
+  - tourist information center
+  - tourist information centre
+  - visitor center
+  - visitor information center
+  ui:
+    icon: lucide--info
+    color: '#F59E0B'
+  properties:
+    name:
+      type: string
+      description: The center's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
