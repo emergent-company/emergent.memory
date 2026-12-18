@@ -1267,3 +1267,304 @@ objectTypeSchemas:
       description: Reference URL.
   required:
   - name
+- name: ActionAccessSpecification
+  label: Action Access Specification
+  description: A set of requirements that must be fulfilled in order to perform an action.
+  category: commerce
+  parent: Intangible
+  labels:
+  - action access specification
+  - action requirement
+  - action requirements
+  - access requirements
+  ui:
+    icon: tabler--list-check
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: Name of the access specification.
+    description:
+      type: string
+      description: Requirements that must be fulfilled to perform the action.
+    availability_start:
+      type: date
+      title: Availability start
+      description: When the action becomes available.
+    availability_end:
+      type: date
+      title: Availability end
+      description: When the action stops being available.
+    category:
+      type: string
+      description: Category of the action or requirement.
+    eligible_region:
+      type: string
+      title: Eligible region
+      description: Region where the action is available.
+    ineligible_region:
+      type: string
+      title: Ineligible region
+      description: Region where the action is not available.
+    expects_acceptance_of:
+      type: string
+      title: Expects acceptance of
+      description: Offer that must be accepted before the action can be performed.
+    requires_subscription:
+      type: boolean
+      title: Requires subscription
+      description: Whether a media subscription is required.
+  required:
+  - name
+- name: CDCPMDRecord
+  label: CDC Hospital Reporting Record
+  description: A record in a CDC tabular data format for hospital capacity and COVID-19 reporting.
+  category: health
+  parent: StructuredValue
+  labels:
+  - cdcpmd record
+  - cdc hospital record
+  - hospital capacity record
+  - cdc reporting record
+  ui:
+    icon: tabler--building-hospital
+    color: '#E11D48'
+  properties:
+    name:
+      type: string
+      description: Name of the reporting record.
+    description:
+      type: string
+      description: Notes about the reporting facility or record.
+    collection_date:
+      type: date
+      title: Collection date
+      description: Date for which the patient counts are reported.
+    date_posted:
+      type: date
+      title: Date posted
+      description: Date the record was published (YYYY-MM-DD).
+    facility_id:
+      type: string
+      title: Facility ID
+      description: Facility identifier assigned by the reporting system.
+    facility_county:
+      type: string
+      title: Facility county
+      description: County where the reporting facility is located.
+    total_beds:
+      type: integer
+      title: Total beds
+      description: Total number of inpatient and outpatient beds.
+      minimum: 0
+    inpatient_beds:
+      type: integer
+      title: Inpatient beds
+      description: Number of inpatient beds, including staffed, licensed and overflow beds.
+      minimum: 0
+    inpatient_beds_occupied:
+      type: integer
+      title: Inpatient beds occupied
+      description: Number of staffed inpatient beds that are occupied.
+      minimum: 0
+    icu_beds:
+      type: integer
+      title: ICU beds
+      description: Number of staffed inpatient intensive care unit beds.
+      minimum: 0
+    icu_beds_occupied:
+      type: integer
+      title: ICU beds occupied
+      description: Number of staffed inpatient intensive care unit beds that are occupied.
+      minimum: 0
+    ventilators:
+      type: integer
+      title: Ventilators
+      description: Total number of mechanical ventilators available.
+      minimum: 0
+    ventilators_in_use:
+      type: integer
+      title: Ventilators in use
+      description: Number of mechanical ventilators in use.
+      minimum: 0
+    covid_hospitalized:
+      type: integer
+      title: COVID-19 hospitalized patients
+      description: Patients currently hospitalized with suspected or confirmed COVID-19.
+      minimum: 0
+    covid_hospital_onset:
+      type: integer
+      title: COVID-19 hospital onset patients
+      description: Patients whose COVID-19 onset occurred 14 or more days after hospitalization.
+      minimum: 0
+    covid_ventilated:
+      type: integer
+      title: COVID-19 ventilated patients
+      description: Hospitalized COVID-19 patients on a mechanical ventilator.
+      minimum: 0
+    covid_overflow:
+      type: integer
+      title: COVID-19 overflow patients
+      description: COVID-19 patients in the emergency department or overflow awaiting an inpatient bed.
+      minimum: 0
+    covid_overflow_ventilated:
+      type: integer
+      title: COVID-19 overflow ventilated patients
+      description: COVID-19 patients in the emergency department or overflow on a mechanical ventilator.
+      minimum: 0
+    covid_deaths:
+      type: integer
+      title: COVID-19 deaths
+      description: COVID-19 patients who died in the hospital or an overflow location.
+      minimum: 0
+  required:
+  - name
+- name: ConstraintNode
+  label: Constraint Node
+  description: A node in a constraint graph whose properties describe constraints on another entity.
+  category: knowledge
+  parent: Intangible
+  labels:
+  - constraint node
+  - constraint graph node
+  - constraint definition
+  - constraint graph
+  ui:
+    icon: lucide--git-branch
+    color: '#475569'
+  properties:
+    name:
+      type: string
+      description: Name of the constraint node.
+    description:
+      type: string
+      description: What constraint the node expresses.
+    constraint_property:
+      type: string
+      title: Constraint property
+      description: Property whose values are constrained by this node.
+    num_constraints:
+      type: integer
+      title: Number of constraints
+      description: Number of constraints attached to the node.
+      minimum: 0
+  required:
+  - name
+- name: StatisticalVariable
+  label: Statistical Variable
+  description: A statistical metric that can be measured at a place and time.
+  category: knowledge
+  parent: ConstraintNode
+  labels:
+  - statistical variable
+  - statistical metric
+  - metric definition
+  - statistic definition
+  ui:
+    icon: tabler--database
+    color: '#6366F1'
+  properties:
+    name:
+      type: string
+      description: Name of the statistical variable.
+    description:
+      type: string
+      description: What the variable measures.
+    measured_property:
+      type: string
+      title: Measured property
+      description: Property being measured.
+    population_type:
+      type: string
+      title: Population type
+      description: Type of entity the measured population contains.
+    measurement_method:
+      type: string
+      title: Measurement method
+      description: Method used to obtain the measurement.
+    measurement_technique:
+      type: string
+      title: Measurement technique
+      description: Technique used to obtain the measurement.
+    measurement_qualifier:
+      type: string
+      title: Measurement qualifier
+      description: Qualifier that distinguishes this variable from related measures.
+    measurement_denominator:
+      type: string
+      title: Measurement denominator
+      description: Statistical variable used as the denominator.
+    stat_type:
+      type: string
+      title: Statistic type
+      description: Kind of statistic reported, such as count or median.
+  required:
+  - name
+- name: InstantaneousEvent
+  label: Instantaneous Event
+  description: An event with no duration, such as a computer log entry.
+  category: software
+  parent: StructuredValue
+  labels:
+  - instantaneous event
+  - log entry
+  - event record
+  - point event
+  ui:
+    icon: lucide--clock
+    color: '#0284C7'
+  properties:
+    name:
+      type: string
+      description: Name of the event.
+    description:
+      type: string
+      description: What the event records.
+    timestamp:
+      type: string
+      title: Timestamp
+      description: ISO 8601 date and time when the event occurred.
+    source:
+      type: string
+      description: System, service or component that produced the event.
+    data:
+      type: string
+      description: Payload or details associated with the event.
+  required:
+  - name
+- name: Error
+  label: Error
+  description: A record of an error, such as a failed operation or application exception.
+  category: software
+  parent: InstantaneousEvent
+  labels:
+  - error
+  - error record
+  - error event
+  - exception record
+  ui:
+    icon: lucide--alert-triangle
+    color: '#B91C1C'
+  properties:
+    name:
+      type: string
+      description: Name or summary of the error.
+    description:
+      type: string
+      description: Details of what failed.
+    error_code:
+      type: string
+      title: Error code
+      description: Code or classification identifying the error.
+    timestamp:
+      type: string
+      title: Timestamp
+      description: ISO 8601 date and time when the error occurred.
+    source:
+      type: string
+      description: System, service or component that produced the error.
+    data:
+      type: string
+      description: Payload or details associated with the error.
+  required:
+  - name
