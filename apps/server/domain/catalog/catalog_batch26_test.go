@@ -363,7 +363,7 @@ func TestBatch26AliasOwnership(t *testing.T) {
 		"electronics shop": "ElectronicsStore",
 		"electronics":      "ElectronicsStore",
 		"store":            "Store",
-		"school":           "EducationalOrganization",
+		"school":           "School",
 	} {
 		got := ResolveTypes(cat, query, 3)
 		require.NotEmpty(t, got, "no match for %q", query)

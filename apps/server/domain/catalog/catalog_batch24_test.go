@@ -216,7 +216,8 @@ var batch24Categories = map[string]string{
 // TestBatch24SingleParentUpstream holds the batch to the vocabulary: every new
 // type's recorded upstream parent is either its anchor, or -- for the one
 // multi-parent class -- the anchor is one of them and every dropped parent is
-// declared and absent from the catalogue.
+// declared. SportsActivityLocation later landed in batch 30, so HealthClub's
+// flattening is now onto an installed branch; the anchor stays HealthAndBeautyBusiness.
 func TestBatch24SingleParentUpstream(t *testing.T) {
 	cat := loadCat(t)
 	require.Len(t, batch24Types, 25)
@@ -243,6 +244,11 @@ func TestBatch24SingleParentUpstream(t *testing.T) {
 			}
 			require.Equalf(t, parent, batch24FlattenedFrom[name],
 				"%s drops upstream parent %s without declaring it", name, parent)
+			if name == "HealthClub" && parent == "SportsActivityLocation" {
+				require.Truef(t, byName[parent],
+					"batch 30 installed SportsActivityLocation, which HealthClub flattens")
+				continue
+			}
 			require.Falsef(t, byName[parent],
 				"%s drops upstream parent %s, but it is an installed type", name, parent)
 		}
@@ -417,8 +423,8 @@ func TestBatch24AliasOwnership(t *testing.T) {
 	for query, want := range map[string]string{
 		"motorcycle":  "Motorcycle",
 		"store":       "Store",
-		"school":      "EducationalOrganization",
-		"sports club": "SportsTeam",
+		"school":      "School",
+		"sports club": "SportsClub",
 	} {
 		got := ResolveTypes(cat, query, 3)
 		require.NotEmpty(t, got, "no match for %q", query)

@@ -659,3 +659,59 @@ objectTypeSchemas:
       description: ISO 4217 currency code.
   required:
   - name
+- name: BankOrCreditUnion
+  label: Bank or Credit Union
+  description: A bank or credit union that offers deposit and lending services.
+  category: finance
+  parent: FinancialService
+  labels:
+  - bank
+  - credit union
+  - bank or credit union
+  - retail bank
+  ui:
+    icon: tabler--building-bank
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: The institution's name.
+    service_type:
+      type: string
+      description: Kind of financial institution.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: AutomatedTeller
+  label: Automated Teller
+  description: An automated teller machine or ATM.
+  category: finance
+  parent: FinancialService
+  labels:
+  - automated teller
+  - atm
+  - cash machine
+  - cashpoint
+  ui:
+    icon: tabler--building-bank
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: The ATM's name or location.
+    address:
+      type: string
+      description: Street address.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    service_type:
+      type: string
+      description: Kind of services offered.
+  required:
+  - name

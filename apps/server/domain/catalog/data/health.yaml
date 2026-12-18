@@ -1954,3 +1954,273 @@ objectTypeSchemas:
         type: string
   required:
   - name
+- name: MedicalClinic
+  label: Medical Clinic
+  description: A facility devoted to diagnosis and healthcare.
+  category: health
+  parent: MedicalBusiness
+  labels:
+  - medical clinic
+  - health clinic
+  - outpatient clinic
+  - walk-in clinic
+  ui:
+    icon: tabler--stethoscope
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The clinic's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    specialties:
+      type: array
+      description: Medical specialties offered by the clinic.
+      items:
+        type: string
+  required:
+  - name
+- name: Dentist
+  label: Dentist
+  description: A dental practice that treats teeth and oral health.
+  category: health
+  parent: MedicalBusiness
+  labels:
+  - dentist
+  - dental clinic
+  - dental practice
+  - dental office
+  ui:
+    icon: tabler--stethoscope
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: The dental practice's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+  required:
+  - name
+- name: Pharmacy
+  label: Pharmacy
+  description: A pharmacy or drugstore that dispenses medicines.
+  category: health
+  parent: MedicalBusiness
+  labels:
+  - pharmacy
+  - drugstore
+  - chemist
+  - apothecary
+  ui:
+    icon: tabler--pill
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The pharmacy's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+  required:
+  - name
+- name: Optician
+  label: Optician
+  description: A store that sells reading glasses and vision devices.
+  category: health
+  parent: MedicalBusiness
+  labels:
+  - optician
+  - optical shop
+  - opticians
+  ui:
+    icon: lucide--eye
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: The optician's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+  required:
+  - name
+- name: PhysiciansOffice
+  label: Physician's Office
+  description: A doctor's office or clinic run by a physician.
+  category: health
+  parent: Physician
+  labels:
+  - physician's office
+  - doctor's office
+  - medical office
+  - doctors office
+  ui:
+    icon: tabler--stethoscope
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The office's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    specialty:
+      type: string
+      description: Medical specialty.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+  required:
+  - name
+- name: IndividualPhysician
+  label: Individual Physician
+  description: An individual medical practitioner.
+  category: health
+  parent: Physician
+  labels:
+  - individual physician
+  - private practitioner
+  - family doctor
+  - general practitioner
+  ui:
+    icon: tabler--user-heart
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The practitioner's name.
+    specialty:
+      type: string
+      description: Medical specialty.
+    license_number:
+      type: string
+      description: Professional license number.
+    years_experience:
+      type: integer
+      description: Years of experience.
+      minimum: 0
+  required:
+  - name
+- name: CovidTestingFacility
+  label: COVID Testing Facility
+  description: A medical clinic where COVID-19 testing is available.
+  category: health
+  parent: MedicalClinic
+  labels:
+  - covid testing facility
+  - covid testing site
+  - covid test center
+  - testing facility
+  ui:
+    icon: tabler--first-aid-kit
+    color: '#E11D48'
+  properties:
+    name:
+      type: string
+      description: The facility's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    appointment_required:
+      type: boolean
+      description: Whether an appointment is required.
+  required:
+  - name
+- name: DiagnosticLab
+  label: Diagnostic Lab
+  description: A medical laboratory that offers diagnostic services.
+  category: health
+  parent: MedicalOrganization
+  labels:
+  - diagnostic lab
+  - diagnostic laboratory
+  - medical lab
+  - medical laboratory
+  ui:
+    icon: tabler--stethoscope
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: The laboratory's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    services:
+      type: array
+      description: Diagnostic services offered.
+      items:
+        type: string
+  required:
+  - name
+- name: VeterinaryCare
+  label: Veterinary Care
+  description: A veterinary practice that treats animals.
+  category: health
+  parent: MedicalOrganization
+  labels:
+  - veterinary care
+  - veterinarian
+  - vet clinic
+  - animal clinic
+  ui:
+    icon: tabler--user-heart
+    color: '#0D9488'
+  properties:
+    name:
+      type: string
+      description: The practice's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    animal_types:
+      type: array
+      description: Kinds of animals treated.
+      items:
+        type: string
+  required:
+  - name

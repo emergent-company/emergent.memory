@@ -348,11 +348,11 @@ func TestBatch18AliasOwnership(t *testing.T) {
 		require.Equal(t, want, got[0].Name, "query %q resolved to %s, want %s", query, got[0].Name, want)
 	}
 
-	// The words the existing owners already had are still theirs, including
-	// "atlas" — the reason Atlas is not in this batch.
+	// The words the existing owners already had are still theirs, except
+	// "atlas" which batch 32 migrated to Atlas.
 	for query, want := range map[string]string{
 		"map":   "Map",
-		"atlas": "Map",
+		"atlas": "Atlas",
 		"clip":  "Clip",
 		"album": "MusicAlbum",
 		"image": "ImageObject",

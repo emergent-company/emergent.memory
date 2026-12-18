@@ -72,9 +72,6 @@ objectTypeSchemas:
   category: education
   parent: Organization
   labels:
-  - school
-  - college
-  - university
   - education
   ui:
     icon: tabler--school
@@ -227,7 +224,6 @@ objectTypeSchemas:
   parent: Organization
   labels:
   - sports team
-  - sports club
   - athletic team
   - squad
   ui:
@@ -323,9 +319,7 @@ objectTypeSchemas:
   parent: LocalBusiness
   labels:
   - financial service
-  - bank
   - financial institution
-  - credit union
   - insurance company
   ui:
     icon: tabler--building-bank
@@ -573,5 +567,942 @@ objectTypeSchemas:
     url:
       type: url
       description: Official website.
+  required:
+  - name
+- name: School
+  label: School
+  description: A school where people are taught.
+  category: education
+  parent: EducationalOrganization
+  labels:
+  - school
+  - schoolhouse
+  ui:
+    icon: tabler--school
+    color: '#9333EA'
+  properties:
+    name:
+      type: string
+      description: The school's name.
+    address:
+      type: string
+      description: Street address.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: ElementarySchool
+  label: Elementary School
+  description: A primary school for young children.
+  category: education
+  parent: EducationalOrganization
+  labels:
+  - elementary school
+  - grade school
+  - primary school
+  ui:
+    icon: tabler--school
+    color: '#9333EA'
+  properties:
+    name:
+      type: string
+      description: The school's name.
+    address:
+      type: string
+      description: Street address.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: MiddleSchool
+  label: Middle School
+  description: A school for children between elementary and high school.
+  category: education
+  parent: EducationalOrganization
+  labels:
+  - middle school
+  - junior high school
+  - junior high
+  ui:
+    icon: tabler--school
+    color: '#9333EA'
+  properties:
+    name:
+      type: string
+      description: The school's name.
+    address:
+      type: string
+      description: Street address.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: HighSchool
+  label: High School
+  description: A secondary school for older students.
+  category: education
+  parent: EducationalOrganization
+  labels:
+  - high school
+  - secondary school
+  - senior high school
+  ui:
+    icon: tabler--school
+    color: '#9333EA'
+  properties:
+    name:
+      type: string
+      description: The school's name.
+    address:
+      type: string
+      description: Street address.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: Preschool
+  label: Preschool
+  description: An early childhood education school.
+  category: education
+  parent: EducationalOrganization
+  labels:
+  - preschool
+  - pre-school
+  - nursery school
+  - kindergarten
+  ui:
+    icon: tabler--school
+    color: '#9333EA'
+  properties:
+    name:
+      type: string
+      description: The school's name.
+    address:
+      type: string
+      description: Street address.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: CollegeOrUniversity
+  label: College or University
+  description: A college, university or other third-level educational institution.
+  category: education
+  parent: EducationalOrganization
+  labels:
+  - college
+  - university
+  - college or university
+  - higher education institution
+  ui:
+    icon: tabler--school
+    color: '#9333EA'
+  properties:
+    name:
+      type: string
+      description: The institution's name.
+    accreditation:
+      type: string
+      description: Accrediting body or status.
+    address:
+      type: string
+      description: Street address.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: ChildCare
+  label: Child Care
+  description: A child-care center providing care for children.
+  category: education
+  parent: LocalBusiness
+  labels:
+  - childcare
+  - child care
+  - daycare
+  - nursery
+  ui:
+    icon: tabler--user-heart
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The care provider's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+  required:
+  - name
+- name: MedicalBusiness
+  label: Medical Business
+  description: A business that provides medical or health-care services.
+  category: health
+  parent: LocalBusiness
+  labels:
+  - medical business
+  - medical practice
+  - healthcare business
+  - health business
+  ui:
+    icon: tabler--building-hospital
+    color: '#E11D48'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: AccountingService
+  label: Accounting Service
+  description: A business that provides accounting and bookkeeping services.
+  category: finance
+  parent: FinancialService
+  labels:
+  - accounting service
+  - accountancy
+  - accountant
+  - bookkeeping service
+  ui:
+    icon: tabler--receipt
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: The firm's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    services:
+      type: array
+      description: Accounting services offered.
+      items:
+        type: string
+  required:
+  - name
+- name: LegalService
+  label: Legal Service
+  description: A business that provides legal services and representation.
+  category: organization
+  parent: LocalBusiness
+  labels:
+  - legal service
+  - legal services
+  - legal practice
+  - legal consultancy
+  ui:
+    icon: tabler--briefcase
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The firm's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    services:
+      type: array
+      description: Legal services offered.
+      items:
+        type: string
+  required:
+  - name
+- name: Attorney
+  label: Attorney
+  description: A professional legal practitioner, kept as a narrower LegalService type for records that use the word attorney.
+  category: organization
+  parent: LegalService
+  labels:
+  - attorney
+  - lawyer
+  - legal counsel
+  - solicitor
+  ui:
+    icon: tabler--briefcase
+    color: '#475569'
+  properties:
+    name:
+      type: string
+      description: The attorney's name.
+    specialty:
+      type: string
+      description: Area of legal practice.
+    license_number:
+      type: string
+      description: Professional license number.
+    phone:
+      type: phone
+      description: Contact phone number.
+  required:
+  - name
+- name: Notary
+  label: Notary
+  description: A notary public who authenticates documents.
+  category: organization
+  parent: LegalService
+  labels:
+  - notary
+  - notary public
+  - public notary
+  ui:
+    icon: tabler--id-badge
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The notary's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    license_number:
+      type: string
+      description: Commission or license number.
+  required:
+  - name
+- name: InsuranceAgency
+  label: Insurance Agency
+  description: An agency that sells or arranges insurance policies.
+  category: finance
+  parent: FinancialService
+  labels:
+  - insurance agency
+  - insurance broker
+  - insurance agent
+  ui:
+    icon: tabler--shield
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: The agency's name.
+    service_type:
+      type: string
+      description: Kind of insurance service.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: RealEstateAgent
+  label: Real Estate Agent
+  description: A licensed real-estate agent or agency.
+  category: commerce
+  parent: LocalBusiness
+  labels:
+  - real estate agent
+  - realtor
+  - estate agent
+  - property agent
+  ui:
+    icon: tabler--building
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: The agent's name.
+    phone:
+      type: phone
+      description: Contact phone number.
+    address:
+      type: string
+      description: Office address.
+    service_area:
+      type: string
+      description: Area served.
+  required:
+  - name
+- name: OnlineBusiness
+  label: Online Business
+  description: A business that operates primarily online.
+  category: commerce
+  parent: Organization
+  labels:
+  - online business
+  - e-commerce business
+  - internet business
+  - online company
+  ui:
+    icon: tabler--world-www
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: The business's name.
+    url:
+      type: url
+      description: Primary website.
+    email:
+      type: email
+      description: Contact email address.
+    description:
+      type: string
+      description: A short description.
+  required:
+  - name
+- name: OnlineStore
+  label: Online Store
+  description: An e-commerce site that sells goods or services online.
+  category: commerce
+  parent: OnlineBusiness
+  labels:
+  - online store
+  - e-commerce site
+  - ecommerce store
+  - web store
+  ui:
+    icon: tabler--shopping-cart
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: The store's name.
+    url:
+      type: url
+      description: Store website.
+    email:
+      type: email
+      description: Customer-service email address.
+    price_range:
+      type: string
+      description: Relative price range.
+  required:
+  - name
+- name: OnlineMarketplace
+  label: Online Marketplace
+  description: An online marketplace where multiple sellers offer products.
+  category: commerce
+  parent: OnlineStore
+  labels:
+  - online marketplace
+  - e-commerce marketplace
+  - marketplace platform
+  - online market
+  ui:
+    icon: tabler--shopping-cart
+    color: '#2563EB'
+  properties:
+    name:
+      type: string
+      description: The marketplace's name.
+    url:
+      type: url
+      description: Marketplace website.
+    email:
+      type: email
+      description: Contact email address.
+    service_area:
+      type: string
+      description: Geographic area served.
+  required:
+  - name
+- name: Cooperative
+  label: Cooperative
+  description: An organization owned and run jointly by its members.
+  category: organization
+  parent: Organization
+  labels:
+  - cooperative
+  - co-op
+  - cooperative organization
+  - worker cooperative
+  ui:
+    icon: tabler--users
+    color: '#059669'
+  properties:
+    name:
+      type: string
+      description: The cooperative's name.
+    description:
+      type: string
+      description: A short description.
+    founding_date:
+      type: date
+      description: Date founded (YYYY-MM-DD).
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: FundingAgency
+  label: Funding Agency
+  description: An organization that implements funding schemes and manages grants.
+  category: organization
+  parent: Project
+  labels:
+  - funding agency
+  - grant agency
+  - funding body
+  - grantmaker
+  ui:
+    icon: tabler--building-bank
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: The agency's name.
+    description:
+      type: string
+      description: A short description.
+    url:
+      type: url
+      description: Official website.
+    service_area:
+      type: string
+      description: Geographic area funded.
+  required:
+  - name
+- name: FundingScheme
+  label: Funding Scheme
+  description: A program or scheme that guides grant-based funding.
+  category: organization
+  parent: Organization
+  labels:
+  - funding scheme
+  - grant program
+  - funding program
+  - grant scheme
+  ui:
+    icon: tabler--file-text
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: The scheme's name.
+    description:
+      type: string
+      description: A short description.
+    url:
+      type: url
+      description: Programme website.
+    service_area:
+      type: string
+      description: Geographic area covered.
+  required:
+  - name
+- name: ResearchOrganization
+  label: Research Organization
+  description: An organization dedicated to scientific or scholarly research.
+  category: knowledge
+  parent: Organization
+  labels:
+  - research organization
+  - research institute
+  - research centre
+  - research center
+  ui:
+    icon: tabler--building
+    color: '#4F46E5'
+  properties:
+    name:
+      type: string
+      description: The organization's name.
+    description:
+      type: string
+      description: A short description.
+    url:
+      type: url
+      description: Official website.
+    founding_date:
+      type: date
+      description: Date founded (YYYY-MM-DD).
+  required:
+  - name
+- name: PoliticalParty
+  label: Political Party
+  description: An organization that seeks political power through elections.
+  category: organization
+  parent: Organization
+  labels:
+  - political party
+  - political movement
+  - political organization
+  ui:
+    icon: tabler--building-bank
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The party's name.
+    description:
+      type: string
+      description: A short description.
+    founding_date:
+      type: date
+      description: Date founded (YYYY-MM-DD).
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: LibrarySystem
+  label: Library System
+  description: A collaborative system of multiple libraries.
+  category: organization
+  parent: Organization
+  labels:
+  - library system
+  - public library system
+  - library network
+  - library consortium
+  ui:
+    icon: tabler--book
+    color: '#0284C7'
+  properties:
+    name:
+      type: string
+      description: The system's name.
+    description:
+      type: string
+      description: A short description.
+    url:
+      type: url
+      description: Official website.
+    service_area:
+      type: string
+      description: Area served by the system.
+  required:
+  - name
+- name: SearchRescueOrganization
+  label: Search and Rescue Organization
+  description: An organization that conducts search and rescue operations.
+  category: organization
+  parent: Organization
+  labels:
+  - search and rescue organization
+  - search and rescue
+  - rescue organization
+  - sar organization
+  ui:
+    icon: tabler--shield
+    color: '#B91C1C'
+  properties:
+    name:
+      type: string
+      description: The organization's name.
+    description:
+      type: string
+      description: A short description.
+    phone:
+      type: phone
+      description: Emergency contact phone number.
+    service_area:
+      type: string
+      description: Area covered.
+  required:
+  - name
+- name: SportsOrganization
+  label: Sports Organization
+  description: An organization such as a sports team, governing body or association.
+  category: organization
+  parent: Organization
+  labels:
+  - sports organization
+  - sports association
+  - sports governing body
+  - sports federation
+  ui:
+    icon: tabler--users
+    color: '#16A34A'
+  properties:
+    name:
+      type: string
+      description: The organization's name.
+    sport:
+      type: string
+      description: Sport governed or practised.
+    url:
+      type: url
+      description: Official website.
+    founding_date:
+      type: date
+      description: Date founded (YYYY-MM-DD).
+  required:
+  - name
+- name: AnimalShelter
+  label: Animal Shelter
+  description: A shelter that houses and rehomes animals.
+  category: organization
+  parent: LocalBusiness
+  labels:
+  - animal shelter
+  - animal rescue
+  - pet shelter
+  - pound
+  ui:
+    icon: tabler--user-heart
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The shelter's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    animal_types:
+      type: array
+      description: Kinds of animals taken in.
+      items:
+        type: string
+  required:
+  - name
+- name: ArchiveOrganization
+  label: Archive Organization
+  description: An organization that keeps and preserves archival material.
+  category: organization
+  parent: LocalBusiness
+  labels:
+  - archive organization
+  - archive
+  - archives
+  - archival institution
+  ui:
+    icon: tabler--book
+    color: '#57534E'
+  properties:
+    name:
+      type: string
+      description: The archive's name.
+    address:
+      type: string
+      description: Street address.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: DryCleaningOrLaundry
+  label: Dry Cleaning or Laundry
+  description: A dry-cleaning or laundry business.
+  category: commerce
+  parent: LocalBusiness
+  labels:
+  - dry cleaning
+  - laundry service
+  - dry cleaner
+  - laundromat
+  ui:
+    icon: tabler--tools-kitchen-2
+    color: '#0D9488'
+  properties:
+    name:
+      type: string
+      description: The business's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: RecyclingCenter
+  label: Recycling Center
+  description: A center that collects and processes recyclable materials.
+  category: organization
+  parent: LocalBusiness
+  labels:
+  - recycling center
+  - recycling centre
+  - recycling facility
+  - recycling depot
+  ui:
+    icon: tabler--tools
+    color: '#15803D'
+  properties:
+    name:
+      type: string
+      description: The center's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: SelfStorage
+  label: Self Storage
+  description: A self-storage facility that rents storage units.
+  category: commerce
+  parent: LocalBusiness
+  labels:
+  - self storage
+  - self-storage facility
+  - storage facility
+  - storage unit
+  ui:
+    icon: tabler--box
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The facility's name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: ShoppingCenter
+  label: Shopping Center
+  description: A shopping center or mall with multiple retailers.
+  category: commerce
+  parent: LocalBusiness
+  labels:
+  - shopping center
+  - shopping centre
+  - shopping mall
+  - mall
+  ui:
+    icon: tabler--shopping-cart
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: The center's name.
+    address:
+      type: string
+      description: Street address.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+    store_count:
+      type: integer
+      description: Number of stores in the center.
+      minimum: 0
+  required:
+  - name
+- name: RadioStation
+  label: Radio Station
+  description: A radio station that broadcasts audio programming.
+  category: media
+  parent: LocalBusiness
+  labels:
+  - radio station
+  - radio network
+  - radio service
+  ui:
+    icon: tabler--microphone
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: The station's name.
+    broadcast_frequency:
+      type: string
+      description: Broadcast frequency.
+    call_sign:
+      type: string
+      description: Call sign.
+    url:
+      type: url
+      description: Station website.
+  required:
+  - name
+- name: TelevisionStation
+  label: Television Station
+  description: A television station that broadcasts video programming.
+  category: media
+  parent: LocalBusiness
+  labels:
+  - television station
+  - tv station
+  - television broadcaster
+  - tv broadcaster
+  ui:
+    icon: tabler--device-tv
+    color: '#0E7490'
+  properties:
+    name:
+      type: string
+      description: The station's name.
+    channel_number:
+      type: string
+      description: Broadcast channel number.
+    call_sign:
+      type: string
+      description: Call sign.
+    url:
+      type: url
+      description: Station website.
   required:
   - name

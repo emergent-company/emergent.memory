@@ -134,7 +134,6 @@ objectTypeSchemas:
   category: software
   parent: SoftwareApplication
   labels:
-  - game
   - video_game
   ui:
     icon: tabler--device-gamepad

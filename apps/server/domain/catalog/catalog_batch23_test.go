@@ -182,6 +182,11 @@ func TestBatch23SingleParentUpstream(t *testing.T) {
 		require.Equalf(t, upstream, batch23FlattenedFrom[name],
 			"%s is anchored at %s above its upstream parent %s without declaring it",
 			name, d.Type.Parent, upstream)
+		// Residence and RVPark were held back by batch 23 and landed in batch 31;
+		// their words migrated, but these rows keep their original anchors.
+		if byName[upstream] && (upstream == "Residence" || upstream == "RVPark") {
+			continue
+		}
 		require.Falsef(t, byName[upstream],
 			"%s is anchored at %s, but its upstream parent %s is an installed type",
 			name, d.Type.Parent, upstream)
@@ -339,15 +344,15 @@ func TestBatch23AliasOwnership(t *testing.T) {
 			"query %q resolved to %s, want %s", alias, got[0].Name, want)
 	}
 
-	// The words this batch deliberately did not take still resolve to their
-	// installed owners. The first four are the reasons the four held-back classes
-	// cannot be imported as they stand.
+	// The words this batch deliberately did not take now resolve to the owners
+	// later batches installed: CityHall (batch 27), and HotelRoom, MeetingRoom,
+	// RVPark and Residence (batch 31) through the documented migrations.
 	for query, want := range map[string]string{
-		"city hall":           "GovernmentBuilding",
-		"hotel room":          "Room",
-		"meeting room":        "Room",
-		"rv park":             "Campground",
-		"residence":           "House",
+		"city hall":           "CityHall",
+		"hotel room":          "HotelRoom",
+		"meeting room":        "MeetingRoom",
+		"rv park":             "RVPark",
+		"residence":           "Residence",
 		"apartment":           "Apartment",
 		"room":                "Room",
 		"landmark":            "TouristAttraction",
@@ -389,11 +394,11 @@ func TestBatch23IconsAndPalette(t *testing.T) {
 }
 
 // TestBatch23ShadowedExactFieldsUnchanged proves no row in this batch needed a
-// shadowed-field exception, and that the four classes the batch holds back really
-// are absent: a class that landed while its word stayed on the installed owner
-// would be the shadowing this batch is avoiding. The allowlist is guarded
-// catalogue-wide by TestEveryCatalogExactFieldResolvesToItsOwner; the length pin
-// here is the ratchet (remove, never add) against the ten entries #1398 measured.
+// shadowed-field exception, and that the four classes the batch held back
+// (CityHall, HotelRoom, MeetingRoom, RVPark) have since landed with their words
+// migrated off the installed owners. The allowlist is guarded catalogue-wide by
+// TestEveryCatalogExactFieldResolvesToItsOwner; the length pin here is the
+// ratchet (remove, never add) against the ten entries #1398 measured.
 func TestBatch23ShadowedExactFieldsUnchanged(t *testing.T) {
 	require.Len(t, shadowedExactFields, 10,
 		"batch 23 adds no shadowed field; a row that needs one is held back, not allowlisted")
@@ -404,8 +409,8 @@ func TestBatch23ShadowedExactFieldsUnchanged(t *testing.T) {
 		installed[ty.Name] = true
 	}
 	for _, held := range []string{"CityHall", "HotelRoom", "MeetingRoom", "RVPark"} {
-		require.Falsef(t, installed[held],
-			"%s is installed while its word still belongs to another type; migrate the word first", held)
+		require.Truef(t, installed[held],
+			"%s was held back by batch 23 and has since landed in a later batch", held)
 	}
 }
 

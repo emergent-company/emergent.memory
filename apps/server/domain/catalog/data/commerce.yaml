@@ -393,7 +393,6 @@ objectTypeSchemas:
   parent: Product
   labels:
   - product group
-  - product family
   - product line
   ui:
     icon: tabler--package
@@ -747,5 +746,127 @@ objectTypeSchemas:
       title: Inventory level
       description: Units of the product currently in stock.
       minimum: 0
+  required:
+  - name
+- name: ProductCollection
+  label: Product Collection
+  description: A set of products listed together as a collection or family.
+  category: commerce
+  parent: Product
+  labels:
+  - product collection
+  - product family
+  ui:
+    icon: tabler--package
+    color: '#EA580C'
+  properties:
+    name:
+      type: string
+      description: The collection's name.
+    description:
+      type: string
+      description: A short description.
+    product_category:
+      type: string
+      description: Product category represented.
+    collection_size:
+      type: integer
+      description: Number of products in the collection.
+      minimum: 0
+  required:
+  - name
+- name: OfferShippingDetails
+  label: Offer Shipping Details
+  description: Information about shipping destinations, rates and delivery for an offer.
+  category: commerce
+  parent: StructuredValue
+  labels:
+  - offer shipping details
+  - shipping details
+  - shipping information
+  - delivery details
+  ui:
+    icon: tabler--package
+    color: '#0D9488'
+  properties:
+    name:
+      type: string
+      description: The shipping policy's name.
+    destination_name:
+      type: string
+      description: Destination area.
+    shipping_rate:
+      type: number
+      description: Shipping rate amount.
+      minimum: 0
+    price_currency:
+      type: string
+      description: Currency code.
+    handling_time_days:
+      type: integer
+      description: Handling time in days.
+      minimum: 0
+  required:
+  - name
+- name: ShippingConditions
+  label: Shipping Conditions
+  description: A set of constraints and information about the conditions of shipping a product.
+  category: commerce
+  parent: StructuredValue
+  labels:
+  - shipping conditions
+  - shipping condition
+  - delivery conditions
+  - shipping terms
+  ui:
+    icon: tabler--box
+    color: '#0D9488'
+  properties:
+    name:
+      type: string
+      description: The shipping conditions' name.
+    shipping_destination:
+      type: string
+      description: Destination area.
+    shipping_origin:
+      type: string
+      description: Origin area.
+    shipping_rate:
+      type: number
+      description: Shipping rate amount.
+      minimum: 0
+    price_currency:
+      type: string
+      description: Currency code.
+  required:
+  - name
+- name: ShippingDeliveryTime
+  label: Shipping Delivery Time
+  description: Information about handling and transit times for shipping.
+  category: commerce
+  parent: StructuredValue
+  labels:
+  - shipping delivery time
+  - delivery time
+  - shipping time
+  - transit time
+  ui:
+    icon: lucide--clock
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The delivery-time record's name.
+    handling_time_days:
+      type: integer
+      description: Handling time in days.
+      minimum: 0
+    transit_time_days:
+      type: integer
+      description: Transit time in days.
+      minimum: 0
+    cutoff_time:
+      type: time
+      description: Daily cutoff time (HH:MM).
   required:
   - name

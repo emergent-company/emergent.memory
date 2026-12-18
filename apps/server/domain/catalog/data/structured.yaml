@@ -1,0 +1,727 @@
+name: schemaorg
+objectTypeSchemas:
+- name: ContactPoint
+  label: Contact Point
+  description: A contact point such as a customer service department.
+  category: knowledge
+  parent: StructuredValue
+  labels:
+  - contact point
+  - contact detail
+  - contact info
+  - contact information
+  ui:
+    icon: lucide--phone
+    color: '#0EA5E9'
+  properties:
+    name:
+      type: string
+      description: The contact point's name.
+    contact_type:
+      type: string
+      description: Kind of contact point.
+    phone:
+      type: phone
+      description: Telephone number.
+    email:
+      type: email
+      description: Email address.
+    url:
+      type: url
+      description: Contact URL.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+  required:
+  - name
+- name: PostalAddress
+  label: Postal Address
+  description: A mailing address.
+  category: place
+  parent: ContactPoint
+  labels:
+  - postal address
+  - mailing address
+  - street address
+  ui:
+    icon: tabler--map-pin
+    color: '#10B981'
+  properties:
+    name:
+      type: string
+      description: The address's name or label.
+    street_address:
+      type: string
+      description: Street and number.
+    address_locality:
+      type: string
+      description: City or locality.
+    address_region:
+      type: string
+      description: State, province or region.
+    postal_code:
+      type: string
+      description: Postal or ZIP code.
+    address_country:
+      type: string
+      description: Country name.
+  required:
+  - name
+- name: GeoCoordinates
+  label: Geo Coordinates
+  description: The geographic coordinates of a place or event.
+  category: place
+  parent: StructuredValue
+  labels:
+  - geo coordinates
+  - geographic coordinates
+  - coordinates
+  - latitude longitude
+  ui:
+    icon: tabler--map-pin
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: The location's name.
+    latitude:
+      type: number
+      description: Latitude in decimal degrees.
+    longitude:
+      type: number
+      description: Longitude in decimal degrees.
+    elevation_m:
+      type: number
+      description: Elevation in metres.
+    address:
+      type: string
+      description: Human-readable location.
+  required:
+  - name
+- name: GeoShape
+  label: Geo Shape
+  description: The geographic shape of a place.
+  category: place
+  parent: StructuredValue
+  labels:
+  - geo shape
+  - geographic shape
+  - geoshape
+  ui:
+    icon: tabler--map-2
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: The shape's name.
+    description:
+      type: string
+      description: A short description.
+    address:
+      type: string
+      description: Human-readable location.
+    geo_boundary:
+      type: string
+      description: Coordinate sequence or boundary.
+  required:
+  - name
+- name: GeoCircle
+  label: Geo Circle
+  description: A circular geographic area defined by a centre and radius.
+  category: place
+  parent: GeoShape
+  labels:
+  - geo circle
+  - geographic circle
+  - geocircle
+  ui:
+    icon: tabler--map
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: The circle's name.
+    latitude:
+      type: number
+      description: Latitude of the circle centre.
+    longitude:
+      type: number
+      description: Longitude of the circle centre.
+    radius_km:
+      type: number
+      description: Radius in kilometres.
+      minimum: 0
+    address:
+      type: string
+      description: Human-readable location.
+  required:
+  - name
+- name: OpeningHoursSpecification
+  label: Opening Hours Specification
+  description: A structured value describing the opening hours of a place or service.
+  category: knowledge
+  parent: StructuredValue
+  labels:
+  - opening hours specification
+  - opening hours
+  - business hours
+  - operating hours
+  ui:
+    icon: lucide--clock
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The schedule's name.
+    day_of_week:
+      type: array
+      description: Days of the week the schedule covers.
+      items:
+        type: string
+    opens:
+      type: time
+      description: Opening time (HH:MM).
+    closes:
+      type: time
+      description: Closing time (HH:MM).
+    valid_from:
+      type: date
+      description: Start of validity (YYYY-MM-DD).
+    valid_through:
+      type: date
+      description: End of validity (YYYY-MM-DD).
+  required:
+  - name
+- name: VirtualLocation
+  label: Virtual Location
+  description: An online or virtual location for attending an event.
+  category: web
+  parent: Intangible
+  labels:
+  - virtual location
+  - online location
+  - virtual venue
+  ui:
+    icon: tabler--world-www
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: The virtual location's name.
+    url:
+      type: url
+      description: URL for joining or attending.
+    description:
+      type: string
+      description: A short description.
+  required:
+  - name
+- name: EntryPoint
+  label: Entry Point
+  description: An entry point within a web-based protocol.
+  category: web
+  parent: Intangible
+  labels:
+  - entry point
+  - entrypoint
+  ui:
+    icon: tabler--app-window
+    color: '#2563EB'
+  properties:
+    name:
+      type: string
+      description: The entry point's name.
+    url:
+      type: url
+      description: URL of the entry point.
+    action_platform:
+      type: string
+      description: Platform or application that exposes the entry point.
+    description:
+      type: string
+      description: A short description.
+  required:
+  - name
+- name: Audience
+  label: Audience
+  description: An intended audience for an item or work.
+  category: knowledge
+  parent: Intangible
+  labels:
+  - audience
+  - target audience
+  ui:
+    icon: tabler--users
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: The audience's name.
+    audience_type:
+      type: string
+      description: Kind of audience.
+    description:
+      type: string
+      description: A short description.
+    service_area:
+      type: string
+      description: Geographic area of the audience.
+  required:
+  - name
+- name: Occupation
+  label: Occupation
+  description: A profession that may involve prolonged training or formal qualification.
+  category: work
+  parent: Intangible
+  labels:
+  - occupation
+  - profession
+  - job occupation
+  ui:
+    icon: tabler--briefcase
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: The occupation's name.
+    description:
+      type: string
+      description: A short description.
+    occupation_type:
+      type: string
+      description: Kind or field of occupation.
+    education_level:
+      type: string
+      description: Typical education level.
+  required:
+  - name
+- name: Schedule
+  label: Schedule
+  description: A schedule defining a repeating time period for a regularly occurring event.
+  category: knowledge
+  parent: Intangible
+  labels:
+  - schedule
+  - timetable
+  - recurring schedule
+  ui:
+    icon: tabler--calendar-event
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The schedule's name.
+    repeat_frequency:
+      type: string
+      description: How often the schedule repeats.
+    by_day:
+      type: array
+      description: Days of the week the schedule occurs.
+      items:
+        type: string
+    start_date:
+      type: date
+      description: Start date (YYYY-MM-DD).
+    end_date:
+      type: date
+      description: End date (YYYY-MM-DD).
+  required:
+  - name
+- name: DefinedTerm
+  label: Defined Term
+  description: A word, name or phrase with a formal definition.
+  category: knowledge
+  parent: Intangible
+  labels:
+  - defined term
+  - term definition
+  - glossary term
+  ui:
+    icon: tabler--category
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: The term's name.
+    definition:
+      type: string
+      description: Formal definition of the term.
+    in_defined_term_set:
+      type: string
+      description: Glossary or vocabulary the term belongs to.
+    url:
+      type: url
+      description: Reference URL.
+  required:
+  - name
+- name: MonetaryAmount
+  label: Monetary Amount
+  description: A monetary value or range.
+  category: finance
+  parent: StructuredValue
+  labels:
+  - monetary amount
+  - money amount
+  - price amount
+  ui:
+    icon: tabler--receipt
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: The amount's label.
+    currency:
+      type: string
+      description: Currency code.
+    amount:
+      type: number
+      description: Monetary value.
+    min_value:
+      type: number
+      description: Minimum value of a range.
+    max_value:
+      type: number
+      description: Maximum value of a range.
+  required:
+  - name
+- name: PriceSpecification
+  label: Price Specification
+  description: A structured value representing a price or price range.
+  category: commerce
+  parent: StructuredValue
+  labels:
+  - price specification
+  - price spec
+  - pricing specification
+  ui:
+    icon: tabler--tag
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The price specification's name.
+    price:
+      type: number
+      description: Price amount.
+    price_currency:
+      type: string
+      description: Currency code.
+    valid_from:
+      type: date
+      description: Start of validity (YYYY-MM-DD).
+    valid_through:
+      type: date
+      description: End of validity (YYYY-MM-DD).
+  required:
+  - name
+- name: UnitPriceSpecification
+  label: Unit Price Specification
+  description: A price asked for a given offer by a seller per unit.
+  category: commerce
+  parent: PriceSpecification
+  labels:
+  - unit price specification
+  - unit price
+  - unit pricing
+  ui:
+    icon: tabler--tag
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The specification's name.
+    price:
+      type: number
+      description: Price amount.
+    price_currency:
+      type: string
+      description: Currency code.
+    unit_text:
+      type: string
+      description: Unit the price applies to.
+  required:
+  - name
+- name: CompoundPriceSpecification
+  label: Compound Price Specification
+  description: A price specification that bundles multiple component prices.
+  category: commerce
+  parent: PriceSpecification
+  labels:
+  - compound price specification
+  - compound price
+  - component pricing
+  ui:
+    icon: tabler--tag
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: The specification's name.
+    price:
+      type: number
+      description: Total price amount.
+    price_currency:
+      type: string
+      description: Currency code.
+    price_components:
+      type: array
+      description: Component prices in the bundle.
+      items:
+        type: string
+  required:
+  - name
+- name: WarrantyPromise
+  label: Warranty Promise
+  description: A structured value describing the duration and scope of a warranty.
+  category: commerce
+  parent: StructuredValue
+  labels:
+  - warranty promise
+  - warranty
+  - guarantee
+  - extended warranty
+  ui:
+    icon: tabler--shield
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: The warranty's name.
+    warranty_duration:
+      type: string
+      description: Duration of the warranty.
+    warranty_type:
+      type: string
+      description: Kind of warranty.
+    coverage_scope:
+      type: string
+      description: What the warranty covers.
+  required:
+  - name
+- name: Rating
+  label: Rating
+  description: An evaluation on a numeric scale such as one to five stars.
+  category: commerce
+  parent: Intangible
+  labels:
+  - rating
+  - star rating
+  ui:
+    icon: tabler--star-half
+    color: '#CA8A04'
+  properties:
+    name:
+      type: string
+      description: What is being rated.
+    rating_value:
+      type: number
+      description: Rating score.
+    best_rating:
+      type: number
+      description: Best possible rating.
+    worst_rating:
+      type: number
+      description: Worst possible rating.
+    rating_count:
+      type: integer
+      description: Number of ratings.
+      minimum: 0
+  required:
+  - name
+- name: ServiceChannel
+  label: Service Channel
+  description: A means for accessing a service such as a website, phone line or office.
+  category: commerce
+  parent: Intangible
+  labels:
+  - service channel
+  - service access channel
+  - support channel
+  ui:
+    icon: lucide--phone
+    color: '#2563EB'
+  properties:
+    name:
+      type: string
+      description: The channel's name.
+    service_type:
+      type: string
+      description: Kind of service offered.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Service URL.
+    opening_hours:
+      type: string
+      description: Human-readable opening hours.
+  required:
+  - name
+- name: ServicePeriod
+  label: Service Period
+  description: A service period representing a duration with cutoff and business-day constraints.
+  category: commerce
+  parent: StructuredValue
+  labels:
+  - service period
+  - service window
+  - handling period
+  ui:
+    icon: tabler--calendar
+    color: '#6D28D9'
+  properties:
+    name:
+      type: string
+      description: The period's name.
+    service_duration:
+      type: string
+      description: Duration of the service period.
+    cutoff_time:
+      type: time
+      description: Daily cutoff time (HH:MM).
+    business_days:
+      type: array
+      description: Business days covered.
+      items:
+        type: string
+  required:
+  - name
+- name: PropertyValue
+  label: Property Value
+  description: A property-value pair representing a feature of a product or place.
+  category: knowledge
+  parent: StructuredValue
+  labels:
+  - property value
+  - property-value pair
+  - attribute value
+  ui:
+    icon: tabler--database
+    color: '#57534E'
+  properties:
+    name:
+      type: string
+      description: Name of the property.
+    value:
+      type: string
+      description: Value of the property.
+    unit:
+      type: string
+      description: Unit of measurement.
+    description:
+      type: string
+      description: A short description.
+  required:
+  - name
+- name: LocationFeatureSpecification
+  label: Location Feature Specification
+  description: A location feature represented as a property-value pair.
+  category: place
+  parent: PropertyValue
+  labels:
+  - location feature specification
+  - location feature
+  - feature specification
+  - location amenity
+  ui:
+    icon: tabler--map-pin
+    color: '#059669'
+  properties:
+    name:
+      type: string
+      description: Name of the feature.
+    value:
+      type: string
+      description: Value of the feature.
+    unit:
+      type: string
+      description: Unit of measurement.
+    available:
+      type: boolean
+      description: Whether the feature is available.
+  required:
+  - name
+- name: ItemList
+  label: Item List
+  description: A list of items of any sort.
+  category: knowledge
+  parent: Intangible
+  labels:
+  - item list
+  - list of items
+  ui:
+    icon: tabler--list-check
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The list's name.
+    number_of_items:
+      type: integer
+      description: Number of items in the list.
+      minimum: 0
+    item_names:
+      type: array
+      description: Names of the items in the list.
+      items:
+        type: string
+    list_type:
+      type: string
+      description: Ordering type of the list.
+  required:
+  - name
+- name: ListItem
+  label: List Item
+  description: An item in a list such as a step in a checklist.
+  category: knowledge
+  parent: Intangible
+  labels:
+  - list item
+  - list entry
+  ui:
+    icon: tabler--list-check
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The item's name.
+    item_position:
+      type: integer
+      description: Position of the item in the list.
+      minimum: 1
+    item_name:
+      type: string
+      description: Display name of the item.
+    url:
+      type: url
+      description: URL of the item.
+  required:
+  - name
+- name: BreadcrumbList
+  label: Breadcrumb List
+  description: A list of linked items describing a chain of web pages.
+  category: web
+  parent: ItemList
+  labels:
+  - breadcrumb list
+  - breadcrumbs
+  - breadcrumb trail
+  ui:
+    icon: tabler--list-check
+    color: '#0EA5E9'
+  properties:
+    name:
+      type: string
+      description: The breadcrumb list's name.
+    number_of_items:
+      type: integer
+      description: Number of items in the breadcrumb.
+      minimum: 0
+    item_names:
+      type: array
+      description: Names of the breadcrumb items.
+      items:
+        type: string
+  required:
+  - name
