@@ -6,7 +6,9 @@ name: schemaorg
 # together — a protein is encoded by a gene and is a molecular entity — and
 # because the three of them are the whole of the biological half of the branch.
 # All three have exactly one schema.org parent, BioChemEntity, so nothing here is
-# flattened.
+# flattened. Taxon (batch 45) joins them as the biological taxonomy class: a
+# pending.schema.org class whose only parent is Thing, so it is not flattened
+# either and no relationship declaration names Thing.
 objectTypeSchemas:
 - name: Gene
   label: Gene
@@ -102,5 +104,46 @@ objectTypeSchemas:
       type: string
       title: Bio-polymer sequence
       description: Amino-acid sequence of the protein.
+  required:
+  - name
+- name: Taxon
+  label: Taxon
+  description: A set of organisms asserted to represent a natural cohesive biological unit.
+  category: health
+  parent: Thing
+  labels:
+  - taxon
+  - biological taxon
+  - organism taxon
+  - taxonomic group
+  ui:
+    icon: tabler--category
+    color: '#BE185D'
+  properties:
+    name:
+      type: string
+      description: Name of the taxon, such as a scientific name.
+    description:
+      type: string
+      description: What the taxon covers or its defining biological traits.
+    parent_taxon:
+      type: string
+      title: Parent taxon
+      description: Closest parent taxon, as a name, text label or URL.
+    child_taxon:
+      type: string
+      title: Child taxa
+      description: Closest child taxa, as names, text labels or URLs.
+    taxon_rank:
+      type: string
+      title: Taxon rank
+      description: Taxonomic rank, preferably a URI from a controlled vocabulary such as TDWG TaxonRank or Wikidata.
+    has_defined_term:
+      type: string
+      title: Has defined term
+      description: Defined term contained in this taxon or its vocabulary.
+    url:
+      type: url
+      description: Reference URL for the taxon.
   required:
   - name
