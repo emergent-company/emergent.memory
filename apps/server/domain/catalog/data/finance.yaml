@@ -715,3 +715,121 @@ objectTypeSchemas:
       description: Kind of services offered.
   required:
   - name
+- name: RepaymentSpecification
+  label: Repayment Specification
+  description: The terms for repaying a loan or credit agreement.
+  category: finance
+  parent: StructuredValue
+  labels:
+  - repayment specification
+  - repayment terms
+  - loan repayment
+  ui:
+    icon: tabler--receipt
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: The repayment specification's name.
+    loan_payment_amount:
+      type: number
+      description: Amount of each loan payment.
+      minimum: 0
+    price_currency:
+      type: currency
+      description: ISO 4217 currency code.
+    loan_payment_frequency:
+      type: number
+      description: Number of loan payments per year.
+      minimum: 0
+    number_of_loan_payments:
+      type: integer
+      description: Total number of loan payments.
+      minimum: 0
+    down_payment:
+      type: number
+      description: Down payment amount.
+      minimum: 0
+    early_prepayment_penalty:
+      type: number
+      description: Penalty for early repayment.
+      minimum: 0
+  required:
+  - name
+- name: ExchangeRateSpecification
+  label: Exchange Rate Specification
+  description: An exchange rate between two currencies with an optional spread.
+  category: finance
+  parent: StructuredValue
+  labels:
+  - exchange rate specification
+  - exchange rate
+  - currency exchange rate
+  ui:
+    icon: tabler--receipt
+    color: '#0D9488'
+  properties:
+    name:
+      type: string
+      description: The exchange rate specification's name.
+    base_currency:
+      type: currency
+      description: ISO 4217 base currency code.
+    currency:
+      type: currency
+      description: ISO 4217 quote currency code.
+    current_exchange_rate:
+      type: number
+      description: Current exchange rate value.
+      minimum: 0
+    exchange_rate_spread:
+      type: number
+      description: Spread on the exchange rate.
+      minimum: 0
+    valid_from:
+      type: date
+      description: Start of validity (YYYY-MM-DD).
+    valid_through:
+      type: date
+      description: End of validity (YYYY-MM-DD).
+  required:
+  - name
+- name: MonetaryAmountDistribution
+  label: Monetary Amount Distribution
+  description: A distribution of monetary amounts such as salaries or prices.
+  category: finance
+  parent: QuantitativeValueDistribution
+  labels:
+  - monetary amount distribution
+  - salary distribution
+  - pay distribution
+  ui:
+    icon: tabler--receipt
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: The monetary distribution's name.
+    currency:
+      type: currency
+      description: ISO 4217 currency code.
+    duration:
+      type: string
+      description: Duration over which amounts were measured.
+    median:
+      type: number
+      description: Median monetary amount.
+    percentile_10:
+      type: number
+      description: Tenth percentile amount.
+    percentile_25:
+      type: number
+      description: Twenty-fifth percentile amount.
+    percentile_75:
+      type: number
+      description: Seventy-fifth percentile amount.
+    percentile_90:
+      type: number
+      description: Ninetieth percentile amount.
+  required:
+  - name

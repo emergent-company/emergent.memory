@@ -27,3 +27,36 @@ objectTypeSchemas:
       description: Name of the offering organization.
   required:
   - name
+- name: AlignmentObject
+  label: Alignment Object
+  description: An alignment between a learning resource and an educational framework node.
+  category: education
+  parent: Intangible
+  labels:
+  - alignment object
+  - curriculum alignment
+  - educational alignment
+  ui:
+    icon: tabler--list-check
+    color: '#9333EA'
+  properties:
+    name:
+      type: string
+      description: The alignment's name.
+    alignment_type:
+      type: string
+      description: Kind of alignment.
+    educational_framework:
+      type: string
+      description: Educational framework aligned to.
+    target_name:
+      type: string
+      description: Name of the target learning node.
+    target_description:
+      type: string
+      description: Description of the target.
+    target_url:
+      type: url
+      description: URL of the target.
+  required:
+  - name

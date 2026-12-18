@@ -58,3 +58,28 @@ objectTypeSchemas:
       description: Human-readable job location.
   required:
   - title
+- name: OccupationalExperienceRequirements
+  label: Occupational Experience Requirements
+  description: Experience requirements for a job or occupation.
+  category: work
+  parent: Intangible
+  labels:
+  - occupational experience requirements
+  - experience requirements
+  - months of experience
+  ui:
+    icon: tabler--briefcase
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: The experience requirement's name.
+    months_of_experience:
+      type: number
+      description: Minimal months of experience required.
+      minimum: 0
+    description:
+      type: string
+      description: Description of the requirement.
+  required:
+  - name

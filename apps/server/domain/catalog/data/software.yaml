@@ -310,3 +310,33 @@ objectTypeSchemas:
       description: Reference or specification page.
   required:
   - name
+- name: ComputerLanguage
+  label: Computer Language
+  description: A computer programming language or notation.
+  category: software
+  parent: Intangible
+  labels:
+  - computer language
+  - programming language
+  - coding language
+  ui:
+    icon: tabler--code
+    color: '#6366F1'
+  properties:
+    name:
+      type: string
+      description: The language's name.
+    description:
+      type: string
+      description: Description of the language.
+    language_family:
+      type: string
+      description: Language family or lineage.
+    paradigm:
+      type: string
+      description: Programming paradigm.
+    url:
+      type: url
+      description: Reference URL for the language.
+  required:
+  - name

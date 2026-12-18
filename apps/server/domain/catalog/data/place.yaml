@@ -2540,3 +2540,89 @@ objectTypeSchemas:
       description: Longitude of the region centre.
   required:
   - name
+- name: FloorPlan
+  label: Floor Plan
+  description: A floor plan describing the layout and rooms of an accommodation.
+  category: place
+  parent: Intangible
+  labels:
+  - floor plan
+  - floorplan
+  - floor plan layout
+  ui:
+    icon: lucide--home
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: The floor plan's name.
+    number_of_rooms:
+      type: number
+      description: Number of rooms.
+      minimum: 0
+    number_of_bedrooms:
+      type: number
+      description: Number of bedrooms.
+      minimum: 0
+    number_of_bathrooms_total:
+      type: number
+      description: Total number of bathrooms.
+      minimum: 0
+    number_of_full_bathrooms:
+      type: number
+      description: Number of full bathrooms.
+      minimum: 0
+    number_of_partial_bathrooms:
+      type: number
+      description: Number of partial bathrooms.
+      minimum: 0
+    floor_size:
+      type: number
+      description: Floor area.
+      minimum: 0
+    floor_size_unit:
+      type: string
+      description: Unit of the floor area.
+    layout_image_url:
+      type: url
+      description: URL of the layout image.
+    pets_allowed:
+      type: boolean
+      description: Whether pets are allowed.
+    amenity_names:
+      type: array
+      description: Names of amenities shown in the plan.
+      items:
+        type: string
+  required:
+  - name
+- name: PostalCodeRangeSpecification
+  label: Postal Code Range Specification
+  description: A range of postal codes served by an area or delivery zone.
+  category: place
+  parent: StructuredValue
+  labels:
+  - postal code range
+  - postal code range specification
+  - zip code range
+  ui:
+    icon: tabler--map-pin
+    color: '#059669'
+  properties:
+    name:
+      type: string
+      description: The postal range's name.
+    range_start:
+      type: string
+      description: First postal code in the range.
+    range_end:
+      type: string
+      description: Last postal code in the range.
+    country_code:
+      type: string
+      description: Two-letter country code.
+    description:
+      type: string
+      description: Description of the postal range.
+  required:
+  - name

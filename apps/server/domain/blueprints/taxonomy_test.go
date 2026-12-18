@@ -28,7 +28,10 @@ func TestListBuiltinObjectTypesCatalogOnly(t *testing.T) {
 		require.Contains(t, byName, want, "catalog taxonomy must include %s", want)
 	}
 	// The retired tv-movies pack contributed these; they must no longer appear.
-	for _, gone := range []string{"Show", "Season", "Character", "Actor", "Occupation", "Location"} {
+	// Occupation is asserted separately below: batch 33 added schema.org's
+	// Occupation, so the offered entry is the catalogue's definition, not the
+	// retired pack's.
+	for _, gone := range []string{"Show", "Season", "Character", "Actor", "Location"} {
 		require.NotContains(t, byName, gone, "retired tv-movies type %s must not be in the taxonomy", gone)
 	}
 	// Platform-internal packs define object types too, but they are not a
@@ -48,6 +51,12 @@ func TestListBuiltinObjectTypesCatalogOnly(t *testing.T) {
 	require.Equal(t, "CreativeWork", message.Parent,
 		"Message must be the catalogue's CreativeWork, not the session-message pack's type")
 	require.Equal(t, "creative", message.Category)
+
+	occupation, ok := byName["Occupation"]
+	require.True(t, ok, "the catalogue's Occupation must be offered as an alignment target")
+	require.Equal(t, "Intangible", occupation.Parent,
+		"Occupation must be the catalogue's Intangible, not the retired tv-movies pack's type")
+	require.Equal(t, "work", occupation.Category)
 
 	person := byName["Person"]
 	require.Contains(t, person.Labels, "person")

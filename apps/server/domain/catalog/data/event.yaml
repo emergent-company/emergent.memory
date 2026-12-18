@@ -939,3 +939,36 @@ objectTypeSchemas:
       description: Sale page or catalogue URL.
   required:
   - name
+- name: Seat
+  label: Seat
+  description: A specific seat within a venue or reserved area.
+  category: event
+  parent: Intangible
+  labels:
+  - seat
+  - reserved seat
+  - seating assignment
+  ui:
+    icon: tabler--tag
+    color: '#EA580C'
+  properties:
+    name:
+      type: string
+      description: The seat's name.
+    seat_number:
+      type: string
+      description: Seat number.
+    seat_row:
+      type: string
+      description: Seat row.
+    seat_section:
+      type: string
+      description: Seat section.
+    seating_type:
+      type: string
+      description: Type of seating.
+    venue_name:
+      type: string
+      description: Name of the venue.
+  required:
+  - name

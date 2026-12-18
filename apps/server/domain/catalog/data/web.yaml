@@ -645,3 +645,92 @@ objectTypeSchemas:
       minimum: 0
   required:
   - text
+- name: DataFeedItem
+  label: Data Feed Item
+  description: A single item within a larger data feed.
+  category: web
+  parent: Intangible
+  labels:
+  - data feed item
+  - feed item
+  ui:
+    icon: tabler--list-check
+    color: '#3B82F6'
+  properties:
+    name:
+      type: string
+      description: The feed item's name.
+    item_name:
+      type: string
+      description: Name of the item in the feed.
+    item_type:
+      type: string
+      description: Type of the feed item.
+    date_created:
+      type: date
+      description: Creation date (YYYY-MM-DD).
+    date_modified:
+      type: date
+      description: Last modification date (YYYY-MM-DD).
+    date_deleted:
+      type: date
+      description: Deletion date (YYYY-MM-DD).
+  required:
+  - name
+- name: DigitalDocumentPermission
+  label: Digital Document Permission
+  description: A permission for a person or group to access a digital document.
+  category: compliance
+  parent: Intangible
+  labels:
+  - digital document permission
+  - document permission
+  - document access permission
+  ui:
+    icon: lucide--shield-check
+    color: '#475569'
+  properties:
+    name:
+      type: string
+      description: The permission's name.
+    permission_type:
+      type: string
+      description: Type of permission granted.
+    grantee_name:
+      type: string
+      description: Name of the person or group granted permission.
+    grantee_type:
+      type: string
+      description: Kind of grantee.
+    document_name:
+      type: string
+      description: Name of the document.
+  required:
+  - name
+- name: SpeakableSpecification
+  label: Speakable Specification
+  description: A specification identifying sections of a document that are suitable for speech.
+  category: web
+  parent: Intangible
+  labels:
+  - speakable specification
+  - speakable content
+  - speakable section
+  ui:
+    icon: tabler--microphone
+    color: '#0EA5E9'
+  properties:
+    name:
+      type: string
+      description: The speakable specification's name.
+    css_selector:
+      type: string
+      description: CSS selector for speakable content.
+    xpath:
+      type: string
+      description: XPath expression for speakable content.
+    description:
+      type: string
+      description: Description of the speakable section.
+  required:
+  - name
