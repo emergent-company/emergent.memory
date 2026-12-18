@@ -1100,3 +1100,34 @@ objectTypeSchemas:
       description: Publication date (YYYY-MM-DD).
   required:
   - name
+- name: BroadcastFrequencySpecification
+  label: Broadcast Frequency Specification
+  description: The frequency and modulation used by a broadcast service.
+  category: media
+  parent: Intangible
+  labels:
+  - broadcast frequency specification
+  - broadcast frequency
+  - frequency specification
+  ui:
+    icon: tabler--microphone
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The broadcast frequency specification's name.
+    broadcast_frequency_value:
+      type: number
+      description: Broadcast frequency value.
+      minimum: 0
+    broadcast_frequency_unit:
+      type: string
+      description: Unit of the broadcast frequency.
+    broadcast_signal_modulation:
+      type: string
+      description: Broadcast signal modulation type.
+    broadcast_sub_channel:
+      type: string
+      description: Broadcast sub-channel label.
+  required:
+  - name

@@ -516,3 +516,32 @@ objectTypeSchemas:
       - returned
   required:
   - name
+- name: BedDetails
+  label: Bed Details
+  description: Details about the beds available in an accommodation.
+  category: travel
+  parent: Intangible
+  labels:
+  - bed details
+  - bed configuration
+  - bed type
+  - bed types
+  ui:
+    icon: tabler--bed
+    color: '#6D28D9'
+  properties:
+    name:
+      type: string
+      description: The bed details' name.
+    number_of_beds:
+      type: integer
+      description: Number of beds available.
+      minimum: 0
+    bed_type:
+      type: string
+      description: Type of bed.
+    description:
+      type: string
+      description: Description of the beds.
+  required:
+  - name

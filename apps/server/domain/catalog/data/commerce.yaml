@@ -870,3 +870,350 @@ objectTypeSchemas:
       description: Daily cutoff time (HH:MM).
   required:
   - name
+- name: DeliveryChargeSpecification
+  label: Delivery Charge Specification
+  description: A price specification describing a charge for delivering a product or service.
+  category: commerce
+  parent: PriceSpecification
+  labels:
+  - delivery charge specification
+  - delivery charge
+  - delivery fee
+  - shipping charge
+  ui:
+    icon: tabler--receipt
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The delivery charge specification's name.
+    price:
+      type: number
+      description: Charge amount.
+      minimum: 0
+    price_currency:
+      type: currency
+      description: ISO 4217 currency code.
+    delivery_method:
+      type: string
+      description: Delivery method the charge applies to.
+    area_served:
+      type: string
+      description: Area served by the charge.
+    eligible_region:
+      type: string
+      description: Region eligible for the charge.
+    ineligible_region:
+      type: string
+      description: Region excluded from the charge.
+    valid_from:
+      type: date
+      description: Start of validity (YYYY-MM-DD).
+    valid_through:
+      type: date
+      description: End of validity (YYYY-MM-DD).
+  required:
+  - name
+- name: PaymentChargeSpecification
+  label: Payment Charge Specification
+  description: A price specification describing a charge for using a payment method.
+  category: commerce
+  parent: PriceSpecification
+  labels:
+  - payment charge specification
+  - payment charge
+  - payment fee
+  - payment surcharge
+  ui:
+    icon: tabler--receipt
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: The payment charge specification's name.
+    price:
+      type: number
+      description: Charge amount.
+      minimum: 0
+    price_currency:
+      type: currency
+      description: ISO 4217 currency code.
+    payment_method:
+      type: string
+      description: Payment method the charge applies to.
+    delivery_method:
+      type: string
+      description: Delivery method the charge applies to.
+    valid_from:
+      type: date
+      description: Start of validity (YYYY-MM-DD).
+    valid_through:
+      type: date
+      description: End of validity (YYYY-MM-DD).
+  required:
+  - name
+- name: ShippingRateSettings
+  label: Shipping Rate Settings
+  description: Reusable settings that describe shipping rates and thresholds.
+  category: commerce
+  parent: StructuredValue
+  labels:
+  - shipping rate settings
+  - shipping rate
+  - shipping rates
+  ui:
+    icon: tabler--package
+    color: '#0D9488'
+  properties:
+    name:
+      type: string
+      description: The shipping rate settings' name.
+    shipping_rate:
+      type: number
+      description: Shipping rate amount.
+      minimum: 0
+    price_currency:
+      type: currency
+      description: ISO 4217 currency code.
+    free_shipping_threshold:
+      type: number
+      description: Order value threshold for free shipping.
+      minimum: 0
+    minimum_order_value:
+      type: number
+      description: Minimum order value.
+      minimum: 0
+    order_percentage:
+      type: number
+      description: Percentage of order value charged for shipping.
+      minimum: 0
+      maximum: 100
+    weight_percentage:
+      type: number
+      description: Percentage of weight charged for shipping.
+      minimum: 0
+    does_not_ship:
+      type: boolean
+      description: Whether shipping is unavailable.
+    shipping_destination:
+      type: string
+      description: Destination area.
+    shipping_label:
+      type: string
+      description: Label for the rate.
+    is_unlabelled_fallback:
+      type: boolean
+      description: Whether this is an unlabelled fallback rate.
+  required:
+  - name
+- name: ShippingService
+  label: Shipping Service
+  description: A service that ships or delivers products under defined conditions.
+  category: commerce
+  parent: StructuredValue
+  labels:
+  - shipping service
+  - shipping criteria
+  - shipping policy
+  ui:
+    icon: tabler--box
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: The shipping service's name.
+    fulfillment_type:
+      type: string
+      description: Fulfillment type such as delivery or pickup.
+    handling_time_days:
+      type: integer
+      description: Handling time in days.
+      minimum: 0
+    shipping_destination:
+      type: string
+      description: Destination area.
+    valid_for_member_tier:
+      type: string
+      description: Member tier the service applies to.
+    shipping_conditions:
+      type: string
+      description: Conditions governing the shipping service.
+  required:
+  - name
+- name: OfferCatalog
+  label: Offer Catalog
+  description: A list of offers or nested offer catalogs from one provider.
+  category: commerce
+  parent: ItemList
+  labels:
+  - offer catalog
+  - offers catalog
+  - product catalog
+  ui:
+    icon: tabler--list-check
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The offer catalog's name.
+    number_of_items:
+      type: integer
+      description: Number of offers in the catalog.
+      minimum: 0
+    item_names:
+      type: array
+      description: Names of the offers.
+      items:
+        type: string
+    list_type:
+      type: string
+      description: Ordering type of the list.
+    provider_name:
+      type: string
+      description: Name of the provider offering the catalog.
+  required:
+  - name
+- name: OwnershipInfo
+  label: Ownership Info
+  description: Information about who owns a product or service and when they acquired it.
+  category: commerce
+  parent: StructuredValue
+  labels:
+  - ownership info
+  - ownership information
+  - ownership record
+  ui:
+    icon: tabler--id-badge
+    color: '#57534E'
+  properties:
+    name:
+      type: string
+      description: The ownership record's name.
+    owner_name:
+      type: string
+      description: Name of the owner.
+    acquired_from_name:
+      type: string
+      description: Name of the previous owner or source.
+    good_name:
+      type: string
+      description: Name of the owned product or service.
+    ownership_type:
+      type: string
+      description: Kind of ownership.
+    owned_from:
+      type: date
+      description: Date ownership began (YYYY-MM-DD).
+    owned_through:
+      type: date
+      description: Date ownership ended (YYYY-MM-DD).
+  required:
+  - name
+- name: TypeAndQuantityNode
+  label: Type And Quantity Node
+  description: A combination of a product or service type and a quantity.
+  category: commerce
+  parent: StructuredValue
+  labels:
+  - type and quantity node
+  - type and quantity
+  - quantity node
+  ui:
+    icon: tabler--package
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The node's name.
+    type_of_good:
+      type: string
+      description: Type of the product or service.
+    good_name:
+      type: string
+      description: Name of the product or service.
+    amount_of_this_good:
+      type: number
+      description: Quantity of the good.
+      minimum: 0
+    quantity_unit:
+      type: string
+      description: Unit of the quantity.
+    unit_text:
+      type: string
+      description: Unit of measure as text.
+    business_function:
+      type: string
+      description: Business function such as sell or lease.
+  required:
+  - name
+- name: EndorsementRating
+  label: Endorsement Rating
+  description: A rating that expresses endorsement such as a critic pick or like.
+  category: commerce
+  parent: Rating
+  labels:
+  - endorsement rating
+  - endorsement score
+  - critic endorsement
+  ui:
+    icon: tabler--star-half
+    color: '#CA8A04'
+  properties:
+    name:
+      type: string
+      description: What is endorsed.
+    rating_value:
+      type: number
+      description: Endorsement rating score.
+    best_rating:
+      type: number
+      description: Best possible rating.
+    worst_rating:
+      type: number
+      description: Worst possible rating.
+    rating_count:
+      type: integer
+      description: Number of ratings.
+      minimum: 0
+    rating_explanation:
+      type: string
+      description: Explanation of the rating.
+    author_name:
+      type: string
+      description: Name of the endorsing party.
+  required:
+  - name
+- name: EmployerAggregateRating
+  label: Employer Aggregate Rating
+  description: An aggregate rating of an organization as an employer.
+  category: commerce
+  parent: AggregateRating
+  labels:
+  - employer aggregate rating
+  - employer rating
+  - company rating
+  ui:
+    icon: tabler--star-half
+    color: '#CA8A04'
+  properties:
+    name:
+      type: string
+      description: The employer being rated.
+    rating_value:
+      type: number
+      description: Average employer rating.
+    best_rating:
+      type: number
+      description: Best possible rating.
+    worst_rating:
+      type: number
+      description: Worst possible rating.
+    review_count:
+      type: integer
+      description: Number of employer reviews.
+      minimum: 0
+    rating_explanation:
+      type: string
+      description: Explanation of the rating.
+  required:
+  - name

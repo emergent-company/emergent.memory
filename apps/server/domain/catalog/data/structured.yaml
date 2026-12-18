@@ -725,3 +725,512 @@ objectTypeSchemas:
         type: string
   required:
   - name
+- name: PeopleAudience
+  label: People Audience
+  description: A set of people sharing demographic or eligibility characteristics.
+  category: knowledge
+  parent: Audience
+  labels:
+  - people audience
+  - demographic audience
+  - people segment
+  - audience segment
+  ui:
+    icon: tabler--users
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: The audience's name.
+    audience_type:
+      type: string
+      description: Target group associated with the audience.
+    required_min_age:
+      type: integer
+      description: Minimum age required for the audience.
+      minimum: 0
+    required_max_age:
+      type: integer
+      description: Maximum age allowed for the audience.
+      minimum: 0
+    suggested_min_age:
+      type: integer
+      description: Minimum recommended age in years.
+      minimum: 0
+    suggested_max_age:
+      type: integer
+      description: Maximum recommended age in years.
+      minimum: 0
+    required_gender:
+      type: string
+      description: Gender required for the audience.
+    suggested_gender:
+      type: string
+      description: Gender suggested for the audience.
+    health_condition:
+      type: string
+      description: Health condition relevant to the audience.
+    geographic_area:
+      type: string
+      description: Geographic area of the audience.
+  required:
+  - name
+- name: ParentAudience
+  label: Parent Audience
+  description: An audience of parents or guardians with children in a given age range.
+  category: knowledge
+  parent: PeopleAudience
+  labels:
+  - parent audience
+  - parents audience
+  - guardians audience
+  ui:
+    icon: tabler--users
+    color: '#8B5CF6'
+  properties:
+    name:
+      type: string
+      description: The parent audience's name.
+    audience_type:
+      type: string
+      description: Target group associated with the audience.
+    child_min_age:
+      type: integer
+      description: Minimum age of the children.
+      minimum: 0
+    child_max_age:
+      type: integer
+      description: Maximum age of the children.
+      minimum: 0
+    required_gender:
+      type: string
+      description: Gender required for the audience.
+    suggested_gender:
+      type: string
+      description: Gender suggested for the audience.
+    health_condition:
+      type: string
+      description: Health condition relevant to the audience.
+    geographic_area:
+      type: string
+      description: Geographic area of the audience.
+  required:
+  - name
+- name: BusinessAudience
+  label: Business Audience
+  description: An audience of businesses sharing company characteristics.
+  category: knowledge
+  parent: Audience
+  labels:
+  - business audience
+  - company audience
+  - corporate audience
+  ui:
+    icon: tabler--building
+    color: '#4F46E5'
+  properties:
+    name:
+      type: string
+      description: The business audience's name.
+    audience_type:
+      type: string
+      description: Target group associated with the audience.
+    number_of_employees:
+      type: integer
+      description: Employee count of the business.
+      minimum: 0
+    yearly_revenue:
+      type: number
+      description: Yearly revenue amount.
+      minimum: 0
+    currency:
+      type: currency
+      description: ISO 4217 revenue currency code.
+    years_in_operation:
+      type: number
+      description: Years the business has operated.
+      minimum: 0
+    geographic_area:
+      type: string
+      description: Geographic area of the audience.
+  required:
+  - name
+- name: EducationalAudience
+  label: Educational Audience
+  description: An audience defined by its educational role or level.
+  category: knowledge
+  parent: Audience
+  labels:
+  - educational audience
+  - education audience
+  - student audience
+  ui:
+    icon: tabler--school
+    color: '#9333EA'
+  properties:
+    name:
+      type: string
+      description: The educational audience's name.
+    audience_type:
+      type: string
+      description: Target group associated with the audience.
+    educational_role:
+      type: string
+      description: Educational role of the audience.
+    education_level:
+      type: string
+      description: Education level of the audience.
+    geographic_area:
+      type: string
+      description: Geographic area of the audience.
+  required:
+  - name
+- name: MedicalAudience
+  label: Medical Audience
+  description: An audience of patients or caregivers with health-related characteristics.
+  category: health
+  parent: PeopleAudience
+  labels:
+  - medical audience
+  - patient audience
+  - health audience
+  ui:
+    icon: tabler--user-heart
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The medical audience's name.
+    audience_type:
+      type: string
+      description: Target group associated with the audience.
+    health_condition:
+      type: string
+      description: Health condition relevant to the audience.
+    required_gender:
+      type: string
+      description: Gender required for the audience.
+    required_min_age:
+      type: integer
+      description: Minimum age required for the audience.
+      minimum: 0
+    required_max_age:
+      type: integer
+      description: Maximum age allowed for the audience.
+      minimum: 0
+    suggested_gender:
+      type: string
+      description: Gender suggested for the audience.
+    suggested_min_age:
+      type: integer
+      description: Minimum recommended age in years.
+      minimum: 0
+    suggested_max_age:
+      type: integer
+      description: Maximum recommended age in years.
+      minimum: 0
+    geographic_area:
+      type: string
+      description: Geographic area of the audience.
+  required:
+  - name
+- name: Researcher
+  label: Researcher
+  description: An audience of researchers or academic professionals.
+  category: knowledge
+  parent: Audience
+  labels:
+  - researcher
+  - researcher audience
+  - academic audience
+  - research audience
+  ui:
+    icon: tabler--user
+    color: '#0E7490'
+  properties:
+    name:
+      type: string
+      description: The researcher audience's name.
+    audience_type:
+      type: string
+      description: Target group associated with the audience.
+    research_field:
+      type: string
+      description: Field of research.
+    institution_name:
+      type: string
+      description: Name of the researcher's institution.
+    geographic_area:
+      type: string
+      description: Geographic area of the audience.
+  required:
+  - name
+- name: CategoryCode
+  label: Category Code
+  description: A category code for classifying items within a code set or taxonomy.
+  category: knowledge
+  parent: DefinedTerm
+  labels:
+  - category code
+  - taxonomy code
+  - category taxonomy
+  ui:
+    icon: tabler--category
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: The category code's name.
+    category_value:
+      type: string
+      description: Value within the classification.
+    category_set:
+      type: string
+      description: Name of the code set.
+    category_set_url:
+      type: url
+      description: URL of the code set.
+    description:
+      type: string
+      description: Description of the category.
+  required:
+  - name
+- name: Language
+  label: Language
+  description: A natural language such as English, French or Mandarin.
+  category: knowledge
+  parent: Intangible
+  labels:
+  - language
+  - natural language
+  - spoken language
+  - human language
+  ui:
+    icon: tabler--world-www
+    color: '#0284C7'
+  properties:
+    name:
+      type: string
+      description: The language's name.
+    description:
+      type: string
+      description: Description of the language.
+    native_name:
+      type: string
+      description: Name of the language in itself.
+    iso_code:
+      type: string
+      description: ISO 639 language code.
+    language_family:
+      type: string
+      description: Language family.
+    writing_system:
+      type: string
+      description: Writing system used.
+  required:
+  - name
+- name: HowToItem
+  label: How To Item
+  description: An item used as a tool or supply in a how-to guide.
+  category: knowledge
+  parent: ListItem
+  labels:
+  - how-to item
+  - howto item
+  - how to item
+  ui:
+    icon: tabler--list-check
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The item's name.
+    item_name:
+      type: string
+      description: Display name of the item.
+    required_quantity:
+      type: number
+      description: Required quantity of the item.
+      minimum: 0
+    quantity_unit:
+      type: string
+      description: Unit of the required quantity.
+    item_position:
+      type: integer
+      description: Position in the how-to sequence.
+      minimum: 1
+    description:
+      type: string
+      description: Description of the item.
+  required:
+  - name
+- name: HowToSupply
+  label: How To Supply
+  description: A supply consumed or used when following a how-to guide.
+  category: knowledge
+  parent: HowToItem
+  labels:
+  - how-to supply
+  - howto supply
+  - how to supply
+  - supply item
+  ui:
+    icon: tabler--box
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The supply's name.
+    item_name:
+      type: string
+      description: Display name of the supply.
+    required_quantity:
+      type: number
+      description: Required quantity of the supply.
+      minimum: 0
+    quantity_unit:
+      type: string
+      description: Unit of the required quantity.
+    estimated_cost:
+      type: number
+      description: Estimated cost of the supply.
+      minimum: 0
+    currency:
+      type: currency
+      description: ISO 4217 currency code.
+  required:
+  - name
+- name: HowToTool
+  label: How To Tool
+  description: A tool needed when following a how-to guide.
+  category: knowledge
+  parent: HowToItem
+  labels:
+  - how-to tool
+  - howto tool
+  - how to tool
+  - tool item
+  ui:
+    icon: tabler--tools
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The tool's name.
+    item_name:
+      type: string
+      description: Display name of the tool.
+    required_quantity:
+      type: number
+      description: Required quantity of the tool.
+      minimum: 0
+    quantity_unit:
+      type: string
+      description: Unit of the required quantity.
+    item_position:
+      type: integer
+      description: Position in the how-to sequence.
+      minimum: 1
+    description:
+      type: string
+      description: Description of the tool.
+  required:
+  - name
+- name: QuantitativeValueDistribution
+  label: Quantitative Value Distribution
+  description: A statistical distribution of a quantitative value.
+  category: knowledge
+  parent: StructuredValue
+  labels:
+  - quantitative value distribution
+  - value distribution
+  - statistical distribution
+  ui:
+    icon: lucide--layers
+    color: '#475569'
+  properties:
+    name:
+      type: string
+      description: The distribution's name.
+    duration:
+      type: string
+      description: Duration over which values were measured.
+    median:
+      type: number
+      description: Median value.
+    percentile_10:
+      type: number
+      description: Tenth percentile value.
+    percentile_25:
+      type: number
+      description: Twenty-fifth percentile value.
+    percentile_75:
+      type: number
+      description: Seventy-fifth percentile value.
+    percentile_90:
+      type: number
+      description: Ninetieth percentile value.
+  required:
+  - name
+- name: InteractionCounter
+  label: Interaction Counter
+  description: A record of the number of interactions of one type on a service.
+  category: web
+  parent: StructuredValue
+  labels:
+  - interaction counter
+  - interaction count
+  - engagement count
+  - engagement metric
+  ui:
+    icon: lucide--message-circle
+    color: '#0284C7'
+  properties:
+    name:
+      type: string
+      description: The interaction counter's name.
+    interaction_type:
+      type: string
+      description: Kind of interaction counted.
+    user_interaction_count:
+      type: integer
+      description: Number of interactions.
+      minimum: 0
+    interaction_service:
+      type: string
+      description: Platform or service where interactions occurred.
+    start_date:
+      type: date
+      description: Start date of the counted period (YYYY-MM-DD).
+    end_date:
+      type: date
+      description: End date of the counted period (YYYY-MM-DD).
+    location_name:
+      type: string
+      description: Place or virtual location of the interaction.
+  required:
+  - name
+- name: StatisticalPopulation
+  label: Statistical Population
+  description: A set of instances of a type that satisfy a set of constraints.
+  category: knowledge
+  parent: Intangible
+  labels:
+  - statistical population
+  - population group
+  - study population
+  ui:
+    icon: tabler--database
+    color: '#6366F1'
+  properties:
+    name:
+      type: string
+      description: The statistical population's name.
+    population_type:
+      type: string
+      description: Type of instances in the population.
+    description:
+      type: string
+      description: Description of the population.
+  required:
+  - name

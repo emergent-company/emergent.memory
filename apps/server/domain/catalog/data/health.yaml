@@ -2224,3 +2224,166 @@ objectTypeSchemas:
         type: string
   required:
   - name
+- name: NutritionInformation
+  label: Nutrition Information
+  description: Nutrition information for a food item or serving.
+  category: health
+  parent: StructuredValue
+  labels:
+  - nutrition information
+  - nutrition facts
+  - nutritional information
+  ui:
+    icon: tabler--first-aid-kit
+    color: '#16A34A'
+  properties:
+    name:
+      type: string
+      description: The nutrition information's name.
+    serving_size:
+      type: string
+      description: Serving size description.
+    calories:
+      type: number
+      description: Calories per serving.
+      minimum: 0
+    protein_content:
+      type: number
+      description: Protein in grams per serving.
+      minimum: 0
+    carbohydrate_content:
+      type: number
+      description: Carbohydrate in grams per serving.
+      minimum: 0
+    fat_content:
+      type: number
+      description: Fat in grams per serving.
+      minimum: 0
+    saturated_fat_content:
+      type: number
+      description: Saturated fat in grams per serving.
+      minimum: 0
+    trans_fat_content:
+      type: number
+      description: Trans fat in grams per serving.
+      minimum: 0
+    fiber_content:
+      type: number
+      description: Fiber in grams per serving.
+      minimum: 0
+    sugar_content:
+      type: number
+      description: Sugar in grams per serving.
+      minimum: 0
+    sodium_content:
+      type: number
+      description: Sodium in milligrams per serving.
+      minimum: 0
+    cholesterol_content:
+      type: number
+      description: Cholesterol in milligrams per serving.
+      minimum: 0
+  required:
+  - name
+- name: HealthPlanCostSharingSpecification
+  label: Health Plan Cost Sharing Specification
+  description: A specification of copay or coinsurance cost sharing in a health plan.
+  category: health
+  parent: Intangible
+  labels:
+  - health plan cost sharing
+  - cost sharing specification
+  - cost sharing
+  ui:
+    icon: tabler--receipt
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The cost sharing specification's name.
+    health_plan_copay:
+      type: number
+      description: Copay amount.
+      minimum: 0
+    price_currency:
+      type: currency
+      description: ISO 4217 currency code.
+    health_plan_copay_option:
+      type: string
+      description: Copay option description.
+    health_plan_coinsurance_rate:
+      type: number
+      description: Coinsurance rate.
+      minimum: 0
+    health_plan_coinsurance_option:
+      type: string
+      description: Coinsurance option description.
+    health_plan_pharmacy_category:
+      type: string
+      description: Pharmacy category for cost sharing.
+  required:
+  - name
+- name: HealthPlanFormulary
+  label: Health Plan Formulary
+  description: A health plan formulary describing drug coverage and tiers.
+  category: health
+  parent: Intangible
+  labels:
+  - health plan formulary
+  - formulary
+  - drug formulary
+  ui:
+    icon: tabler--pill
+    color: '#BE185D'
+  properties:
+    name:
+      type: string
+      description: The formulary's name.
+    health_plan_drug_tier:
+      type: string
+      description: Drug tier in the formulary.
+    offers_prescription_by_mail:
+      type: boolean
+      description: Whether prescriptions are offered by mail.
+    health_plan_cost_sharing:
+      type: string
+      description: Cost sharing description.
+    plan_name:
+      type: string
+      description: Name of the health plan.
+  required:
+  - name
+- name: HealthPlanNetwork
+  label: Health Plan Network
+  description: A network of providers covered by a health plan.
+  category: health
+  parent: Intangible
+  labels:
+  - health plan network
+  - insurance network
+  - provider network
+  ui:
+    icon: tabler--building-hospital
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The network's name.
+    health_plan_network_id:
+      type: string
+      description: Identifier of the health plan network.
+    health_plan_network_tier:
+      type: string
+      description: Tier of the health plan network.
+    health_plan_cost_sharing:
+      type: string
+      description: Cost sharing description.
+    provider_count:
+      type: integer
+      description: Number of providers in the network.
+      minimum: 0
+    plan_name:
+      type: string
+      description: Name of the health plan.
+  required:
+  - name
