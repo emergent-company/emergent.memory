@@ -401,6 +401,7 @@ var batch21NonCredentialCodeFields = map[string]bool{
 	"language_code": true,
 	"area_code":     true,
 	"iso_code":      true,
+	"error_code":    true,
 }
 
 // batch21PropertyTokens folds a property name into lowercase words, splitting on
