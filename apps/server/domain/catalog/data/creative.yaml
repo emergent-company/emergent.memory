@@ -340,7 +340,6 @@ objectTypeSchemas:
   category: creative
   parent: CreativeWork
   labels:
-  - series
   - work series
   - creative work series
   ui:
