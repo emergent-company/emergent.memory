@@ -116,10 +116,12 @@ func TestBatch6GenericWordsStayOnParents(t *testing.T) {
 		"post":    "Article",
 		"story":   "Article",
 		"podcast": "PodcastSeries",
-		"series":  "CreativeWorkSeries",
-		"video":   "VideoObject",
-		"season":  "CreativeWorkSeason",
-		"episode": "Episode",
+		// Batch 43 later migrates the bare word "series" to the generic Series
+		// type; the creative-work branch keeps its own "work series" alias.
+		"work series": "CreativeWorkSeries",
+		"video":       "VideoObject",
+		"season":      "CreativeWorkSeason",
+		"episode":     "Episode",
 	}
 
 	// The guarantee is an exact alias on the parent, not a score accident.

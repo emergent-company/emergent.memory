@@ -1234,3 +1234,36 @@ objectTypeSchemas:
       description: Description of the population.
   required:
   - name
+- name: Series
+  label: Series
+  description: A group of related items, typically but not necessarily of the same kind.
+  category: knowledge
+  parent: Intangible
+  labels:
+  - series
+  - series of items
+  - group of related items
+  - item series
+  ui:
+    icon: tabler--list-check
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The series' name.
+    description:
+      type: string
+      description: What the series covers.
+    start_date:
+      type: date
+      title: Start date
+      description: When the series began (YYYY-MM-DD).
+    end_date:
+      type: date
+      title: End date
+      description: When the series ended (YYYY-MM-DD), if applicable.
+    url:
+      type: url
+      description: Reference URL.
+  required:
+  - name
