@@ -43,10 +43,10 @@ var batch20Types = []string{
 // Book rather than VisualArtwork.
 //
 // CreditCard is not in the batch: it is multi-parent upstream (LoanOrCredit +
-// PaymentCard) *and* its name is the phrase PaymentCard already answers to, so a
-// type by that name takes the generic "credit card" query away from the installed
-// owner. It is recorded as held in docs/plans/schemaorg-catalog-remaining.md,
-// like EmailMessage in batch 18.
+// PaymentCard) *and* its name is the phrase PaymentCard already answered to at
+// the time, so it was recorded as held in
+// docs/plans/schemaorg-catalog-remaining.md, like EmailMessage in batch 18.
+// Batch 42 later migrated "credit card" to CreditCard.
 var batch20Parents = map[string]string{
 	"InvestmentOrDeposit":                  "FinancialProduct",
 	"BrokerageAccount":                     "InvestmentOrDeposit",
@@ -140,10 +140,10 @@ func TestBatch20Flattenings(t *testing.T) {
 }
 
 // batch20Aliases is every alias the batch introduces, mapped to its canonical
-// type. "credit card" and "mortgage" are deliberately absent: PaymentCard owns
-// the first and LoanOrCredit the second, and a batch may not take a word an
-// installed type already answers to. "credit card" is also the phrase that keeps
-// CreditCard out of the batch entirely: a type by that name outranks the alias.
+// type. "credit card" and "mortgage" are deliberately absent: PaymentCard owned
+// the first at the time (migrated to CreditCard by batch 42) and LoanOrCredit
+// owns the second, and a batch may not take a word an installed type already
+// answers to.
 var batch20Aliases = map[string]string{
 	"investment":                 "InvestmentOrDeposit",
 	"deposit":                    "InvestmentOrDeposit",
@@ -382,14 +382,15 @@ func TestBatch20AliasOwnership(t *testing.T) {
 	}
 
 	// The words the existing owners already had are still theirs -- including the
-	// two this batch deliberately did not take: PaymentCard owns "credit card"
-	// (which is why CreditCard is held, not imported) and LoanOrCredit owns
-	// "mortgage".
+	// word this batch deliberately did not take (LoanOrCredit owns "mortgage").
+	// PaymentCard keeps "payment card" and "debit card"; batch 42 migrated
+	// "credit card" to CreditCard.
 	for query, want := range map[string]string{
-		"credit card": "PaymentCard",
-		"mortgage":    "LoanOrCredit",
-		"grant":       "Grant",
-		"offer":       "Offer",
+		"payment card": "PaymentCard",
+		"debit card":   "PaymentCard",
+		"mortgage":     "LoanOrCredit",
+		"grant":        "Grant",
+		"offer":        "Offer",
 	} {
 		got := ResolveTypes(cat, query, 3)
 		require.NotEmpty(t, got, "no match for %q", query)

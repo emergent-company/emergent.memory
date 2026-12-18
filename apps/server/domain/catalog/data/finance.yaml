@@ -171,7 +171,6 @@ objectTypeSchemas:
   parent: FinancialProduct
   labels:
   - payment card
-  - credit card
   - debit card
   ui:
     icon: tabler--receipt
@@ -199,6 +198,53 @@ objectTypeSchemas:
       title: Expiry Date
   required:
   - card_type
+- name: CreditCard
+  label: Credit Card
+  description: A credit card payment method that lets the cardholder borrow up to an agreed credit limit.
+  category: finance
+  parent: PaymentCard
+  labels:
+  - credit card
+  - credit card account
+  - revolving credit
+  ui:
+    icon: tabler--receipt
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: Name or brand of the card.
+    network:
+      type: string
+      description: Card network, e.g. Visa or Mastercard.
+    last_four:
+      type: string
+      description: Last four digits of the card number.
+      title: Last Four
+    expiry_date:
+      type: date
+      description: Card expiry date (YYYY-MM-DD).
+      title: Expiry Date
+    credit_limit:
+      type: number
+      description: Maximum credit available on the card.
+      minimum: 0
+      title: Credit Limit
+    interest_rate:
+      type: number
+      description: Annual interest rate as a percentage.
+      minimum: 0
+      maximum: 100
+      title: Interest Rate
+    issuer_name:
+      type: string
+      description: Financial institution that issued the card.
+      title: Issuer Name
+    currency:
+      type: currency
+      description: ISO 4217 currency code.
+  required:
+  - name
 - name: BankAccount
   label: Bank Account
   description: A deposit account held at a financial institution.
